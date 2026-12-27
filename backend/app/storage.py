@@ -1,0 +1,218 @@
+"""SQLite persistence (stdlib sqlite3): tasks, generation attempts, settings."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+STAGES = ("generate", "process", "simulate")
+_STAGE_COLUMNS = {"generate": "generate_json", "process": "process_json", "simulate": "simulate_json"}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    prompt TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'created',
+    generate_json TEXT,
+    process_json TEXT,
+    simulate_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    attempt_no INTEGER NOT NULL,
+    source TEXT,
+    script TEXT,
+    error TEXT,
+    ok INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attempts_task ON attempts(task_id, id);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def new_task_id() -> str:
+    return "tsk_" + uuid.uuid4().hex[:10]
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=30, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+@contextmanager
+def _db(db_path: Path) -> Iterator[sqlite3.Connection]:
+    conn = _connect(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db(db_path: Path) -> None:
+    with _db(db_path) as conn:
+        conn.executescript(_SCHEMA)
+
+
+# --------------------------------------------------------------------------- tasks
+
+
+def create_task(db_path: Path, prompt: str = "") -> dict[str, Any]:
+    task_id = new_task_id()
+    now = utc_now()
+    with _db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO tasks (id, prompt, status, created_at, updated_at) VALUES (?, ?, 'created', ?, ?)",
+            (task_id, prompt or "", now, now),
+        )
+    return get_task(db_path, task_id)  # type: ignore[return-value]
+
+
+def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
+    task: dict[str, Any] = {
+        "id": row["id"],
+        "prompt": row["prompt"],
+        "status": row["status"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+    for stage, column in _STAGE_COLUMNS.items():
+        raw = row[column]
+        task[stage] = json.loads(raw) if raw else None
+    return task
+
+
+def get_task(db_path: Path, task_id: str) -> dict[str, Any] | None:
+    with _db(db_path) as conn:
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_task(row) if row is not None else None
+
+
+def save_task_stage(db_path: Path, task_id: str, stage: str, payload: dict[str, Any], status: str) -> None:
+    if stage not in STAGES:
+        raise ValueError(f"unknown stage: {stage}")
+    column = _STAGE_COLUMNS[stage]
+    now = utc_now()
+    with _db(db_path) as conn:
+        conn.execute(
+            f"UPDATE tasks SET {column} = ?, status = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(payload, ensure_ascii=False), status, now, task_id),
+        )
+
+
+def clear_task_stages(db_path: Path, task_id: str, stages: tuple[str, ...]) -> None:
+    """Reset stale downstream stage payloads (e.g. when a task is regenerated)."""
+    columns = [_STAGE_COLUMNS[stage] for stage in stages if stage in _STAGE_COLUMNS]
+    if not columns:
+        return
+    assignments = ", ".join(f"{column} = NULL" for column in columns)
+    with _db(db_path) as conn:
+        conn.execute(
+            f"UPDATE tasks SET {assignments}, updated_at = ? WHERE id = ?",
+            (utc_now(), task_id),
+        )
+
+
+def update_task_prompt(db_path: Path, task_id: str, prompt: str) -> None:
+    with _db(db_path) as conn:
+        conn.execute(
+            "UPDATE tasks SET prompt = ?, updated_at = ? WHERE id = ?",
+            (prompt, utc_now(), task_id),
+        )
+
+
+# ------------------------------------------------------------------------ attempts
+
+
+def add_attempt(
+    db_path: Path,
+    task_id: str,
+    *,
+    kind: str,
+    attempt_no: int,
+    source: str | None,
+    script: str | None,
+    error: str | None,
+    ok: bool,
+    duration_ms: int | None,
+) -> None:
+    with _db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO attempts (task_id, kind, attempt_no, source, script, error, ok, duration_ms, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (task_id, kind, attempt_no, source, script, error, 1 if ok else 0, duration_ms, utc_now()),
+        )
+
+
+def list_attempts(db_path: Path, task_id: str) -> list[dict[str, Any]]:
+    with _db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM attempts WHERE task_id = ? ORDER BY id ASC", (task_id,)
+        ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "task_id": row["task_id"],
+            "kind": row["kind"],
+            "attempt_no": row["attempt_no"],
+            "source": row["source"],
+            "script": row["script"],
+            "error": row["error"],
+            "ok": bool(row["ok"]),
+            "duration_ms": row["duration_ms"],
+            "created_at": row["created_at"],
+        }
+        for row in rows
+    ]
+
+
+# ------------------------------------------------------------------------ settings
+
+
+def get_all_settings(db_path: Path) -> dict[str, str]:
+    with _db(db_path) as conn:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return {row["key"]: row["value"] for row in rows}
+
+
+def set_settings(db_path: Path, values: dict[str, str | None]) -> None:
+    """Upsert non-None values; a None value deletes the stored key."""
+    now = utc_now()
+    with _db(db_path) as conn:
+        for key, value in values.items():
+            if value is None:
+                conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            else:
+                conn.execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    (key, value, now),
+                )

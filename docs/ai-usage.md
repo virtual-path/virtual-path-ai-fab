@@ -1,0 +1,280 @@
+# AI Usage, Prompt Strategy and Open-Source Components
+
+This project uses AI in two completely separate places, and we keep them
+explicit:
+
+1. **At development time** — an AI coding agent drafted code and
+   documentation, reviewed and verified by the human author.
+2. **At run time** — a user-configured LLM writes `build123d` Python scripts
+   from the part description. It does nothing else and never runs code itself.
+
+---
+
+## 1. AI tools used during development
+
+| Tool | Model | What it was used for |
+|---|---|---|
+| OpenCode (AI coding agent) | DeepSeek V4.1 Flash | Drafting backend code, frontend code, tests, container definitions and documentation (including this file), under the direction of the human author |
+
+- Every AI-drafted change was **reviewed by the human author**, who ran the
+  tests and the feasibility probe, made the final design decisions, and is
+  responsible for the submitted content.
+- AI assistance during development is disclosed here plainly; the repository
+  should not be described as "hand-written without AI".
+- No secrets, API keys or private data were given to the coding agent; the
+  repository contains no real keys.
+
+---
+
+## 2. Runtime LLM usage and safety
+
+**What the LLM does.** Given a natural-language part description, the backend
+asks an OpenAI-compatible chat model to reply with **one Python code block**
+containing a `build123d` script. Nothing else is delegated to the LLM:
+
+| Task | Who does it |
+|---|---|
+| Write the `build123d` script | LLM (optional) or a cached fallback script |
+| Decide whether the script is acceptable | Static AST whitelist + sandboxed execution in the backend |
+| Execute the script | Isolated child process (`python -I`), never the LLM |
+| Plan the process (steps, stations) | Deterministic rules and templates (`app/process/`) — no LLM |
+| Simulate | `virtual-path-sim` (pinned commit) or deterministic local fallback |
+| Report verdict | Deterministic thresholds in `app/report/builder.py` |
+
+**Which endpoint.** Any server implementing `POST {base_url}/chat/completions`
+(OpenAI, DeepSeek, Zhipu GLM, Moonshot, DashScope, Ollama, vLLM, …). There is
+no default provider and no bundled key. The user configures `LLM_MODE`,
+`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` via `.env`, or at run time with
+`PUT /api/settings/llm` (stored in the local SQLite `settings` table; DB
+values override env values). A localhost endpoint (`localhost`, `127.0.0.1`,
+`::1`, `host.docker.internal`, `0.0.0.0`) may be used without a key, which
+covers Ollama/vLLM on the same machine.
+
+**Call shape.** `POST {base_url}/chat/completions` with
+`Authorization: Bearer <key>` (when a key is configured) and the JSON body
+`{model, messages, temperature, max_tokens, stream: false}`. Defaults:
+`temperature = 0.2` (`LLM_TEMPERATURE`), `max_tokens = 2500`
+(`LLM_MAX_TOKENS`), per-call timeout 60 s (`LLM_TIMEOUT_S`), at most 3
+corrective retries (`LLM_MAX_RETRIES`, clamped 0..5). Only plain chat
+completions are used — no tools, no function calling, no streaming, no
+provider-specific fields.
+
+**What leaves the machine.** The system prompt, the user's part prompt, and
+on retries the previous assistant reply plus the error text and previous
+script are sent to the configured endpoint. Nothing else (no files, no
+database rows, no settings, no keys other than the one used to authenticate
+that endpoint).
+
+**What the model never gets.** No tools, no shell, no network, no database
+access, no access to other users' prompts, and no application secrets. Its
+output is untrusted text that must pass the static AST whitelist and then run
+in the sandbox described below.
+
+**Sandbox (defense in depth).** Full details and honest limits are in
+[`architecture.md`](architecture.md) §6. In short:
+
+1. Static AST whitelist — imports only `build123d` and `math`; forbidden
+   names (`eval`, `exec`, `compile`, `__import__`, `open`, `getattr`, `os`,
+   `sys`, `subprocess`, `socket`, …) and attributes (`system`, `popen`,
+   `remove`, `environ`, …); dunder attributes/names banned; script ≤ 20 KB.
+2. Isolated child process — `python -I`, rebuilt environment with no secrets
+   (temp/home directories point inside the per-attempt output directory),
+   timeout `CAD_TIMEOUT_S` (default 10 s).
+3. CPython audit hook — blocks subprocess/network events and writes outside
+   the output directory.
+4. Restricted builtins plus an import whitelist that only allows
+   `build123d` and `math`.
+5. Non-root container user (`aifab`, uid 10001) in the Docker image.
+
+**API key handling.** The key is stored only in the process environment or
+the local SQLite database. It is never returned by the API (only
+`has_api_key` and `api_key_hint: "****abcd"`), never written to the
+`attempts` table or logs, never passed to the CAD child process, and never
+committed (`.env` is git-ignored; `docker-compose.yml` interpolates only
+`LLM_*` values and does not mount `.env`). Sending an empty `api_key` to
+`PUT /api/settings/llm` clears the stored key.
+
+**Fallback.** See §4.
+
+---
+
+## 3. Prompt strategy
+
+The prompt is defined in `backend/app/llm/cad_generator.py` (`SYSTEM_PROMPT`).
+
+**System prompt (rules given to the model):**
+
+- Reply with **one Python code block only**, no prose.
+- Only allowed imports: `from build123d import *` and `import math`.
+- Define a top-level literal dict `PARAMS = {...}` with every driving
+  dimension in millimetres and feature counts (plain numbers, strings and
+  lists only).
+- Define `def build_part():` returning a `build123d` Part/Solid/Compound and
+  assign `part = build_part()` at module level.
+- No file reads or exports, no printing results, no `os`/`sys`/`subprocess`/
+  `socket`/`eval`/`exec`/`open`, no attributes starting with `__`.
+- Prefer simple, robust builder-mode geometry (`BuildPart` / `BuildSketch` /
+  `extrude`); avoid fillets or chamfers on complex edges unless clearly safe;
+  at most 120 lines and under 8 seconds.
+- All units are millimetres.
+- A worked example: a 120 × 120 × 12 mm plate with a Ø30 mm centre bore and
+  four Ø8.4 mm (M8) corner holes, including its `PARAMS` dict.
+
+**User message:** `Design this part as a build123d script:\n<prompt>`.
+
+**Output extraction.** The reply's fenced `python`/`py` code block is
+extracted (the first block that mentions `build123d`, `PARAMS` or
+`def build_part`; otherwise the first block; otherwise the whole reply is
+treated as code). The extracted script then goes through the static check and
+sandbox; the worker resolves `part` (or calls `build_part()`), reads the
+`PARAMS` dict, exports STL/STEP itself and computes the metrics.
+
+**Error feedback loop.** If the script is rejected by the static check, times
+out, crashes, or fails to produce non-empty STL and STEP files, the failure
+text is appended to the conversation with the previous script and the model
+is asked for the complete corrected script:
+
+```
+The script failed. Fix it and return the COMPLETE corrected script in one ```python block.
+
+Failure:
+<last 2500 chars of the cleaned traceback / rejection message>
+
+Previous script:
+```python
+<first 6000 chars of the previous script>
+```
+
+Keep the same rules: imports only build123d/math, literal PARAMS dict, build_part() and part = build_part().
+```
+
+The assistant reply is preserved (truncated to 8000 chars). If the reply had
+no usable code block, the model is asked to return only the code block. A
+transport/HTTP failure leaves the conversation unchanged and simply retries.
+Tracebacks are cleaned before being stored or sent back: the output and script
+paths are replaced with `<out>` and `<script>`, only the last 16 lines are
+kept, and the text is capped at 4000 characters.
+
+**Why this works across providers.** The instructions demand a single fenced
+Python block, which every chat model can produce, and avoid JSON-mode, tool
+calling or reasoning-trace features that differ between vendors. Temperature
+0.2 keeps output stable; the task is small (one parametric part, usually well
+under 120 lines).
+
+---
+
+## 4. Fallback behaviour
+
+| Condition | Behaviour |
+|---|---|
+| `LLM_MODE=cache` | LLM is never called; a cached script is matched by prompt keywords |
+| `LLM_MODE=auto` (default) and not configured (no `base_url` or `model`, or no key for a non-local endpoint) | Cached script; `source: "fallback"`, `model: null`, no LLM attempt recorded |
+| `LLM_MODE=auto` with a configured endpoint, or `LLM_MODE=live` | LLM is called; every failure is retried with feedback up to `LLM_MAX_RETRIES` (default 3) times; if all attempts fail, the cached script runs and the response reports `source: "fallback"` with the full `attempts[]` list. A usable configuration (`base_url` + `model`, plus a key or a localhost endpoint) is still required before any call is made — `live` without one goes straight to the cached script |
+| Cached script keyword match | `square_flange` (法兰 / flange / 中心孔 / 四角 / m8 / 盘), `l_bracket` (支架 / bracket / 立板 / l 型 / 安装板 …), `bushing` (轴套 / bushing / sleeve / 套筒 / 衬套 / 圆环 / 圆柱 …); highest keyword-hit count wins, the flange is the default |
+| No sim service | Not an LLM feature: `app/sim/local_fallback.py` produces a deterministic trace with `meta.source = "local-fallback"` (see [`architecture.md`](architecture.md) §10) |
+
+The cached scripts are original `build123d` code written for this project and
+run through the exact same static check and sandbox as LLM-generated scripts
+(attempt tag `fb`); there is no privileged code path.
+
+---
+
+## 5. Open-source libraries
+
+Versions are pinned in `backend/requirements.txt` and
+`frontend/package.json` / `package-lock.json`.
+
+### Backend (Python 3.12)
+
+| Library | Version | License | Purpose |
+|---|---|---|---|
+| build123d | 0.15.0 | Apache-2.0 | CAD-as-code on OpenCascade (OCP); builds the part and exports STL/STEP |
+| FastAPI | 0.169.0 | MIT | HTTP API framework |
+| Uvicorn | 0.58.0 | BSD-3-Clause | ASGI server (`uvicorn app.main:app`) |
+| Pydantic | 2.14.4 | MIT | Request models and validation |
+| httpx | 0.29.0 | BSD-3-Clause | HTTP client for OpenAI-compatible LLM endpoints and `virtual-path-sim` |
+| jsonschema | 4.26.0 | MIT | Validates generated Scenario v1 documents against the JSON Schema in tests |
+| pytest | 9.2.0 | MIT | Backend test runner (test dependency) |
+| SQLite (Python stdlib `sqlite3`) | Python 3.12 stdlib | SQLite: public domain | Local persistence (tasks, attempts, settings) |
+
+### Frontend
+
+| Library | Version | License | Purpose |
+|---|---|---|---|
+| React | 19.3.1 | MIT | UI library |
+| React DOM | 19.3.1 | MIT | DOM renderer |
+| Three.js | 0.188.0 | MIT | WebGL 2.0 3D STL viewport and production-line playback (`STLLoader` and `OrbitControls` from `three/examples/jsm`) |
+| TypeScript | ~5.9.3 | Apache-2.0 | Typed frontend (dev) |
+| Vite | ^8.4.6 | MIT | Dev server and production build (dev) |
+| @vitejs/plugin-react | ^6.4.0 | MIT | React plugin for Vite (dev) |
+| @types/react | 19.3.4 | MIT | TypeScript types (dev) |
+| @types/react-dom | 19.3.0 | MIT | TypeScript types (dev) |
+| @types/three | 0.188.0 | MIT | TypeScript types (dev) |
+
+### Reused service (not vendored)
+
+| Component | Version / pin | License | Purpose |
+|---|---|---|---|
+| virtual-path-sim | `0.1.0-SNAPSHOT`, commit `1c2e14f03195c6396179e81326d4c51d18e6a774` | MIT | Discrete-event simulation engine, called over HTTP (`/api/v1/...`); built from source by `deploy/sim.Dockerfile`. Its Spring Boot 3.3 / Java 17 runtime dependencies are resolved by Maven inside that image build and are not redistributed in this repository |
+
+### Container base images (pulled at build time, not redistributed here)
+
+`python:3.12-slim`, `node:22-alpine`, `nginx:1.27-alpine`,
+`maven:3.9-eclipse-temurin-17`, `eclipse-temurin:17-jre`.
+
+### Provenance statement
+
+- **No third-party source code was copied into this repository.** All
+  backend, frontend, container, test and documentation files were written for
+  this project (drafted with the AI coding agent and reviewed by the human
+  author). Third-party libraries are used as unmodified dependencies.
+- The single third-party *file* in the repository is
+  `backend/tests/fixtures/scenario.v1.schema.json`, a byte-identical copy of
+  the Scenario v1 JSON Schema from the MIT-licensed
+  `virtual-path-sim/contracts/schemas/scenario.v1.schema.json` at the pinned
+  commit; it is used only by `backend/tests/test_sim.py` to validate generated
+  scenarios. The upstream repositories themselves are not vendored.
+- The fallback scripts, the system prompt and all documentation are original
+  work.
+
+---
+
+## 6. How to audit AI usage
+
+1. **Every generated script is recorded.** Each attempt — LLM or fallback —
+   is stored in the SQLite `attempts` table with `task_id`, `attempt_no`,
+   `source` (`llm` / `fallback`), the exact `script`, the `error` (cleaned
+   traceback / rejection message, or `NULL`), `ok`, `duration_ms` and
+   `created_at`. Database location: `<AIFAB_DATA_DIR>/aifab.sqlite3`
+   (default `backend/data/`; `/data` in the backend container).
+
+   ```powershell
+   # Example: list every CAD attempt for a task (Python stdlib sqlite3)
+   py -3 -c "import sqlite3, json; c = sqlite3.connect(r'backend\data\aifab.sqlite3'); rows = c.execute('SELECT attempt_no, source, ok, duration_ms, length(script), substr(error,1,120) FROM attempts WHERE task_id = ? ORDER BY id', ('tsk_xxxxxxxxxx',)); [print(r) for r in rows]"
+   ```
+
+   The API also returns the `attempts[]` summary (`attempt_no`, `source`,
+   `ok`, `error`, `duration_ms`) in every `POST /api/generate` response, and
+   the frontend shows each attempt with `source`, `retries` and the script.
+
+2. **Force offline mode** to verify that nothing depends on an LLM:
+   `LLM_MODE=cache` (or leave `LLM_*` empty with the default `auto`) and run
+   the tests (`backend/tests/` run with `LLM_MODE=cache` and
+   `SIM_SERVICE_URL=http://127.0.0.1:9`).
+
+3. **Check that secrets never leave the API:**
+   `GET /api/settings/llm` and `PUT /api/settings/llm` return only `mode`,
+   `base_url`, `model`, `has_api_key`, `api_key_hint`, `source` and
+   `configured`; the raw key is never in a response. Search the repository for
+   key-shaped strings before submitting, and confirm `.env` is untracked
+   (`.gitignore`).
+
+4. **Inspect what was sent to the LLM.** The conversation is built in
+   `backend/app/llm/cad_generator.py`: the fixed `SYSTEM_PROMPT`, the user
+   message with the prompt, and on retries the previous assistant reply plus
+   the error text and previous script. `backend/app/llm/client.py` shows the
+   exact HTTP payload.
+
+5. **Run the tests.** `cd backend; .venv\Scripts\python -m pytest` runs the
+   offline suite. `tests/test_sim_live.py` runs an opt-in round trip against a
+   real sim when `AIFAB_TEST_SIM_URL` is set.

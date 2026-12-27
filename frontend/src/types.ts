@@ -1,0 +1,192 @@
+// Shared API contract types — mirrors docs/api-contract.md (v0.1, Stage A).
+
+export type LlmMode = 'auto' | 'live' | 'cache';
+
+export interface LlmStatus {
+  mode: LlmMode;
+  configured: boolean;
+  base_url: string;
+  model: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  service: string;
+  version: string;
+  llm: LlmStatus;
+  sim_url: string;
+}
+
+// --- Generate CAD -----------------------------------------------------------
+
+export interface GenerateRequest {
+  prompt: string;
+  task_id?: string | null;
+}
+
+export type GenerateSource = 'llm' | 'fallback';
+
+export interface GenerateAttempt {
+  attempt_no: number;
+  source: string;
+  ok: boolean;
+  error: string | null;
+  duration_ms: number;
+}
+
+export interface GenerateMetrics {
+  triangles: number;
+  bbox_mm: [number, number, number];
+  volume_mm3: number;
+  stl_bytes: number;
+  step_bytes: number;
+}
+
+export interface GenerateResponse {
+  task_id: string;
+  prompt: string;
+  script: string;
+  stl_url: string;
+  step_url: string;
+  params: Record<string, unknown>;
+  retries: number;
+  source: GenerateSource | string;
+  model: string | null;
+  metrics: GenerateMetrics;
+  attempts: GenerateAttempt[];
+}
+
+// --- Process plan -----------------------------------------------------------
+
+export interface ProcessStep {
+  op: string;
+  station: string;
+  name: string;
+  description: string;
+}
+
+export interface ProcessRequest {
+  params: Record<string, unknown>;
+  task_id?: string | null;
+}
+
+export interface ProcessResponse {
+  steps: ProcessStep[];
+  summary: string;
+  rules: string[];
+}
+
+// --- Simulate ---------------------------------------------------------------
+
+export interface SimulateRequest {
+  steps: ProcessStep[];
+  workpieces: number;
+  task_id?: string | null;
+  seed?: number;
+}
+
+export type MachineState = 'idle' | 'setup' | 'processing' | 'blocked' | 'starved' | 'down';
+
+export interface TraceEvent {
+  t: number;
+  type: string;
+  entityId: string;
+  entityType: string;
+  data?: Record<string, unknown> | null;
+  state?: string | null;
+  stationId?: string | null;
+  orderId?: string | null;
+  productId?: string | null;
+}
+
+export interface StationKpi {
+  station_id: string;
+  utilization: number;
+  completed_units: number;
+  scrap_units: number;
+  oee: number;
+  processing_s: number;
+}
+
+export interface Kpi {
+  cycle_time: number;
+  ng_rate: number;
+  bottleneck: string;
+  throughput_units: number;
+  scrap_units: number;
+  lead_time_s: number;
+  lead_time_p95_s: number;
+  on_time_rate: number;
+  max_utilization: number;
+  stations: StationKpi[];
+}
+
+export type SimSource = 'sim' | 'local-fallback' | (string & {});
+
+export interface SimMeta {
+  source: SimSource;
+  scenario_id: string;
+  run_id: string;
+  event_count: number;
+  seeds: number[];
+  horizon_s: number;
+  fallback_reason: string | null;
+}
+
+export interface SimulateResponse {
+  task_id: string;
+  steps: ProcessStep[];
+  kpi: Kpi;
+  trace: TraceEvent[];
+  meta: SimMeta;
+}
+
+// --- Report -----------------------------------------------------------------
+
+export interface NgEvent {
+  t: number;
+  job_id: string;
+  station: string;
+}
+
+export interface ReportResponse {
+  task_id: string;
+  generated_at: string;
+  prompt: string;
+  part: {
+    stl_url: string;
+    step_url: string;
+    params: Record<string, unknown>;
+    metrics: Partial<GenerateMetrics>;
+  };
+  generation: { source: string; retries: number; model: string | null };
+  process: { steps: ProcessStep[]; summary: string };
+  simulation: {
+    kpi: Kpi;
+    meta: SimMeta;
+    trace_event_count: number;
+    ng_events: NgEvent[];
+  };
+  verdict: 'FEASIBLE' | 'CONDITIONAL' | (string & {});
+  verdict_label: string;
+  findings: string[];
+  suggestions: string[];
+}
+
+// --- LLM settings -----------------------------------------------------------
+
+export interface LlmSettingsResponse {
+  mode: LlmMode;
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_hint: string;
+  source: string;
+}
+
+export interface LlmSettingsUpdate {
+  mode?: LlmMode;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+}

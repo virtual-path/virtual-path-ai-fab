@@ -1,0 +1,86 @@
+# Virtual Path AI-Fab - Docker Compose topology (3 services)
+#
+#   sim      : virtual-path-sim (Java 17 / Spring Boot 3.3), built from source at
+#              the pinned commit by deploy/sim.Dockerfile. Internal only (:8090).
+#   backend  : FastAPI (Python 3.12) + build123d + SQLite. Published on :8000.
+#   frontend : React build served by nginx; proxies /api/ and /files/ to backend.
+#              Published on :8080.
+#
+# There is intentionally NO `env_file:` entry: the .env file may be absent.
+# Compose variable interpolation picks LLM_* up from .env in this directory
+# when present, and falls back to the defaults below otherwise.
+#
+# NOTE: authored in an environment without a running Docker daemon; verify with
+# `docker compose up --build` on a machine with Docker before relying on it.
+
+name: virtual-path-ai-fab
+
+services:
+  sim:
+    build:
+      context: .
+      dockerfile: deploy/sim.Dockerfile
+      args:
+        SIM_REPO: https://github.com/Virtual-Path/virtual-path-sim.git
+        SIM_COMMIT: 1c2e14f03195c6396179e81326d4c51d18e6a774
+        SIM_VERSION: 0.1.0-SNAPSHOT
+    environment:
+      SIM_PORT: "8090"
+      SIM_SCENARIO_DIR: /data/scenarios
+      SIM_RUN_DIR: /data/runs
+      SIM_SNAPSHOT_DIR: /data/snapshots
+    volumes:
+      - sim-data:/data
+    healthcheck:
+      # bash /dev/tcp probe (no curl/wget needed in the JRE image):
+      # GET /api/v1/health over HTTP/1.0 and require "UP" in the response body.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8090 &&
+          printf 'GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          grep -q UP <&3
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    environment:
+      AIFAB_DATA_DIR: /data
+      SIM_SERVICE_URL: http://sim:8090
+      CORS_ORIGINS: http://localhost:8080
+      LLM_MODE: ${LLM_MODE:-auto}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-60}
+      LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-3}
+      CAD_TIMEOUT_S: ${CAD_TIMEOUT_S:-10}
+      SIM_TIMEOUT_S: ${SIM_TIMEOUT_S:-20}
+    volumes:
+      - aifab-data:/data
+    depends_on:
+      sim:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  sim-data:
+  aifab-data:

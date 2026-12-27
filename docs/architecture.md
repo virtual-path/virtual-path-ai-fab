@@ -1,0 +1,756 @@
+# Architecture — Virtual Path AI-Fab
+
+Stage A (submission scope). The binding API and playback contract is
+[`api-contract.md`](api-contract.md); this document explains how the system
+behind that contract is put together. Where the two disagree, the contract
+wins.
+
+---
+
+## 1. Overview
+
+AI-Fab turns one natural-language part description into a running,
+simulated production path:
+
+1. **CAD generation** — an LLM (any OpenAI-compatible `/chat/completions`
+   endpoint) writes a `build123d` Python script; the backend validates and runs
+   it in a sandboxed child process and exports `part.stl`, `part.step`,
+   `PARAMS` and geometric metrics. Failures are fed back to the LLM (up to 3
+   corrective retries); if that does not succeed, or no LLM is configured, a
+   cached pre-written script is used.
+2. **Process planning** — CAD parameters are mapped by rules and station
+   templates (no LLM required) to an ordered chain of operations and stations:
+   `mill (S1) → drill (S2) → deburr (S3) → inspect (S4)`.
+3. **Discrete-event simulation** — the steps are converted into a
+   `virtual-path-sim` Scenario v1 document (`scn_aifab_<task_id>`), stored via
+   the sim HTTP API and simulated synchronously for one seed and one work
+   order. The backend normalises the KPI record and NDJSON event log into the
+   contract shape (`kpi`, `trace`, `meta`). If the sim service is unreachable
+   or rejects the scenario, a deterministic local generator produces a trace
+   of the same shape and `meta.source` becomes `"local-fallback"`.
+4. **Playback and reporting** — the React/Three.js frontend renders the STL
+   part and replays the trace on a four-station line; `/api/report/{task_id}`
+   condenses the stored task into a feasibility verdict (`可行` / `有条件可行`),
+   findings, suggestions and a standalone printable HTML page.
+
+Design principles:
+
+- **Deterministic where it matters.** Process planning, station templates,
+  the simulation engine (fixed seed) and the local fallback are deterministic;
+  the LLM is the only non-deterministic component, and it is always wrapped in
+  validation, retries and a deterministic fallback.
+- **The LLM writes code, not actions.** It never gets tools, never touches the
+  database or network, and its output only runs after three independent
+  checks (see §6).
+- **Reuse by contract, not by fork.** `virtual-path-sim` is consumed over HTTP
+  at a pinned commit; no upstream code is copied or modified.
+- **Fail visibly, never silently.** Every fallback is recorded in the response
+  (`source`, `retries`, `attempts`, `meta.source`, `meta.fallback_reason`) and
+  surfaced in the UI and the report.
+
+---
+
+## 2. Component diagram
+
+```mermaid
+flowchart LR
+    subgraph Browser["Browser"]
+        UI["React 19 + TypeScript UI<br/>Three.js WebGL 2.0 viewport &amp; playback"]
+    end
+
+    subgraph FE["frontend container / Vite dev server"]
+        NGX["nginx :80 (compose) or Vite :5173<br/>SPA + proxy /api and /files"]
+    end
+
+    subgraph BE["backend — FastAPI (Python 3.12)"]
+        API["routes/<br/>generate · process · simulate · report · settings"]
+        GEN["llm/<br/>OpenAI-compatible client + retry loop"]
+        CAD["cad/<br/>static_check → runner → worker (sandbox)"]
+        FBK["cad/fallbacks.py<br/>cached build123d scripts"]
+        PROC["process/<br/>rules + station templates"]
+        SIMA["sim/adapter.py<br/>Scenario v1 builder + sim client"]
+        LOC["sim/local_fallback.py<br/>deterministic trace generator"]
+        REP["report/builder.py<br/>JSON + printable HTML"]
+        DB[("SQLite<br/>tasks · attempts · settings")]
+        FILES[["data/files/<task_id>/final/<br/>part.stl · part.step"]]
+    end
+
+    subgraph SIM["sim container — virtual-path-sim (Java 17, Spring Boot 3.3)"]
+        SIMAPI["/api/v1<br/>scenarios · sim-runs · events"]
+        SIMDATA[("sim-data volume<br/>scenarios · runs · NDJSON events")]
+    end
+
+    LLM["Any OpenAI-compatible<br/>/chat/completions endpoint<br/>(user-supplied key)"]
+
+    UI --> NGX
+    NGX --> API
+    NGX --> FILES
+    API --> DB
+    API --> GEN
+    API --> PROC
+    API --> SIMA
+    API --> REP
+    GEN --> LLM
+    GEN --> CAD
+    GEN --> FBK
+    GEN --> DB
+    CAD --> FILES
+    PROC --> SIMA
+    SIMA -->|"HTTP /api/v1"| SIMAPI
+    SIMA -.->|"on failure"| LOC
+    SIMAPI --> SIMDATA
+    REP --> DB
+```
+
+Text view of the same deployment (Docker Compose, §12):
+
+```
+browser ──▶ frontend (nginx :80 → host :8080)
+              ├── /            → static SPA
+              ├── /api/*       → backend:8000
+              └── /files/*     → backend:8000
+backend:8000 ──▶ sim:8090 (virtual-path-sim, internal)   [optional at runtime: local fallback]
+backend:8000 ──▶ LLM endpoint (external, only when configured)
+```
+
+---
+
+## 3. End-to-end request flow
+
+A full demo run is four calls; each stage is persisted on the task so the
+report can be rebuilt later.
+
+| # | Call | Backend work | Persisted on task |
+|---|---|---|---|
+| 0 | `GET /api/health` | reads effective LLM config (env + DB) and sim URL | — |
+| 1 | `POST /api/generate {prompt}` | create task `tsk_<10 hex>` (or reuse `task_id` and clear its `process`/`simulate` stages) → LLM/fallback script → static check → sandboxed run → copy STL/STEP to `final/` → record each attempt | `generate_json`, status `generated`, rows in `attempts` |
+| 2 | `POST /api/process {params, task_id}` | `generate_process(params)` → ordered steps + rules + summary | `process_json`, status `processed` (clears stale `simulate`) |
+| 3 | `POST /api/simulate {steps, workpieces, seed, task_id}` | normalise steps → build Scenario v1 → sim HTTP calls (or local fallback) → KPI/trace/meta | `simulate_json`, status `simulated` |
+| 4 | `GET /api/report/{task_id}` | `build_report(task)` → verdict, findings, suggestions | none (derived on read) |
+
+Notes:
+
+- `task_id` is optional on `/api/process` and `/api/simulate`; `/api/simulate`
+  creates a task when omitted so a report can still be requested afterwards.
+- An unknown `task_id` on `/api/generate`, `/api/process` or `/api/simulate`
+  returns `404`. Regenerating an existing task clears downstream stages so the
+  report can never mix a new part with an old process plan or simulation.
+- `GET /api/report/{task_id}` returns `409` when the task has no CAD
+  generation result yet **or** no simulation result yet, and `404` for an
+  unknown task.
+- `/api/simulate` does not require `/api/process` to have been called: the
+  steps sent in the request are echoed (normalised) and stored in
+  `simulate_json`; the report prefers `simulation.steps` and falls back to
+  `process.steps`.
+
+### 3.1 Sim call sequence (inside `POST /api/simulate`)
+
+```
+normalize_steps(steps) ──▶ build_scenario(task_id, steps, workpieces, seed)
+        │
+        ▼
+SimClient(settings.sim_url, timeout=SIM_TIMEOUT_S, trust_env=False)
+  1. PUT  /api/v1/scenarios/{scenarioId}      (create or replace)
+        └─ 404 → POST /api/v1/scenarios ; 409 → PUT again
+  2. POST /api/v1/sim-runs  {"scenarioId", "seeds":[seed], "detail":"standard"}
+        └─ synchronous 201; status must be COMPLETED
+  3. GET  /api/v1/sim-runs/{runId}/events?seed=<seed>
+          &types=job.arrive,job.start,job.finish,machine.state,order.done,shift.change
+        │
+        ▼
+map_sim_result(record, events, steps, scenario, seed, workpieces)
+  → kpi (from aggregate + kpis[0]), trace (normalised, sorted by t), meta{source:"sim", workpieces, …}
+        │
+  any SimUnavailable / httpx.HTTPError / ValueError / KeyError / TypeError
+        ▼
+simulate_local(task_id, steps, scenario, workpieces, seed, fallback_reason)
+  → kpi, trace, meta{source:"local-fallback", run_id:null, fallback_reason}
+```
+
+The sim service validates the stored scenario again when a run is submitted
+(`422 SCENARIO_INVALID` on error-severity violations); the adapter treats any
+non-2xx response as `SimUnavailable` and falls back. The feasibility probe
+(see [`feasibility.md`](feasibility.md)) additionally called
+`POST /api/v1/validate` directly to confirm `valid=true` with zero violations.
+
+---
+
+## 4. Module responsibilities
+
+### 4.1 Backend (`backend/app/`)
+
+| Module | Responsibility |
+|---|---|
+| `main.py` | `create_app()`: ensures the data directories and DB exist, enables CORS from `CORS_ORIGINS` (no credentials), mounts the five routers under `/api`, serves `data/files` read-only at `/files`, exposes `GET /api/health` |
+| `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=10`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
+| `models.py` | Pydantic request models and validation limits: prompt 1..4000 chars (non-blank), `task_id` ≤ 64, `steps` 1..12, `workpieces` 1..100 (default 10), `seed` 0..2147483647 (default 42), `op` lower-cased, `base_url` must start with `http(s)://`, `mode` ∈ `auto|live|cache` |
+| `storage.py` | SQLite persistence (stdlib `sqlite3`, WAL, 30 s busy timeout): `tasks`, `attempts`, `settings`; task status transitions `created → generated → processed → simulated`; stale downstream stages cleared on re-run |
+| `routes/generate.py` | `POST /api/generate`: validate/reuse task, call `generate_cad`, persist the result |
+| `routes/process.py` | `POST /api/process`: call `generate_process(params)`, optionally attach to the task |
+| `routes/simulate.py` | `POST /api/simulate`: call `simulate(...)`, persist the result |
+| `routes/report.py` | `GET /api/report/{task_id}?format=json|html`: build report, map `ReportIncomplete → 409`, render HTML |
+| `routes/settings.py` | `GET`/`PUT /api/settings/llm`: read effective config; upsert/delete DB overrides (empty string clears an override so env applies again); never returns the key |
+| `llm/client.py` | OpenAI-compatible client (`POST {base_url}/chat/completions`, `Authorization: Bearer <key>` when a key is set) and config resolution: DB overrides env overrides defaults. A localhost endpoint (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `0.0.0.0`) may run without a key |
+| `llm/cad_generator.py` | System prompt, code-block extraction, retry loop with error feedback, cached fallback selection, attempt recording |
+| `cad/static_check.py` | Layer 1: AST whitelist over the generated script (`ScriptRejected` with a fixable message) |
+| `cad/runner.py` | Orchestrates one attempt: static check → per-attempt output directory → child process with minimal env and timeout → verify `result.json`, STL and STEP → publish `final/part.stl|step` |
+| `cad/worker.py` | Layer 2–4: the isolated child process that re-checks the script, removes dangerous builtins, restricts imports, installs a CPython audit hook, executes the script, resolves `part`/`build_part()`, reads `PARAMS`, exports STL/STEP and computes metrics |
+| `cad/fallbacks.py` | Three cached build123d scripts (`square_flange`, `l_bracket`, `bushing`) with keyword matching; highest keyword-hit count wins, default is the flange. They run through the exact same sandbox as LLM scripts (attempt tag `fb`) |
+| `process/generator.py` | Rule-based `derive_features(params)` and `generate_process(params)` → `steps`, `summary`, `rules` |
+| `process/templates.py` | Station templates per operation (cycle-time distribution, scrap rate, footprint, buffers, model id), `DEFAULT_NG_RATE = 0.08`, `STATION_SPACING_MM = 3200`, `TRAVEL_TIME_S = 5.0`, analytic distribution means |
+| `sim/adapter.py` | `normalize_steps`, `estimate_horizon`, `build_scenario`, `SimClient`, KPI mapping, `simulate()` with fallback |
+| `sim/kpi.py` | `normalize_event` (contract keys, `t` rounded to 4 decimals) and `compute_takt` |
+| `sim/local_fallback.py` | Seeded deterministic trace + KPI generator with the same event shape |
+| `report/builder.py` | `build_report` (verdict thresholds `NG_RATE_LIMIT = 0.15`, `THROUGHPUT_RATIO_LIMIT = 0.5`, findings, suggestions) and `render_report_html` (self-contained dark-theme HTML with print styles, all values HTML-escaped) |
+
+### 4.2 Frontend (`frontend/`)
+
+React 19 + TypeScript + Vite, plain Three.js (WebGL 2.0, no React Three
+Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
+
+- `PromptPanel` (left): prompt input with the demo prompt, actions
+  「生成模型」「生成工序」「运行仿真」「生成报告」 and 「一键演示」 (runs
+  generate → process → simulate → report in sequence), plus generation status
+  (script, `PARAMS`, `source`, `model`, `retries`, per-attempt log) and the
+  step list (op, station, name, description, rules).
+- `Viewport3D` + `three/` (centre): `STLLoader` + `OrbitControls`, camera
+  fitted to the bounding box, grid, lights and X/Y/Z size labels; switches to
+  the four-station line for playback.
+- `KpiPanel` (right): KPI cards (takt, NG rate, bottleneck, throughput/scrap,
+  lead times, utilisation, per-station table), run metadata (`run_id`,
+  `scenario_id`, `horizon_s`, `event_count`) and the sim source badge driven
+  by `meta.source` (`仿真 · 真实 sim` vs `仿真 · 本地兜底`, with
+  `meta.fallback_reason` on hover).
+- `Timeline` + `three/playback.ts`: scrubable timeline covering `0 .. max(t)`
+  of `trace` (scrubbing works both ways). Playback is derived purely from
+  trace events: `job.arrive` → job appears at its first station; `job.start`
+  → processing at `stationId`; `job.finish` with `scrapped == false` → moves
+  to the next station (or finished area after the last step); `job.finish`
+  with `scrapped == true` → NG, turns red and stays at that station;
+  `machine.state` → station lamp colour (`processing` blue, `idle` green,
+  `starved` green-ish/yellow, `setup`/`blocked` yellow, `down` red), with a
+  brief red flash on a scrapped `job.finish` at S4.
+- `LlmSettings` modal bound to `GET`/`PUT /api/settings/llm` (mode, base URL,
+  model, API key, masked key hint, clear key).
+- `ReportPanel` drawer: verdict badge (`可行` / `有条件可行`), findings,
+  suggestions, NG events, printable HTML link and JSON download/copy.
+- Header status pills: backend health (`服务在线` / `后端未连接`), sim source,
+  and LLM state (`LLM · 离线兜底` / `LLM · <mode> 已配置` / `LLM · <mode> 未配置`).
+
+The Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
+in Docker, nginx does the same against `http://backend:8000`.
+
+### 4.3 Simulation service (`virtual-path-sim`, external, pinned)
+
+- Java 17 + Spring Boot 3.3.13, MIT, built from
+  `https://github.com/Virtual-Path/virtual-path-sim` at
+  `1c2e14f03195c6396179e81326d4c51d18e6a774` by `deploy/sim.Dockerfile`.
+- Endpoints used: `PUT/POST /api/v1/scenarios`, `POST /api/v1/sim-runs`,
+  `GET /api/v1/sim-runs/{runId}/events`. Health: `GET /api/v1/health` →
+  `{"status":"UP",...}`.
+- Not used in Stage A: PLC scenario simulator, comparisons, snapshots,
+  async runs.
+
+### 4.4 Deployment files
+
+| File | Purpose |
+|---|---|
+| `deploy/sim.Dockerfile` | Multi-stage build: `maven:3.9-eclipse-temurin-17` + git, clone, detached checkout of `SIM_COMMIT` (build fails if `HEAD` differs), `mvn -B -q -DskipTests package`; runtime `eclipse-temurin:17-jre`, `ENTRYPOINT ["java","-jar","/app/sim.jar"]` |
+| `docker-compose.yml` | `sim`, `backend`, `frontend`; named volumes `sim-data`, `aifab-data`; sim healthcheck gates backend start |
+| `backend/Dockerfile` | `python:3.12-slim` + OpenCascade runtime libs, pip install, non-root `aifab` (uid 10001), `AIFAB_DATA_DIR=/data`, uvicorn on 8000 |
+| `frontend/Dockerfile` | `node:22-alpine` build (`npm ci`, `npm run build`) → `nginx:1.27-alpine` with `nginx.conf` and `dist/` |
+| `frontend/nginx.conf` | `client_max_body_size 2m`; `/api/` and `/files/` proxied to `http://backend:8000` (`proxy_read_timeout 300s` on `/api/`); SPA `try_files $uri $uri/ /index.html` |
+
+---
+
+## 5. LLM retry state machine
+
+`generate_cad()` in `app/llm/cad_generator.py`. `LLM_MAX_RETRIES` defaults to
+3 (clamped to 0..5), so the loop runs at most `1 + LLM_MAX_RETRIES = 4` LLM
+attempts, numbered 1..4.
+
+```
+            ┌─────────────────────────────────────────────┐
+            │ load_llm_config(): DB override > env > def. │
+            └──────────────────────┬──────────────────────┘
+                                   ▼
+                  use_llm = (mode != "cache") and configured()
+                    │ no                                    │ yes
+                    ▼                                       ▼
+          ┌───────────────────┐                 ┌──────────────────────────┐
+          │ CACHED FALLBACK   │                 │ attempt_no = 1           │
+          │ (llm_attempts = 0)│                 │ chat_completion(...)     │
+          └─────────┬─────────┘                 └────────────┬─────────────┘
+                    │                                        ▼
+                    │                       ┌──────────────────────────────────┐
+                    │                       │ LLMError? ──yes──▶ record attempt │
+                    │                       │  (ok=false, script=null)          │
+                    │                       │  next attempt, same conversation  │
+                    │                       └────────────────┬─────────────────┘
+                    │                                        │ no
+                    │                                        ▼
+                    │                       extract_code(content) → script
+                    │                                        ▼
+                    │                       run_cad_script(script, tag="a<n>")
+                    │                       (static check → sandbox → STL/STEP)
+                    │                         │ ok                    │ fail
+                    │                         ▼                       ▼
+                    │               ┌──────────────────┐   record attempt (ok=false,
+                    │               │ RETURN source=   │   script, error)
+                    │               │ "llm",           │   attempts left?
+                    │               │ retries=n-1      │     ├─ yes: append assistant
+                    │               │ model=<model>    │     │   reply + fix message
+                    │               └──────────────────┘     │   (error + previous script)
+                    │                                        └─ no ──┐
+                    ▼◀───────────────────────────────────────────────┘
+          ┌──────────────────────────────────────────────────────────────┐
+          │ CACHED FALLBACK: match_fallback(prompt) → run_cad_script(...,│
+          │ tag="fb") → append attempt{source:"fallback"}                │
+          │ RETURN source="fallback", retries=<llm attempts made>,      │
+          │        model=<last model called or null>                    │
+          │ (a failing fallback script → HTTP 500; does not happen in CI)│
+          └──────────────────────────────────────────────────────────────┘
+```
+
+Feedback construction on a failed attempt:
+
+- LLM returned a reply **and** a script could be extracted: append the
+  assistant reply (truncated to 8000 chars) and a user message containing the
+  failure text (last 2500 chars) and the previous script (first 6000 chars),
+  asking for the complete corrected script in one `python` block.
+- LLM returned a reply without a usable code block: append the reply and ask
+  for only the code block.
+- Transport/HTTP failure (`LLMError`): no conversation change; the next
+  iteration simply calls the model again.
+
+Response fields (see contract §2):
+
+- `source`: `"llm"` if an LLM script ran successfully, `"fallback"` if a
+  cached script was used.
+- `retries`: per the contract, the number of corrective retries after the
+  initial attempt — `0` when the first script ran, `3` when one initial + three
+  retries all failed and the cached fallback was used.
+- `attempts[]`: one entry per try, oldest first:
+  `{attempt_no, source, ok, error, duration_ms}`; a final fallback run is
+  appended with `source: "fallback"` (attempt numbers continue sequentially).
+- `model`: the model name reported by the endpoint, or `null` when no LLM call
+  was made.
+
+---
+
+## 6. CAD execution sandbox
+
+The LLM's output is treated as hostile input. Four in-process layers plus the
+container boundary apply; a script must pass all of them before STL/STEP files
+are published.
+
+| Layer | Where | What it does |
+|---|---|---|
+| **1. Static AST whitelist** | `cad/static_check.py` (runs in the API process *and* is re-run in the worker) | Script ≤ `CAD_MAX_SCRIPT_CHARS` (default 20 000). Imports limited to `build123d` and `math` (relative imports rejected). Attribute access starting with `__` rejected. Forbidden names (`eval`, `exec`, `compile`, `__import__`, `open`, `input`, `breakpoint`, `exit`, `quit`, `help`, `globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `memoryview`, `type`, `super`, `os`, `sys`, `subprocess`, `socket`, `pathlib`, `shutil`, `importlib`, `ctypes`, `builtins`, `pickle`, `marshal`, `io`, `inspect`, `threading`, `multiprocessing`, `signal`, `resource`, `tempfile`, `webbrowser`, `http`, `urllib`, `requests`, `httpx`, …) and forbidden attributes (`system`, `popen`, `spawn`, `fork`, `remove`, `unlink`, `rename`, `environ`, `chmod`, `kill`, …) rejected |
+| **2. Isolated child process** | `cad/runner.py` | `sys.executable -I cad/worker.py <script> <out_dir> <result.json>`, cwd = per-attempt output directory, timeout `CAD_TIMEOUT_S` (default 10 s, minimum 1 s). Environment is rebuilt from scratch: `PATH`, `PYTHONIOENCODING`, `PYTHONDONTWRITEBYTECODE`, `TEMP`/`TMP` pointing at the output dir, `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` pointing at `<out_dir>/home` (build123d's import chain needs a resolvable home; the real user profile stays out of reach), plus Windows OS basics (`SYSTEMROOT`, `WINDIR`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`) — **no API keys or application secrets**. The script source is written to `data/tmp/` and deleted in a `finally` block |
+| **3. Runtime audit hook** | `cad/worker.py` (`sys.addaudithook`) | Blocks `subprocess.*`, `os.system`, `os.exec*`, `os.spawn*`, `os.fork`, `os.posix_spawn`, `os.kill`, `os.startfile`, `socket.*`, `urllib.*`, `http.client.*`, `ftplib`, `smtplib`, `poplib`, `imaplib`, `webbrowser`, `pty`, `telnetlib`; blocks file opens for writing and `os.remove/unlink/rename/rmdir/mkdir/chmod/truncate` outside the attempt output directory (and temp dir) |
+| **4. Restricted builtins + import whitelist** | `cad/worker.py` | The script's `__builtins__` contains only an allow-list of safe builtins plus a handful of exception types; `__import__` is replaced by a wrapper that only permits `build123d` and `math`. `build123d` is imported *before* restrictions are installed; the script itself may only use `from build123d import *` and `import math` |
+| **5. Container (Docker path)** | `backend/Dockerfile` | Backend runs as unprivileged user `aifab` (uid 10001); only `/data` is writable; no Docker socket, no privileged mode |
+
+Script obligations enforced by the worker: it must define `part` (a
+`build123d` `Shape`, or an object with `bounding_box` and `volume`) or a
+callable `build_part()` returning one, and may define a literal `PARAMS` dict.
+The worker itself exports `part.stl` and `part.step` and computes metrics:
+`triangles`, `bbox_mm` `[X, Y, Z]`, `volume_mm3`, `stl_bytes`, `step_bytes`.
+Errors are returned as a cleaned traceback (last 16 lines, ≤ 4000 chars, paths
+replaced by `<out>` / `<script>`) and become the feedback text for the next
+retry.
+
+Per-attempt directories: `data/files/<task_id>/<tag>/` with `tag` = `a1`,
+`a2`, … for LLM attempts and `fb` for the fallback; on success the files are
+copied to `data/files/<task_id>/final/part.{stl,step}`, which is what
+`stl_url` / `step_url` point to. Failed attempt directories are deleted.
+
+**Honest limitation.** These layers are defense-in-depth appropriate for a
+hackathon demo with a user-supplied prompt and a user-supplied LLM. They are
+not a hostile multi-tenant sandbox: CPython audit hooks and AST filters are
+not a formal security boundary, and the container has normal network access.
+For any public deployment, run untrusted script execution in a dedicated
+microVM / gVisor / Firecracker worker with seccomp, no egress, read-only root
+filesystem and strict resource limits.
+
+---
+
+## 7. CAD parameters → process rules
+
+`app/process/generator.py` is deterministic and never calls an LLM.
+
+### 7.1 Feature extraction (`derive_features`)
+
+| Feature | Recognised `params` keys | Hole group produced |
+|---|---|---|
+| Centre bore | first positive value among `center_bore_d_mm`, `centre_bore_d_mm`, `center_bore_mm`, `center_hole_d_mm`, `centre_hole_d_mm`, `bore_d_mm`, `inner_d_mm`, `inner_diameter_mm` | `1 × Ø<d> mm centre bore` |
+| Corner holes | `corner_hole_count` (> 0), optional `corner_hole_d_mm`, label from `corner_hole` | `<n> × Ø<d> mm <label> corner holes` |
+| Generic hole group | `hole_count` (> 0), optional `hole_d_mm` | `<n> × Ø<d> mm mounting holes` |
+| Explicit hole list | `holes` (non-empty list) | `len(holes) × holes` |
+| Single hole | `hole_d_mm` when no other group matched | `1 × Ø<d> mm hole` |
+
+Unknown keys are ignored; booleans and non-positive numbers are not treated as
+dimensions.
+
+### 7.2 Operation mapping
+
+| Order | Condition | `op` | Station | Template name | Rule string recorded |
+|---|---|---|---|---|---|
+| 1 | always | `mill` | `S1` | Face milling | `blank geometry -> mill (S1)` |
+| 2 | `total_holes > 0` | `drill` | next (`S2` in the 4-step chain) | Drilling | `hole features (<N>) -> drill (S2)` |
+| 2′ | `total_holes == 0` | — (skipped) | — | — | `no hole features -> drill skipped` |
+| 3 | always | `deburr` | next (`S3`, or `S2` when drill is skipped) | Deburring | `machined edges -> deburr (S3)` |
+| 4 | always | `inspect` | next (`S4`, or `S3` when drill is skipped) | Vision inspection | `final quality gate -> inspect (S4, NG scrap rate 8%)` |
+
+- Station ids are assigned sequentially (`S1`, `S2`, …) in the order steps are
+  added; the `inspect` step is always last and is the only station that
+  produces NG parts.
+- `summary` = step names joined with ` -> ` plus `(<n> stations)`.
+- The demo prompt's params give: `shape=square_flange`, `size_mm=120`,
+  `thickness_mm=12`, `center_bore_d_mm=30`, `corner_hole_count=4`,
+  `corner_hole=M8`, `corner_hole_d_mm=8.4`, `corner_hole_inset_mm=15`,
+  `outer_corner_radius_mm=6` → 1 centre bore + 4 corner holes = **5 holes** →
+  `mill S1 → drill S2 → deburr S3 → inspect S4`.
+- An LLM description pass is *not* part of the plan; the response's `steps`
+  come entirely from `generate_process`.
+
+---
+
+## 8. Process steps → Scenario v1 mapping
+
+`build_scenario()` in `app/sim/adapter.py` turns the normalised steps into a
+`virtual-path-sim` Scenario v1 document. Inputs are sanitised first:
+`normalize_steps` lower-cases `op` and replaces invalid or duplicate station
+ids with `S<index>`.
+
+| Scenario v1 field | Value produced by the adapter |
+|---|---|
+| `schemaVersion` | `"1.0"` |
+| `scenarioId` | `scn_aifab_<task_id>` — any character outside `[A-Za-z0-9_-]` becomes `_`, truncated to 128 chars |
+| `name` / `description` | `AI-Fab cell for <task_id>` / `Generated by virtual-path-ai-fab: mill(S1) -> drill(S2) -> …` |
+| `units` | `{length: "mm", time: "s", upAxis: "Y"}` |
+| `zones` | one zone `zone_1` ("AI-Fab Cell") with one line `line_1` ("Line 1") |
+| `zones[0].lines[0].stations[]` | one station per step: `id` = `station`, `name` = `"<station> <step name>"`, `modelId` and `process` from the op template (table below), `transform.pos` = `[i × 3200, 0, 0]` mm, `footprint` = `[2400, 1800]` mm with `clearance` 800 mm, `buffer.in/out.capacity` = 4 |
+| `products[]` | one product `p_part` ("AI-Fab workpiece"), `route` = station ids in step order, `bom: ["mat_blank"]` |
+| `orders[]` | one work order `wo_1` (`productId: "p_part"`, `qty` = `workpieces`, `releaseAt: 0`) |
+| `shifts[]` | one shift `shift_1` from `0` to `horizon` |
+| `connections[]` | chain `S1→S2→S3→S4` (over the actual station ids), `type: "conveyor"`, `travelTime: 5.0` s |
+| `simulation.horizon` | `estimate_horizon()`: `min(86400, ceil(max(3600, workpieces × (Σ mean cycle time + 5 s × (n − 1)) × 3) / 600) × 600)` seconds — 4800 s for the default 4-step, 10-piece demo |
+| `simulation.warmup` | **0** — a 10-piece order inside a warm-up window would be discarded from the KPIs |
+| `simulation.seeds` | `[seed]` (request `seed`, default 42) |
+| `simulation.detail` | `"standard"` |
+| `metadata` | `author: "virtual-path-ai-fab"` |
+
+Station templates (`app/process/templates.py`):
+
+| `op` | Template name | `modelId` | `cycleTime` | `scrapRate` |
+|---|---|---|---|---|
+| `mill` | Face milling | `eq.cnc.mill@1.0.0` | triangular, min 55 s / mode 65 s / max 80 s | 0.0 |
+| `drill` | Drilling | `eq.drill.radial@1.0.0` | triangular, min 35 s / mode 42 s / max 55 s | 0.0 |
+| `deburr` | Deburring | `eq.deburr.bench@1.0.0` | constant 12 s | 0.0 |
+| `inspect` | Vision inspection | `eq.vision.inspect@1.0.0` | constant 8 s | **0.08** (`DEFAULT_NG_RATE`; overridable 0..0.5) |
+| any other | General machining | `eq.generic.station@1.0.0` | constant 15 s | 0.0 |
+
+Notes:
+
+- The NG demo is driven **only** by the `inspect` station's `scrapRate`
+  (default 0.08). Every other station template has `scrapRate` 0.0, so the
+  only red parts in playback are S4 inspection rejects; with `seed=42` and 10
+  pieces the feasibility probe observed both scraps at S4.
+- `/api/simulate` does not expose an NG-rate parameter; the template default
+  applies.
+- **Sim payload gotchas handled by the adapter:** the sim run record's
+  `aggregate` object has no bottleneck ranking and no event count, so
+  `bottleneck` is read from `kpis[0].bottlenecks[0].stationId` (falling back
+  to the highest-utilisation station) and `event_count` is the number of
+  normalised events; `throughputUnits`, `scrapUnits`, lead times,
+  `maximumUtilization` and `stations` are taken from `aggregate` with
+  `kpis[0]` as fallback.
+
+---
+
+## 9. KPI definitions and trace shape
+
+From `docs/api-contract.md` §4 (binding) and the implementation in
+`app/sim/adapter.py` / `app/sim/kpi.py`:
+
+| Field | Definition | Implementation detail |
+|---|---|---|
+| `cycle_time` | Takt time in seconds: `(last good completion − first good completion) / (throughput_units − 1)` computed from `job.finish` events at the last station; falls back to `lead_time_s / station_count` when fewer than 2 good units finish | `compute_takt`: requires `throughput_units ≥ 2` and at least two non-scrapped `job.finish` events at the last station; rounded to 2 decimals |
+| `ng_rate` | `scrap_units / (throughput_units + scrap_units)`; `0` when nothing was processed | rounded to 4 decimals |
+| `bottleneck` | Primary bottleneck station id | `kpis[0].bottlenecks[0].stationId`; fallback: station with the highest utilisation; last resort: first step's station |
+| `throughput_units` | Good units that finished the last station | `aggregate.throughputUnits` (fallback `kpis[0]`) |
+| `scrap_units` | Units scrapped (NG) | `aggregate.scrapUnits` (fallback `kpis[0]`) |
+| `lead_time_s` | Mean order-to-completion lead time of good units | `aggregate.leadTimeAvgSec`, rounded to 2 decimals |
+| `lead_time_p95_s` | P95 order-to-completion lead time of good units | `aggregate.leadTimeP95Sec`, rounded to 2 decimals |
+| `on_time_rate` | Share of orders completed on time (part of the response object) | `aggregate.onTimeRate`, rounded to 4 decimals |
+| `max_utilization` | Highest station utilisation | `aggregate.maximumUtilization`, rounded to 4 decimals |
+| `stations[]` | Per-station metrics | `{station_id, utilization (4 dp), completed_units, scrap_units, oee (4 dp), processing_s (2 dp)}` from `aggregate.stations` (fallback `kpis[0].stations`) |
+
+`trace[]`: normalised to `{t, type, entityId, entityType, state, orderId,
+productId, stationId, data}` (only keys present in the source event are kept),
+`t` rounded to 4 decimals, sorted ascending by `t` with a stable sort so
+equal-timestamp events keep the sim's log order. Event types requested and
+emitted: `job.arrive`, `job.start`, `job.finish` (`data.scrapped` marks NG,
+`data.cycleTime` is the station cycle), `machine.state` (`state` ∈ `idle`,
+`setup`, `processing`, `blocked`, `starved`, `down`), `order.done`,
+`shift.change`.
+
+`meta`:
+
+| Field | Meaning |
+|---|---|
+| `source` | `"sim"` when `virtual-path-sim` answered and produced a COMPLETED run; `"local-fallback"` otherwise |
+| `scenario_id` | `scn_aifab_<task_id>` |
+| `run_id` | sim run id (`run_<16 hex>`), or `null` for `local-fallback` |
+| `event_count` | number of events in `trace` |
+| `seeds` | `[seed]` |
+| `horizon_s` | Scenario horizon used |
+| `workpieces` | Planned order quantity from the request (the order's `qty`), stored so the report verdict does not have to infer it from `throughput + scrap` |
+| `fallback_reason` | `null` for `sim`; `"<ExceptionType>: <message>"` (≤ 300 chars) for `local-fallback` |
+
+Report thresholds (`app/report/builder.py`): `FEASIBLE` / `可行` when a
+simulation exists and `ng_rate ≤ 0.15` and `throughput_units ≥ 0.5 ×
+meta.workpieces` (falling back to `throughput_units + scrap_units` if
+`meta.workpieces` is absent); otherwise `CONDITIONAL` / `有条件可行`. The
+probe configuration (`workpieces=10`, `seed=42`, S4 `scrapRate=0.08`) yields 8
+good + 2 scrapped → NG rate 0.20 → `CONDITIONAL`, with findings and
+suggestions that name the NG rate and the bottleneck. Findings also state
+whether the simulation came from
+`virtual-path-sim` ("authoritative discrete-event simulation") or from the
+local fallback ("KPIs are illustrative, not authoritative DES results").
+
+---
+
+## 10. Fallback design
+
+| Failure | Detection | Fallback | Visible signal |
+|---|---|---|---|
+| No LLM configured; `LLM_MODE=cache`; or no key for a non-local endpoint | `load_llm_config().configured()` | Cached build123d script chosen by prompt keywords (`square_flange`, `l_bracket`, `bushing`; default flange) | `source: "fallback"`, `model: null`, attempt entry with `source: "fallback"` |
+| LLM HTTP/timeout/transport error, or generated script rejected by static check, sandbox, or CAD kernel | `LLMError` or `CadRunResult.ok == false` | Retry with feedback; after all attempts, the cached script | `attempts[]` shows each failure and its `error`; final `source: "fallback"`, `retries` |
+| `virtual-path-sim` unreachable, times out (`SIM_TIMEOUT_S`, default 20 s), returns HTTP ≥ 400 / non-`COMPLETED`, invalid JSON, or an unexpected payload shape | `SimUnavailable`, `httpx.HTTPError`, `ValueError`, `KeyError`, `TypeError` in `adapter.simulate()` | `sim.local_fallback.simulate_local()` | `meta.source: "local-fallback"`, `meta.fallback_reason`, `meta.run_id: null`; report adds a finding and a suggestion to start the sim |
+| Sim record missing fields | `_map_kpi` fallbacks | `aggregate` ↔ `kpis[0]` cross-fallback; bottleneck from `bottlenecks[0]` or max utilisation | — |
+
+Local fallback generator (`sim/local_fallback.py`):
+
+- RNG seeded with `seed × 7919 + 17`; constant distributions use their exact
+  value, all others use `mean × U(0.9, 1.1)` (min 0.5 s, rounded to 3
+  decimals).
+- Jobs are processed in FIFO order; a unit can be scrapped only at the last
+  `inspect` step, with probability equal to that step's `scrapRate` (0.08);
+  scrapped jobs never reach later stations.
+- Emits the same six event types: `shift.change` at `t=0`, `machine.state`
+  `starved` per station at `t=0`, `job.arrive` for every unit at `t=0`,
+  `job.start` + `machine.state: processing`, `job.finish` + `machine.state`
+  (`starved`, or `idle` for the last unit), and `order.done` at the last
+  disposal time.
+- KPIs: utilisation = processing time / horizon (capped at 1.0), OEE =
+  utilisation, bottleneck = highest utilisation, `on_time_rate = 1.0`; takt
+  time uses the same `compute_takt` helper.
+- Output shape is identical to the sim path, so the frontend needs no special
+  case beyond the source badge.
+
+The report generator adds explicit text when the local fallback was used, so
+a fallback result can never be mistaken for an authoritative sim run.
+
+---
+
+## 11. Persistence and data layout
+
+SQLite database: `<AIFAB_DATA_DIR>/aifab.sqlite3` (default `backend/data/`),
+stdlib `sqlite3`, `journal_mode=WAL`, busy timeout 30 s, one short-lived
+connection per operation.
+
+```sql
+CREATE TABLE tasks (
+    id            TEXT PRIMARY KEY,          -- tsk_<10 hex>
+    prompt        TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'created',  -- created|generated|processed|simulated
+    generate_json TEXT,                      -- full /api/generate payload
+    process_json  TEXT,                      -- full /api/process payload
+    simulate_json TEXT,                      -- full /api/simulate payload
+    created_at    TEXT NOT NULL,             -- ISO-8601 UTC
+    updated_at    TEXT NOT NULL
+);
+
+CREATE TABLE attempts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     TEXT NOT NULL,
+    kind        TEXT NOT NULL,               -- 'cad'
+    attempt_no  INTEGER NOT NULL,            -- 1..n, sequential across LLM and fallback
+    source      TEXT,                        -- 'llm' | 'fallback'
+    script      TEXT,                        -- the exact script that was run (null on LLM transport failure)
+    error       TEXT,                        -- cleaned traceback / rejection message
+    ok          INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX idx_attempts_task ON attempts(task_id, id);
+
+CREATE TABLE settings (
+    key        TEXT PRIMARY KEY,             -- llm_mode | llm_base_url | llm_model | llm_api_key
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+```
+
+- `attempts` is the audit trail: every script tried (generated or fallback) is
+  stored with its error and duration. Rows are append-only; regenerating an
+  existing task adds new attempts without deleting older ones.
+- `settings` holds only runtime overrides; `GET /api/settings/llm` reports
+  `source` as `db` when any override row exists, `env` when env vars are set,
+  else `default`. The API key is returned only as `has_api_key` and
+  `api_key_hint` (`****` + last 4 characters).
+
+Data directory:
+
+```
+<AIFAB_DATA_DIR>/                 (local: backend/data ; compose: /data volume aifab-data)
+├── aifab.sqlite3                 SQLite database (WAL files alongside)
+├── files/                        mounted read-only at /files
+│   └── <task_id>/
+│       ├── a1/ a2/ … fb/         per-attempt sandbox output (result.json, part.stl, part.step, sandbox home/)
+│       └── final/
+│           ├── part.stl          stl_url = /files/<task_id>/final/part.stl
+│           └── part.step         step_url = /files/<task_id>/final/part.step
+└── tmp/                          scratch directory for generated scripts (deleted after each run, never served)
+```
+
+---
+
+## 12. Deployment topology
+
+### 12.1 Docker Compose (authored; **not executed** in the authoring environment)
+
+| Service | Build | Ports | Volumes | Environment | Depends on |
+|---|---|---|---|---|---|
+| `sim` | context `.`, dockerfile `deploy/sim.Dockerfile`, args `SIM_REPO`, `SIM_COMMIT=1c2e14f0…`, `SIM_VERSION=0.1.0-SNAPSHOT` | `8090` internal (not published) | `sim-data:/data` | `SIM_PORT=8090`, `SIM_SCENARIO_DIR=/data/scenarios`, `SIM_RUN_DIR=/data/runs`, `SIM_SNAPSHOT_DIR=/data/snapshots` | — |
+| `backend` | `./backend` | `8000:8000` | `aifab-data:/data` | `AIFAB_DATA_DIR=/data`, `SIM_SERVICE_URL=http://sim:8090`, `CORS_ORIGINS=http://localhost:8080`, `LLM_MODE`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TIMEOUT_S` (interpolated from `.env` with defaults) | `sim` (condition `service_healthy`) |
+| `frontend` | `./frontend` | `8080:80` | — | — | `backend` |
+
+- Named volumes: `sim-data` (sim scenarios/runs/events), `aifab-data`
+  (SQLite DB, generated STL/STEP files).
+- `sim` healthcheck: `bash -c 'exec 3<>/dev/tcp/127.0.0.1/8090 && printf "GET /api/v1/health HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && grep -q UP <&3'`
+  — interval 5 s, timeout 3 s, retries 20, start period 20 s. It needs no
+  `curl`/`wget` in the JRE image because bash's `/dev/tcp` is enough.
+- No `env_file:` is used (the `.env` file may be absent). Compose interpolates
+  the listed `LLM_*` variables from `.env` in the repository root. Other
+  backend tuning variables (`LLM_MAX_RETRIES`, `LLM_TEMPERATURE`,
+  `LLM_MAX_TOKENS`, `SIM_TIMEOUT_S`, `CAD_TIMEOUT_S`, `CAD_MAX_SCRIPT_CHARS`)
+  use their code defaults inside Compose; they can be added to the
+  `environment:` block if needed.
+- `frontend/nginx.conf` is installed as `/etc/nginx/conf.d/default.conf`; it
+  resolves `backend` via Docker's embedded DNS at nginx start (the `backend`
+  container is created first because of `depends_on`).
+- `deploy/sim.Dockerfile` needs network access at build time (git clone,
+  Maven Central, base images), as do the backend (PyPI) and frontend (npm)
+  builds. Pre-build the images before an offline demo.
+- `frontend/Dockerfile` uses `npm ci`, which requires
+  `frontend/package-lock.json` to be committed.
+
+**Verification status:** these files were authored on a machine without a
+running Docker daemon and have not been built or run. See
+[`feasibility.md`](feasibility.md) for the exact list of unverified items.
+
+### 12.2 Local development (verified path)
+
+```
+Vite dev server :5173 ──/api, /files──▶ Uvicorn :8000 ──HTTP──▶ virtual-path-sim :8090
+        (browser)                         │  SQLite + files in backend/data/
+                                          └──(sim unreachable)──▶ local fallback
+```
+
+- Backend: `py -3.12 -m venv .venv`, install `requirements.txt`, run
+  `uvicorn app.main:app --port 8000` from `backend/`.
+- Frontend: `npm install`, `npm run dev` from `frontend/` (Vite proxies `/api`
+  and `/files` to `http://localhost:8000`).
+- Sim: `java -jar ../virtual-path-sim/target/virtual-path-sim-0.1.0-SNAPSHOT.jar`
+  (port 8090) from a sibling checkout at the pinned commit, or
+  `docker compose up -d --build sim` once Docker is available.
+
+---
+
+## 13. Security notes
+
+- **Secrets.** The LLM API key lives only in the environment (`.env`,
+  git-ignored) or in the local SQLite `settings` table. It is never returned by
+  the API, never logged, never written into the `attempts` table, and never
+  passed to the CAD child process (its environment is rebuilt from scratch).
+  `PUT /api/settings/llm` with `"api_key": ""` deletes the stored key. The
+  compose file forwards only `LLM_*` values from `.env`; it does not mount
+  `.env` into containers.
+- **LLM data flow.** Prompts and the generated-script conversation (including
+  tracebacks and the previous script on retries) are sent to whatever
+  endpoint the user configures. No prompt content is sent anywhere else.
+- **Untrusted generated code.** See §6 for the layers and their honest limits.
+  The backend container runs as non-root `aifab`; the child process inherits
+  that user. Generated files are published only after both STL and STEP exist
+  and are non-empty.
+- **File serving.** `/files` is a static mount of `<data>/files`; anything
+  under it is downloadable by URL (final artefacts and the per-attempt
+  directories). Task ids are random 10-hex suffixes and there is no
+  authentication, so the service is meant for a local or private demo network.
+- **CORS.** Restricted to `CORS_ORIGINS` (default
+  `http://localhost:5173,http://localhost:8080`), credentials disabled.
+- **HTML report.** Every value interpolated into the HTML report is escaped
+  with `html.escape`; the page loads no external resources.
+- **No authentication anywhere.** The API, the settings endpoint and the
+  sandbox are unauthenticated in Stage A. Do not expose them to the public
+  internet. The sim service is not published by Compose and has no auth of its
+  own; keep it on the internal network.
+- **Containers.** Backend non-root; sim and nginx use their image defaults;
+  no privileged mode, no Docker socket, no host mounts. Default Docker bridge
+  networking leaves outbound internet access open, which is what allows the
+  backend to reach an external LLM endpoint — the CAD worker relies on the
+  Python-level restrictions plus this network model.
+- **Prompt length and script limits.** Prompt ≤ 4000 chars, generated script
+  ≤ 20 000 chars, execution ≤ 10 s, `steps` ≤ 12, `workpieces` ≤ 100, seed
+  range validated by Pydantic.
+
+---
+
+## 14. Stage B–D roadmap
+
+Stage A is the submission scope described above. The following stages are
+**not implemented**; they are listed to show the intended growth path and the
+boundaries of the current design.
+
+**Stage B — pilot hardening**
+
+- Build and run the Compose stack in CI on a host with Docker; add image
+  scanning and pinned base-image digests.
+- Authentication/authorization for `PUT /api/settings/llm` and the API;
+  per-client rate limits; retention/cleanup of tasks, attempts and generated
+  files.
+- Use more of the pinned sim API: snapshots and `POST /api/v1/comparisons` to
+  compare two seeds or two process variants side by side; optionally the async
+  `?async=true` run mode for larger orders.
+- Live-LLM regression suite (recorded prompts/endpoints) in addition to the
+  offline fallback tests.
+- Optional LLM pass to polish step descriptions (never required to produce
+  `steps`).
+
+**Stage C — suite integration**
+
+- Multi-product and multi-order Scenario mapping (routes, shifts, breaks,
+  due dates) and lot/batch sizes.
+- Integrate `virtual-path-vision` (Windows/WPF or an edge service) as a real
+  inspection data source feeding the S4 gate instead of a simulated
+  `scrapRate`.
+- Control-logic handshake using the sim's PLC scenario simulator
+  (`/api/v1/plc/scenarios/run`) — still simulation, not hardware I/O.
+- Publish KPI/feasibility results to `virtual-path-mes` and accept BOM/routing
+  context from it; align with the suite's Scenario/SimEvent/FeasibilityReport
+  contracts.
+
+**Stage D — production**
+
+- Multi-tenant execution: microVM/gVisor workers with seccomp, no egress,
+  read-only root filesystem and CPU/memory limits for every generated script.
+- Queue-based orchestration, PostgreSQL, object storage, OIDC, structured
+  logging, metrics and tracing.
+- Local / domestic-GPU model serving behind the same OpenAI-compatible
+  interface (no change to the application contract).
+- CAM toolpaths and G-code export from the validated CAD model; hardware PLC
+  integration for the four-station cell.

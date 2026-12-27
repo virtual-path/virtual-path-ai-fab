@@ -1,0 +1,17 @@
+# Keep the build context small; only requirements.txt and app/ are copied.
+.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.mypy_cache
+tests
+data
+.env
+.env.*
+*.db
+*.sqlite3
+*.log
+Dockerfile
+.dockerignore

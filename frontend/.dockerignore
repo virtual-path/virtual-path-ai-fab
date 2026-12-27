@@ -1,0 +1,9 @@
+# Keep node_modules / build output / local env files out of the image build.
+node_modules
+dist
+.vite
+.env
+.env.*
+*.log
+Dockerfile
+.dockerignore

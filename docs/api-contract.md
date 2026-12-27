@@ -1,0 +1,275 @@
+# AI-Fab API Contract (v0.1, Stage A)
+
+Source of truth for the frontend, the backend, and the docs. Base URL: `/api`
+(Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
+in Docker Compose nginx proxies both to `backend:8000`).
+
+All request/response bodies are JSON (UTF-8). Errors use FastAPI's default
+shape: `{"detail": "..."}` (or a 422 validation-error object). Generated files
+are served read-only under `/files/...`.
+
+## 1. Health
+
+`GET /api/health`
+
+```json
+{
+  "status": "ok",
+  "service": "virtual-path-ai-fab",
+  "version": "0.1.0",
+  "llm": { "mode": "auto", "configured": false, "base_url": "", "model": "" },
+  "sim_url": "http://localhost:8090"
+}
+```
+
+## 2. Generate CAD — `POST /api/generate`
+
+Request:
+
+```json
+{ "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔", "task_id": null }
+```
+
+`task_id` is optional. When omitted a new task `tsk_<10 hex>` is created and
+returned. Passing an existing `task_id` overwrites that task's CAD stage.
+
+Response `200`:
+
+```json
+{
+  "task_id": "tsk_ab12cd34ef",
+  "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
+  "script": "from build123d import *\nPARAMS = {...}\n...",
+  "stl_url": "/files/tsk_ab12cd34ef/final/part.stl",
+  "step_url": "/files/tsk_ab12cd34ef/final/part.step",
+  "params": {
+    "shape": "square_flange",
+    "size_mm": 120.0,
+    "thickness_mm": 12.0,
+    "center_bore_d_mm": 30.0,
+    "corner_hole_count": 4,
+    "corner_hole": "M8",
+    "corner_hole_d_mm": 8.4,
+    "corner_hole_inset_mm": 15.0,
+    "outer_corner_radius_mm": 6.0
+  },
+  "retries": 0,
+  "source": "llm",
+  "model": "deepseek-chat",
+  "metrics": {
+    "triangles": 1234,
+    "bbox_mm": [120.0, 120.0, 12.0],
+    "volume_mm3": 123456.7,
+    "stl_bytes": 61704,
+    "step_bytes": 54321
+  },
+  "attempts": [
+    { "attempt_no": 1, "source": "llm", "ok": false, "error": "Traceback...", "duration_ms": 900 },
+    { "attempt_no": 2, "source": "llm", "ok": true, "error": null, "duration_ms": 1100 }
+  ]
+}
+```
+
+Semantics:
+
+- `retries` = number of corrective retries after the initial LLM attempt
+  (`0` when the first script ran; `3` when 1 initial + 3 retries all failed and
+  the cached fallback was used).
+- `source`: `"llm"` (LLM-generated script that executed successfully) or
+  `"fallback"` (one of the cached, pre-written build123d scripts; also used
+  when no LLM is configured or `LLM_MODE=cache`, or after retries are exhausted).
+- `model`: model name used, or `null` for fallback without an LLM call.
+- `metrics.bbox_mm`: `[x, y, z]` bounding-box extents in millimetres.
+- `attempts[]`: one entry per try, newest last (max 4 entries = 1 initial + 3
+  retries); a final fallback run is appended with `source: "fallback"`.
+
+## 3. Process plan — `POST /api/process`
+
+Request:
+
+```json
+{ "params": { "shape": "square_flange", "corner_hole_count": 4, "center_bore_d_mm": 30.0 },
+  "task_id": "tsk_ab12cd34ef" }
+```
+
+`task_id` is optional; when present the plan is stored on the task.
+
+Response `200`:
+
+```json
+{
+  "steps": [
+    { "op": "mill",    "station": "S1", "name": "Face milling",      "description": "Face and contour milling of the blank (120 x 120 x 12 mm)." },
+    { "op": "drill",   "station": "S2", "name": "Drilling",          "description": "Drill 5 holes: 1 x Ø30 mm centre bore, 4 x M8 (Ø8.4 mm) corner holes." },
+    { "op": "deburr",  "station": "S3", "name": "Deburring",         "description": "Remove burrs from edges and hole rims." },
+    { "op": "inspect", "station": "S4", "name": "Vision inspection", "description": "Vision inspection gate; NG parts are rejected at S4." }
+  ],
+  "summary": "Mill -> Drill -> Deburr -> Vision inspection (4 stations)",
+  "rules": ["planar blank -> mill (S1)", "hole features (5) -> drill (S2)", "edges -> deburr (S3)", "final gate -> inspect (S4)"]
+}
+```
+
+Rules are template-first: features in `params` map deterministically to
+operations; the LLM is never required to produce `steps`. Strings in this
+example are illustrative — the plan skips `drill` and renumbers stations
+(`S1 mill, S2 deburr, S3 inspect`) when `params` has no hole features.
+
+## 4. Simulate — `POST /api/simulate`
+
+Request:
+
+```json
+{ "steps": [ /* as returned by /api/process */ ], "workpieces": 10,
+  "task_id": "tsk_ab12cd34ef", "seed": 42 }
+```
+
+`task_id` is optional (a new task is created if omitted so a report can still
+be requested). `seed` defaults to `42`. `workpieces` is 1..100 (default 10).
+
+Response `200`:
+
+```json
+{
+  "task_id": "tsk_ab12cd34ef",
+  "steps": [ /* echoed */ ],
+  "kpi": {
+    "cycle_time": 62.3,
+    "ng_rate": 0.1,
+    "bottleneck": "S1",
+    "throughput_units": 9,
+    "scrap_units": 1,
+    "lead_time_s": 507.1,
+    "lead_time_p95_s": 748.6,
+    "on_time_rate": 1.0,
+    "max_utilization": 0.093,
+    "stations": [
+      { "station_id": "S1", "utilization": 0.093, "completed_units": 10, "scrap_units": 0, "oee": 0.093, "processing_s": 650.0 }
+    ]
+  },
+  "trace": [
+    { "t": 0, "type": "shift.change", "entityId": "shift_1", "entityType": "shift", "data": { "state": "on" } },
+    { "t": 0, "type": "machine.state", "entityId": "S1", "entityType": "machine", "state": "starved" },
+    { "t": 0, "type": "job.arrive", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "unit": 1 } },
+    { "t": 5.2, "type": "job.start", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "visit": 1 } },
+    { "t": 70.4, "type": "job.finish", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "scrapped": false, "cycleTime": 65.2 } },
+    { "t": 139.4, "type": "job.finish", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S4", "data": { "scrapped": true, "cycleTime": 8.0 } },
+    { "t": 748.6, "type": "order.done", "entityId": "wo_1", "entityType": "order", "orderId": "wo_1", "productId": "p_part", "data": { "produced": 8, "scrap": 2 } }
+  ],
+  "meta": {
+    "source": "sim",
+    "scenario_id": "scn_aifab_tsk_ab12cd34ef",
+    "run_id": "run_03ff78da4f8d1d2b",
+    "event_count": 167,
+    "seeds": [42],
+    "horizon_s": 4800,
+    "workpieces": 10,
+    "fallback_reason": null
+  }
+}
+```
+
+KPI definitions:
+
+| Field | Definition |
+|---|---|
+| `cycle_time` | Takt time in seconds: `(last good completion - first good completion) / (throughput_units - 1)` computed from `job.finish` events at the last station; falls back to `lead_time_s / station_count` when fewer than 2 good units finish. |
+| `ng_rate` | `scrap_units / (throughput_units + scrap_units)` (0 when nothing was processed). |
+| `bottleneck` | Primary bottleneck station id (from sim `kpis[0].bottlenecks[0].stationId`; highest utilisation on fallback). |
+| `throughput_units` / `scrap_units` | Good units that finished the last station / units scrapped (NG). |
+| `lead_time_s` / `lead_time_p95_s` | Mean / P95 order-to-completion lead time of good units. |
+| `on_time_rate` | Fraction of completed orders whose last unit was disposed at or before `dueAt` (1.0 when no order has a due date; the generated scenario sets none). |
+| `max_utilization` | Highest station utilisation. |
+| `stations[]` | Per-station utilisation, completed/scrap units, OEE, processing seconds. |
+
+`meta.source` is `"sim"` when the real `virtual-path-sim` service answered, or
+`"local-fallback"` when a deterministic local trace generator was used
+(`meta.fallback_reason` explains why). The `trace` shape is identical in both
+cases: `job.arrive`, `job.start`, `job.finish` (`data.scrapped` flags NG),
+`machine.state` (`state` in `idle|setup|processing|blocked|starved|down`),
+`order.done`, `shift.change`. Events are sorted by `t`.
+
+NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
+
+## 5. Report — `GET /api/report/{task_id}`
+
+`?format=json` (default) returns:
+
+```json
+{
+  "task_id": "tsk_ab12cd34ef",
+  "generated_at": "2026-12-28T08:00:00+00:00",
+  "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
+  "part": { "stl_url": "...", "step_url": "...", "params": { }, "metrics": { } },
+  "generation": { "source": "llm", "retries": 1, "model": "deepseek-chat" },
+  "process": { "steps": [ ], "summary": "..." },
+  "simulation": {
+    "kpi": { },
+    "meta": { },
+    "trace_event_count": 167,
+    "ng_events": [ { "t": 139.4, "job_id": "job_1", "station": "S4" } ]
+  },
+  "verdict": "FEASIBLE",
+  "verdict_label": "可行",
+  "findings": ["..."],
+  "suggestions": ["..."]
+}
+```
+
+- `verdict`: `"FEASIBLE"` when a simulation exists and `ng_rate <= 0.15` and
+  `throughput_units >= 0.5 * meta.workpieces`; otherwise `"CONDITIONAL"`
+  (`verdict_label`: `可行` / `有条件可行`).
+- `format=html` returns a standalone printable HTML page (`text/html`).
+- `404 {"detail": ...}` for unknown task id; `409 {"detail": ...}` when the
+  task is incomplete: it has no CAD generation result yet, or no simulation
+  result yet (`detail` names the missing stage).
+
+## 6. LLM settings — `GET /api/settings/llm`, `PUT /api/settings/llm`
+
+The app works with any OpenAI-compatible `/chat/completions` endpoint (OpenAI,
+DeepSeek, Zhipu GLM, Moonshot, DashScope, Ollama, vLLM, ...). Users can fill
+in their own key/base URL/model. Keys are stored only in the local SQLite DB
+(or read from env vars) and are **never returned** by the API.
+
+`GET` response:
+
+```json
+{ "mode": "auto", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat",
+  "has_api_key": true, "api_key_hint": "****abcd", "source": "env", "configured": true }
+```
+
+`configured` is `true` when `mode != "cache"`, `base_url` and `model` are set,
+and either an API key is present or the endpoint is local (`localhost`,
+`127.0.0.1`, `host.docker.internal`).
+
+`PUT` request (all fields optional):
+
+```json
+{ "mode": "auto", "base_url": "https://api.deepseek.com/v1", "api_key": "sk-...", "model": "deepseek-chat" }
+```
+
+`mode` ∈ `auto | live | cache`.
+`auto`: call the LLM when `base_url`, `model` and a key (or a localhost
+endpoint) are configured, else use the cached fallback.
+`live`: always attempt the LLM first (falls back to cache on failure).
+`cache`: never call the LLM.
+Send `"api_key": ""` to clear the stored key. Response is the same shape as
+`GET`, with `source: "db"`, `"env"` or `"default"`.
+
+## 7. Frontend playback notes
+
+- Station order and labels come from `steps[]` (`station`, `name`, `op`).
+- Timeline range is `0 .. max(t)` over `trace`; scrubbing must work both ways.
+- Job position derivation from trace:
+  - `job.arrive` -> job appears at its first station.
+  - `job.start` -> job is being processed at `stationId` (machine lamp blue).
+  - `job.finish` with `data.scrapped == false` -> if `stationId` is the last
+    step, the job leaves to the finished area; otherwise the job travels from
+    the finished station to the next station, arriving when the next
+    `job.start` for that job occurs.
+  - `job.finish` with `data.scrapped == true` -> NG: job turns red at that
+    station and never moves again (S4 inspection rejects it).
+  - `machine.state` -> station lamp: `processing` blue, `idle` green,
+    `starved` green-ish/yellow, `setup` yellow, `blocked` yellow, `down` red;
+    a scrapped `job.finish` at S4 flashes the lamp red briefly.
+- Part viewport: load `stl_url` with `STLLoader` + `OrbitControls`, fit camera
+  to the bounding box, add grid + lights + simple X/Y/Z size labels.
