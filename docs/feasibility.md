@@ -102,7 +102,7 @@ Event breakdown (sums to 167):
 | Sim `aggregate` lacks bottleneck ranking / event count | Wrong or missing KPI | Adapter reads `kpis[0].bottlenecks[0].stationId` and counts normalised events; verified in the probe and covered by the live sim test | Verified |
 | Non-zero warm-up empties a 10-piece run | Empty/meaningless KPIs | Adapter pins `warmup = 0` | Verified |
 | Docker path never built here | Compose stack may fail on first run (missing OS lib for OCP wheels, `npm ci` lockfile, nginx upstream resolution, healthcheck assumption about bash in the JRE image, Maven needing network) | Dockerfiles written conservatively (pinned base images, `libgl1 libglib2.0-0 libxext6 libxrender1 libgomp1`, lockfile committed, bash `/dev/tcp` probe needing no curl/wget, git checkout verified with `git rev-parse`); **must be verified once with `docker compose up --build` on a host with Docker**; local dev path is the verified fallback | **Unverified** |
-| Compose forwards only a subset of tuning env vars | Tuning vars in `.env` have no effect in Compose | Documented in README/architecture; runtime settings via `PUT /api/settings/llm` work (DB overrides); extend `environment:` if needed | Documented |
+| Compose forwards only a subset of tuning env vars | Some tuning vars in `.env` have no effect in Compose | `LLM_MODE`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES`, `CAD_TIMEOUT_S`, `SIM_TIMEOUT_S` are forwarded; `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `CAD_MAX_SCRIPT_CHARS`, `CORS_ORIGINS` keep code defaults in Compose (documented in README/architecture); runtime LLM settings via `PUT /api/settings/llm` work (DB overrides) | Documented |
 | Sandbox escape / resource abuse | Host compromise in a public deployment | Five layers (AST whitelist, `python -I` child, audit hook, restricted builtins, non-root container) for demo-grade defense-in-depth; service is unauthenticated and meant for local/private demo networks; Stage D calls for microVM/gVisor workers with no egress | Honest limitation documented |
 | LLM API key leakage | Key theft | Key only in env or local SQLite; never returned by the API; never written to `attempts`; child process env rebuilt without secrets; `.env` git-ignored; compose does not mount `.env` | Implemented |
 | 20 % NG rate makes the demo verdict "有条件可行" | Presenter surprise | Documented as the expected probe outcome; demo script and Q&A explain the threshold rule (`ng_rate ≤ 0.15`, `throughput ≥ 0.5 × workpieces`) | Documented |
@@ -120,19 +120,37 @@ Event breakdown (sums to 167):
   instance on port 18090 with a separate data directory; validate → 0
   violations; synchronous 10-piece run COMPLETED in 135 ms; KPI values and
   167-event log as listed above.
-- **Local development path**: Python 3.12 virtual environment + Uvicorn on
-  `:8000`, Vite dev server on `:5173` proxying `/api` and `/files`, and the sim
-  jar on `:8090` — this is the path the team runs and demonstrates.
+- **Local development path (real stack)**: Python 3.12 virtual environment +
+  Uvicorn on `:8000`, Vite dev server on `:5173` proxying `/api` and `/files`,
+  and an isolated `virtual-path-sim` instance on `:18090`. Driven through
+  headless Chrome: the "一键演示" (one-click demo) flow completed in **7.8 s**
+  with status pills `服务在线 · 仿真 · 真实 sim · LLM · 离线兜底`, 8 good / 2
+  NG at S4 (20 %), takt 86.7 s, bottleneck S1, verdict `有条件可行`, 167 trace
+  events, and **0 console errors/warnings**. Screenshots are archived under
+  `docs/screenshots/` and embedded in the README.
+- **Deterministic demo outcome**: `scenarioId` is derived from the process
+  chain (`scn_aifab_645e0401ac` for the flange chain) instead of the task id,
+  so the sim's keyed RNG reproduces the same 8 good / 2 NG outcome, KPI values
+  (takt 86.7 s, lead time 444.6 s, P95 767.3 s, max utilisation 14.3 %) and NG
+  times (job_4 @ 335.94 s, job_8 @ 632.33 s at S4) on every demo run with
+  seed 42 and 10 workpieces.
 - **Backend pipeline and tests**: `backend/tests/` (pytest) covers the API
   contract, CAD runner/sandbox, LLM retry loop, process rules, simulation
-  mapping, report verdict and the local fallback using
-  `SIM_SERVICE_URL=http://127.0.0.1:9` and `LLM_MODE=cache`. On the last run
-  in the authoring environment the offline suite passed (53 passed, 1 skipped
-  — the opt-in live sim test). `backend/tests/test_sim_live.py` is the opt-in
-  live round-trip against a running sim (`AIFAB_TEST_SIM_URL`).
-- **Frontend**: the Vite production build (`npm run build`) completed in the
-  authoring environment (`frontend/dist/`), and the UI runs against the local
-  backend on `:8000` via the Vite dev server.
+  mapping, report verdict and the local fallback. Offline suite: **54 passed,
+  1 skipped** (the opt-in live sim test); the live test
+  (`AIFAB_TEST_SIM_URL`, against the isolated temp sim) also passed.
+- **Live LLM path (single probe)**: one real request through the
+  OpenAI-compatible client to a Zhipu GLM endpoint (`glm-4-flash`) generated a
+  working build123d flange script on the **first attempt** (12.4 s, `retries: 0`,
+  2,552 triangles, STL + STEP exported, `source: "llm"`). The retry/traceback
+  loop and fallback transitions are covered by unit tests with a fake LLM
+  client (failing script → fix → success; all attempts failing → cached
+  fallback with `retries: 3`).
+- **Frontend**: `npm run build` (`tsc -b && vite build`) completes with zero
+  TypeScript errors/warnings; `playback.ts` was checked against the real
+  167-event trace (finished/NG counters, station lamps, scrubbing).
+- **CI**: GitHub Actions CI on the public repo passed (backend pytest on
+  Ubuntu, frontend `npm ci && npm run build`, `docker compose config -q`).
 - **CAD toolchain**: build123d 0.15.0 installed on Python 3.12; the sandboxed
   worker exports STL and STEP and computes metrics.
 - **Provenance**: all four Virtual Path repositories are public, their working
@@ -162,10 +180,11 @@ Event breakdown (sums to 167):
     `aifab-data` volume;
   - container-to-container networking (`SIM_SERVICE_URL=http://sim:8090`,
     `CORS_ORIGINS=http://localhost:8080`).
-- **Live third-party LLM calls.** The feasibility probe and the default test
-  suite use the offline path (`LLM_MODE=cache`). End-to-end behaviour against
-  a real external provider depends on the user's endpoint/model/key and was
-  not part of the measured evidence here.
+- **Other LLM providers / real-failure retries.** Only one provider/model
+  (Zhipu `glm-4-flash`) was probed live, and it succeeded on the first try.
+  DeepSeek, OpenAI, Ollama and other OpenAI-compatible endpoints were not
+  called here; the retry-after-traceback path was exercised only with a fake
+  LLM client. Behaviour depends on the user's endpoint, model and key.
 - **`virtual-path-vision` integration.** Not integrated and out of scope (a
   Windows WPF/.NET application); NG is driven only by the simulated S4
   `scrapRate`.

@@ -7,7 +7,7 @@ import jsonschema
 import pytest
 
 from app.process.generator import generate_process
-from app.sim.adapter import build_scenario, map_sim_result, normalize_steps
+from app.sim.adapter import build_scenario, map_sim_result, normalize_steps, scenario_id_for_steps
 from app.sim.local_fallback import simulate_local
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -28,11 +28,22 @@ def _flange_steps():
     return normalize_steps(generate_process(FLANGE_PARAMS)["steps"])
 
 
+def _steps_without_holes():
+    return normalize_steps(generate_process({"shape": "blank", "size_mm": 50.0})["steps"])
+
+
 def test_scenario_matches_scenario_v1_schema():
     steps = _flange_steps()
     scenario = build_scenario("tsk_abc123", steps, 10, seed=42)
     jsonschema.validate(scenario, SCENARIO_SCHEMA)
-    assert scenario["scenarioId"] == "scn_aifab_tsk_abc123"
+    # The scenario id is derived from the process chain, never from the task id,
+    # so repeated demos of the same chain reproduce the same sim RNG streams.
+    assert scenario["scenarioId"] == scenario_id_for_steps(steps)
+    assert scenario["scenarioId"].startswith("scn_aifab_")
+    other_task = build_scenario("tsk_zzz999", steps, 10, seed=42)
+    assert other_task["scenarioId"] == scenario["scenarioId"]
+    shorter = build_scenario("tsk_abc123", _steps_without_holes(), 10, seed=42)
+    assert shorter["scenarioId"] != scenario["scenarioId"]
     assert scenario["simulation"]["warmup"] == 0
     assert scenario["simulation"]["seeds"] == [42]
     assert scenario["orders"][0]["qty"] == 10

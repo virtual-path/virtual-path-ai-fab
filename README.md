@@ -17,7 +17,18 @@ Online prelim 2026-11-29 → submission 2027-01-21 · Guangzhou semi-final 2027-
 | **Backend** (`backend/`, FastAPI + build123d + SQLite) | Implemented and tested: `generate → process → simulate → report`, LLM settings, sandboxed CAD runner, LLM retry loop, cached fallbacks, deterministic local simulation fallback |
 | **Frontend** (`frontend/`, React 19 + TypeScript + Vite + Three.js) | Demo UI: prompt, 3D STL viewport, process steps, KPI cards, timeline playback, feasibility report, LLM settings |
 | **Containers** (`deploy/sim.Dockerfile`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `docker-compose.yml`) | **Authored but NOT executed in the authoring environment** — the Docker daemon was not running there (CI only checks `docker compose config -q` syntax). Verify with `docker compose up --build` on a machine with Docker. |
-| **Verified path** | Local development: Python 3.12 venv + Uvicorn on `:8000`, Vite dev server on `:5173`, `virtual-path-sim` on `:8090` (or the automatic local fallback) |
+| **Verified path** | Local development: Python 3.12 venv + Uvicorn on `:8000`, Vite dev server on `:5173`, `virtual-path-sim` on `:8090` (or the automatic local fallback). Exercised end-to-end against a real isolated sim and driven through headless Chrome (one-click demo finishes in ~8 s, 0 console errors) |
+| **Verified LLM path (authoring probe)** | One live request to a Zhipu GLM endpoint via the OpenAI-compatible client produced a working flange script on the first attempt (no retries, STL exported); offline demonstrations use the cached fallback |
+
+---
+
+## Screenshots (real Vite + FastAPI + virtual-path-sim stack)
+
+<img src="docs/screenshots/part-preview.png" width="860" alt="Part preview: STL flange with X/Y/Z dimension labels and KPI panel">
+<img src="docs/screenshots/line-playback.png" width="860" alt="Line playback: 4 stations, conveyor, status lamps, timeline">
+<img src="docs/screenshots/report.png" width="860" alt="Feasibility report drawer: verdict, KPIs, findings, suggestions">
+
+> Captured on 2026-12-27 from the real stack (demo prompt, 10 workpieces, seed 42, cached fallback script): 8 good / 2 NG at S4, takt 86.7 s, bottleneck S1, verdict `有条件可行`.
 
 ---
 
@@ -139,7 +150,7 @@ docker compose up --build        # first build clones virtual-path-sim at the pi
 
 Open <http://localhost:8080>. API directly at <http://localhost:8000/api/health>.
 
-Compose forwards only `LLM_MODE`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TIMEOUT_S` from `.env`; the other tuning variables in `.env.example` (`LLM_MAX_RETRIES`, `LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `SIM_TIMEOUT_S`, …) apply to local runs or can be configured at runtime via `PUT /api/settings/llm` (the DB overrides env).
+Compose forwards `LLM_MODE`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_TIMEOUT_S`, `LLM_MAX_RETRIES`, `CAD_TIMEOUT_S`, `SIM_TIMEOUT_S` from `.env`; the remaining tuning variables in `.env.example` (`LLM_TEMPERATURE`, `LLM_MAX_TOKENS`, `CAD_MAX_SCRIPT_CHARS`, `CORS_ORIGINS`) apply to local runs (or add them to `docker-compose.yml` if needed). LLM settings can also be configured at runtime via `PUT /api/settings/llm` (the DB overrides env).
 
 ### Path B — Local development (the verified path)
 

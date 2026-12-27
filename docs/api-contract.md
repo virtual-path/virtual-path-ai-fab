@@ -133,17 +133,17 @@ Response `200`:
   "task_id": "tsk_ab12cd34ef",
   "steps": [ /* echoed */ ],
   "kpi": {
-    "cycle_time": 62.3,
-    "ng_rate": 0.1,
+    "cycle_time": 86.74,
+    "ng_rate": 0.2,
     "bottleneck": "S1",
-    "throughput_units": 9,
-    "scrap_units": 1,
-    "lead_time_s": 507.1,
-    "lead_time_p95_s": 748.6,
+    "throughput_units": 8,
+    "scrap_units": 2,
+    "lead_time_s": 444.6,
+    "lead_time_p95_s": 767.29,
     "on_time_rate": 1.0,
-    "max_utilization": 0.093,
+    "max_utilization": 0.1428,
     "stations": [
-      { "station_id": "S1", "utilization": 0.093, "completed_units": 10, "scrap_units": 0, "oee": 0.093, "processing_s": 650.0 }
+      { "station_id": "S1", "utilization": 0.1428, "completed_units": 10, "scrap_units": 0, "oee": 0.1389, "processing_s": 685.56 }
     ]
   },
   "trace": [
@@ -152,12 +152,12 @@ Response `200`:
     { "t": 0, "type": "job.arrive", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "unit": 1 } },
     { "t": 5.2, "type": "job.start", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "visit": 1 } },
     { "t": 70.4, "type": "job.finish", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S1", "data": { "scrapped": false, "cycleTime": 65.2 } },
-    { "t": 139.4, "type": "job.finish", "entityId": "job_1", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S4", "data": { "scrapped": true, "cycleTime": 8.0 } },
-    { "t": 748.6, "type": "order.done", "entityId": "wo_1", "entityType": "order", "orderId": "wo_1", "productId": "p_part", "data": { "produced": 8, "scrap": 2 } }
+    { "t": 335.94, "type": "job.finish", "entityId": "job_4", "entityType": "job", "orderId": "wo_1", "productId": "p_part", "stationId": "S4", "data": { "scrapped": true, "cycleTime": 8.0 } },
+    { "t": 753.98, "type": "order.done", "entityId": "wo_1", "entityType": "order", "orderId": "wo_1", "productId": "p_part", "data": { "produced": 8, "scrap": 2 } }
   ],
   "meta": {
     "source": "sim",
-    "scenario_id": "scn_aifab_tsk_ab12cd34ef",
+    "scenario_id": "scn_aifab_645e0401ac",
     "run_id": "run_03ff78da4f8d1d2b",
     "event_count": 167,
     "seeds": [42],
@@ -183,7 +183,12 @@ KPI definitions:
 
 `meta.source` is `"sim"` when the real `virtual-path-sim` service answered, or
 `"local-fallback"` when a deterministic local trace generator was used
-(`meta.fallback_reason` explains why). The `trace` shape is identical in both
+(`meta.fallback_reason` explains why). `meta.scenario_id` is derived from the
+step chain (`scn_aifab_<sha1(chain|salt)[:10]>`), not from the task id, so the
+sim's deterministic RNG reproduces the same NG pattern for the same chain and
+seed (the demo flange chain `S1:mill|S2:drill|S3:deburr|S4:inspect` →
+`scn_aifab_645e0401ac`, i.e. 8 good / 2 NG in 10 pieces with seed 42).
+`meta.workpieces` echoes the requested order quantity. The `trace` shape is identical in both
 cases: `job.arrive`, `job.start`, `job.finish` (`data.scrapped` flags NG),
 `machine.state` (`state` in `idle|setup|processing|blocked|starved|down`),
 `order.done`, `shift.change`. Events are sorted by `t`.
