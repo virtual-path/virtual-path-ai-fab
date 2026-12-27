@@ -1,0 +1,250 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+  Build a self-contained Windows desktop package of Virtual Path AI-Fab.
+
+.DESCRIPTION
+  Produces a "double-click and go" folder (+ zip) that runs without installing
+  Python, Node.js, Java or Docker on the target machine:
+
+    VirtualPath-AIFab/
+      Virtual Path AI-Fab.exe      WinForms launcher (picks free ports, starts sim + backend, opens browser)
+      runtime/python/              embedded CPython 3.12 + bundled third-party site-packages (build123d, ...)
+      runtime/java/                Eclipse Temurin 17 JRE (runs the pinned virtual-path-sim jar)
+      sim/virtual-path-sim-0.1.0-SNAPSHOT.jar
+      backend/app/                 FastAPI backend
+      backend/web/                 built React frontend (served by the backend on the same origin)
+      config.env.example           optional LLM settings (copy to config.env)
+      使用说明.txt
+      start-cli.bat                console fallback launcher (fixed ports)
+
+  Inputs expected next to the repository:
+    ../virtual-path-sim/target/virtual-path-sim-0.1.0-SNAPSHOT.jar   (or -SimJar)
+    backend/.venv/Lib/site-packages                                  (Python 3.12 venv with requirements.txt)
+    frontend/dist                                                    (run `npm run build` first)
+
+  Runtime archives are cached in -CacheDir and downloaded when missing:
+    python-3.12.3-embed-amd64.zip          https://www.python.org/ftp/python/3.12.3/
+    temurin-jre17-win-x64.zip              Tsinghua Adoptium mirror (Temurin 17.0.21.1+2 JRE)
+
+.EXAMPLE
+  pwsh -File scripts/package-windows.ps1
+  pwsh -File scripts/package-windows.ps1 -DestRoot 'D:\dist' -SkipZip
+#>
+[CmdletBinding()]
+param(
+    [string]$DestRoot = [Environment]::GetFolderPath('Desktop'),
+    [string]$CacheDir = (Join-Path $env:TEMP 'aifab-pkg\cache'),
+    [string]$SimJar = '',
+    [string]$SimVersion = '0.1.0-SNAPSHOT',
+    [switch]$SkipZip
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$appName = 'VirtualPath-AIFab'
+$stage = Join-Path $DestRoot $appName
+$zipPath = Join-Path $DestRoot ($appName + '-Windows-x64.zip')
+
+$venvSp = Join-Path $repo 'backend\.venv\Lib\site-packages'
+$distDir = Join-Path $repo 'frontend\dist'
+if (-not $SimJar) {
+    $SimJar = Join-Path (Split-Path -Parent $repo) ("virtual-path-sim\target\virtual-path-sim-{0}.jar" -f $SimVersion)
+}
+$pyZipName = 'python-3.12.3-embed-amd64.zip'
+$jreZipName = 'temurin-jre17-win-x64.zip'
+$pyUrl = 'https://www.python.org/ftp/python/3.12.3/python-3.12.3-embed-amd64.zip'
+$jreUrl = 'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip'
+
+function Assert-Input([string]$path, [string]$hint) {
+    if (-not (Test-Path $path)) { throw "Missing input: $path ($hint)" }
+}
+
+function Invoke-Robocopy([string]$src, [string]$dst, [string[]]$extra = @()) {
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    $roboArgs = @($src, $dst, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:2', '/W:1') + $extra
+    & robocopy @roboArgs | Out-Null
+    if ($LASTEXITCODE -gt 7) { throw "robocopy failed ($LASTEXITCODE): $src -> $dst" }
+    $global:LASTEXITCODE = 0
+}
+
+function Get-Cached([string]$name, [string]$url) {
+    $path = Join-Path $CacheDir $name
+    if (-not (Test-Path $path) -or (Get-Item $path).Length -lt 1MB) {
+        Write-Host "Downloading $name ..."
+        Invoke-WebRequest -Uri $url -OutFile $path -TimeoutSec 300 -UseBasicParsing
+    }
+    return $path
+}
+
+Write-Host "== Virtual Path AI-Fab Windows package =="
+Assert-Input (Join-Path $repo 'backend\app\main.py') 'backend app'
+Assert-Input $venvSp 'backend venv (pip install -r backend/requirements.txt)'
+Assert-Input $SimJar 'virtual-path-sim jar (mvn package in the sim repo, or pass -SimJar)'
+if (-not (Test-Path (Join-Path $distDir 'index.html'))) {
+    throw "Missing frontend build: $distDir (run 'npm ci; npm run build' in frontend/)"
+}
+New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+
+Write-Host "[1/8] Preparing staging folder $stage"
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force -Path $stage, (Join-Path $stage 'runtime'), (Join-Path $stage 'backend'), (Join-Path $stage 'sim'), (Join-Path $stage 'data') | Out-Null
+
+Write-Host "[2/8] Embedded Python runtime"
+$pyZip = Get-Cached $pyZipName $pyUrl
+Expand-Archive -Path $pyZip -DestinationPath (Join-Path $stage 'runtime\python') -Force
+$pth = Join-Path $stage 'runtime\python\python312._pth'
+@('python312.zip', '.', 'Lib\site-packages', 'import site') | Set-Content -Path $pth -Encoding ascii
+
+$spDst = Join-Path $stage 'runtime\python\Lib\site-packages'
+Write-Host "[3/8] Third-party site-packages (pruned: no pip/jedi/pytest/jsonschema, no __pycache__/tests)"
+$excludeDirs = @('__pycache__', 'pip', 'jedi', 'parso', 'pytest', '_pytest', 'pluggy', 'iniconfig',
+    'jsonschema', 'jsonschema_specifications', 'referencing', 'rpds', 'attr', 'attrs', 'setuptools', 'pkg_resources')
+$excludeFiles = @('*.pyc', '*.pyo')
+Invoke-Robocopy $venvSp $spDst (@('/XD') + $excludeDirs + @('/XF') + $excludeFiles)
+# Drop *.dist-info of the packages that were pruned above.
+Get-ChildItem $spDst -Directory -Filter '*.dist-info' | Where-Object {
+    $_.Name -match '^(pip|jedi|parso|pytest|pluggy|iniconfig|jsonschema|referencing|rpds|attrs|setuptools)-'
+} | Remove-Item -Recurse -Force
+# Drop test suites of the large scientific packages.
+$testParents = 'numpy|scipy|fontTools|ezdxf|PIL|pygments|anytree|svgpathtools|svgelements|ocpsvg|pygltflib|marshmallow|traitlets|prompt_toolkit|webcolors|dataclasses_json|typing_inspect|stack_data|executing|asttokens|pydantic|deprecated|wrapt|threejs_materials'
+Get-ChildItem $spDst -Recurse -Directory -Filter 'tests' -ErrorAction SilentlyContinue | Where-Object {
+    $_.FullName.Substring($spDst.Length) -match ("^\\($testParents)\\")
+} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host "[4/8] Temurin 17 JRE runtime"
+$jreZip = Get-Cached $jreZipName $jreUrl
+$tmpJre = Join-Path $stage 'runtime\_jre_tmp'
+Expand-Archive -Path $jreZip -DestinationPath $tmpJre -Force
+$inner = Get-ChildItem $tmpJre -Directory | Select-Object -First 1
+if (-not $inner) { throw 'JRE archive has no top-level directory' }
+Move-Item $inner.FullName (Join-Path $stage 'runtime\java')
+Remove-Item -Recurse -Force $tmpJre
+
+Write-Host "[5/8] Backend app + built frontend + sim jar"
+Invoke-Robocopy (Join-Path $repo 'backend\app') (Join-Path $stage 'backend\app') @('/XD', '__pycache__', '/XF', '*.pyc')
+Invoke-Robocopy $distDir (Join-Path $stage 'backend\web')
+Copy-Item $SimJar (Join-Path $stage ("sim\virtual-path-sim-{0}.jar" -f $SimVersion)) -Force
+
+Write-Host "[6/8] Compiling desktop launcher"
+$csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+Assert-Input $csc '.NET Framework 4.x C# compiler'
+$exe = Join-Path $stage 'Virtual Path AI-Fab.exe'
+& $csc /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PSScriptRoot 'launcher\Launcher.cs')
+if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+
+Write-Host "[7/8] Config template, README and CLI fallback"
+@'
+# Optional: copy this file to `config.env` (same folder) and fill in to use a real LLM.
+# Any OpenAI-compatible /chat/completions endpoint works. Without a key the app uses cached scripts (fully offline).
+# LLM_MODE: auto (call LLM when configured, else cache) | live | cache
+LLM_MODE=auto
+LLM_BASE_URL=
+LLM_API_KEY=
+LLM_MODEL=
+# Examples:
+#   Zhipu GLM     LLM_BASE_URL=https://open.bigmodel.cn/api/paas/v4   LLM_MODEL=glm-4-flash
+#   DeepSeek      LLM_BASE_URL=https://api.deepseek.com/v1            LLM_MODEL=deepseek-chat
+#   OpenAI        LLM_BASE_URL=https://api.openai.com/v1              LLM_MODEL=gpt-4o-mini
+#   Ollama local  LLM_BASE_URL=http://localhost:11434/v1              LLM_MODEL=qwen2.5:7b
+'@ | Set-Content -Path (Join-Path $stage 'config.env.example') -Encoding utf8BOM
+
+$readme = @'
+Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / Node / Java / Docker）
+================================================================================
+
+【怎么用】
+1. 把整个 VirtualPath-AIFab 文件夹解压到任意位置（不要在压缩包里直接双击）。
+2. 双击「Virtual Path AI-Fab.exe」。若 Windows 提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
+3. 弹出的小窗口会自动启动仿真引擎和后端（约 5–15 秒），随后默认浏览器自动打开演示界面。
+4. 在页面里点击「一键演示」，约 8 秒完成：生成模型 → 工艺路线 → 产线仿真回放 → 可行性报告。
+   也可以单步点：生成模型 / 生成工序 / 运行仿真 / 生成报告；时间轴可暂停、拖拽、调倍速。
+5. 关闭小窗口即停止所有本地服务。
+
+【默认演示内容（离线、确定性）】
+提示词：方形法兰盘，中心孔30mm，四角4个M8安装孔；工件 10 件；种子 42。
+结果：良品 8 件、S4 视觉工位检出 NG 2 件（NG 率 20%）、节拍约 86.7 s、瓶颈 S1、结论“有条件可行”。
+没有任何密钥时使用内置的 build123d 缓存脚本（页面显示“兜底缓存”“未调用 LLM”）。
+
+【想接真实大模型？】
+方式 A：打开页面右上角「LLM 设置」，填 Base URL / 模型名称 / API Key 并保存（只存在本机 data 目录的 SQLite，不会回显）。
+方式 B：把 config.env.example 复制为 config.env，填 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL 后重启本程序。
+支持任意 OpenAI 兼容端点：智谱 GLM、DeepSeek、OpenAI、Moonshot、通义千问、Ollama、vLLM 等。
+LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（10–15 秒超时）；失败最多重试 3 次，仍失败回退缓存脚本。
+
+【常见问题】
+- 没弹出浏览器：看小窗口里的“界面地址”，手动复制到 Chrome / Edge 打开；点「打开界面」也可以。
+- 启动失败：查看 data\logs\backend.log 或 launcher.log；点「重启服务」重试一次。
+- 杀毒软件误报：启动器是未签名的自编译小工具（.NET WinForms）；选择允许即可，或用备用 start-cli.bat。
+- 端口被占用：启动器会自动挑选空闲端口，无需手动配置。
+- 网络：默认演示完全离线可用；只有在你配置了在线 LLM 时才会访问网络。
+- 体积：运行时自带 Python 3.12 + build123d(OpenCascade) + Temurin JRE 17 + 仿真 jar，约 600 MB，属正常。
+
+【备用启动（命令行）】
+双击 start-cli.bat：以固定端口启动（sim 18091 / 界面 18001）并打开浏览器；弹出的两个最小化窗口即服务，关闭它们即停止。
+
+【目录说明】
+  Virtual Path AI-Fab.exe   启动器
+  start-cli.bat             命令行备用启动
+  config.env.example        LLM 配置模板
+  runtime\python            Python 3.12 嵌入式运行时 + 依赖（build123d 0.15.0 等）
+  runtime\java              Eclipse Temurin 17 JRE（Apache-2.0 / GPLv2+CE）
+  sim\                      virtual-path-sim（Virtual-Path 套件，MIT，固定提交 1c2e14f）
+  backend\app               编排后端（FastAPI）；backend\web 为构建后的前端
+  data\                     运行时数据（SQLite、生成的 STL/STEP、日志）——可随时删除重置
+
+【开源与致谢】
+build123d (Apache-2.0) · FastAPI (MIT) · Uvicorn (BSD) · Three.js (MIT) · React (MIT) · Vite (MIT)
+· virtual-path-sim (MIT, https://github.com/Virtual-Path/virtual-path-sim) · Eclipse Temurin (GPLv2+CE) · Python (PSF)
+更多信息：https://github.com/Virtual-Path/virtual-path-ai-fab
+'@
+Set-Content -Path (Join-Path $stage '使用说明.txt') -Value $readme -Encoding utf8BOM
+
+$bat = @'
+@echo off
+chcp 65001 >nul
+setlocal EnableExtensions
+set "ROOT=%~dp0"
+set "ROOT=%ROOT:~0,-1%"
+set "PORT_SIM=18091"
+set "PORT_API=18001"
+set "JAVA=%ROOT%\runtime\java\bin\java.exe"
+set "PY=%ROOT%\runtime\python\python.exe"
+set "JARDIR=%ROOT%\sim"
+echo Starting Virtual Path AI-Fab (CLI fallback) ...
+if not exist "%ROOT%\data\sim\scenarios" mkdir "%ROOT%\data\sim\scenarios"
+if not exist "%ROOT%\data\sim\runs" mkdir "%ROOT%\data\sim\runs"
+if not exist "%ROOT%\data\sim\snapshots" mkdir "%ROOT%\data\sim\snapshots"
+if not exist "%JAVA%" goto nosim
+if not exist "%JARDIR%\virtual-path-sim-0.1.0-SNAPSHOT.jar" goto nosim
+start "aifab-sim" /min "%JAVA%" -jar "%JARDIR%\virtual-path-sim-0.1.0-SNAPSHOT.jar" --server.port=%PORT_SIM% --sim.storage.scenario-dir="%ROOT%\data\sim\scenarios" --sim.storage.run-dir="%ROOT%\data\sim\runs" --sim.storage.snapshot-dir="%ROOT%\data\sim\snapshots"
+ping -n 6 127.0.0.1 >nul
+:nosim
+set "AIFAB_DATA_DIR=%ROOT%\data"
+set "AIFAB_WEB_DIR=%ROOT%\backend\web"
+set "SIM_SERVICE_URL=http://127.0.0.1:%PORT_SIM%"
+set "SIM_TIMEOUT_S=5"
+set "LLM_MODE=auto"
+set "PYTHONIOENCODING=utf-8"
+set "PYTHONDONTWRITEBYTECODE=1"
+pushd "%ROOT%\backend"
+start "aifab-backend" /min "%PY%" -s -m uvicorn app.main:app --host 127.0.0.1 --port %PORT_API%
+popd
+ping -n 8 127.0.0.1 >nul
+start "" "http://127.0.0.1:%PORT_API%/"
+echo Opened http://127.0.0.1:%PORT_API%/  (close the aifab-sim / aifab-backend windows to stop)
+pause
+'@
+Set-Content -Path (Join-Path $stage 'start-cli.bat') -Value ($bat -replace "`r?`n", "`r`n") -Encoding ascii
+
+Write-Host "[8/8] Summary + zip"
+$sizeMb = [Math]::Round(((Get-ChildItem $stage -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+$files = (Get-ChildItem $stage -Recurse -File | Measure-Object).Count
+Write-Host ("  folder: {0}  ({1} MB, {2} files)" -f $stage, $sizeMb, $files)
+if (-not $SkipZip) {
+    if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+    Write-Host ("  zip:    {0}  ({1} MB)" -f $zipPath, [Math]::Round((Get-Item $zipPath).Length / 1MB, 1))
+}
+Write-Host "Done."

@@ -52,6 +52,7 @@ class Settings:
     llm_temperature: float
     llm_max_tokens: int
     cors_origins: tuple[str, ...]
+    web_dir: Path
 
     @property
     def db_path(self) -> Path:
@@ -96,4 +97,6 @@ def get_settings() -> Settings:
         llm_temperature=_env_float("LLM_TEMPERATURE", 0.2),
         llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 2500)),
         cors_origins=origins or ("http://localhost:5173",),
+        # Built frontend bundle for single-origin serving (desktop package: backend/web).
+        web_dir=Path(_env("AIFAB_WEB_DIR", str(Path(__file__).resolve().parents[1] / "web"))).expanduser(),
     )

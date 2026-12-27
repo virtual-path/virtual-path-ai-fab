@@ -78,6 +78,11 @@ def create_app() -> FastAPI:
             "sim_url": current.sim_url,
         }
 
+    # Single-origin desktop package: serve the built frontend when `web_dir/index.html` exists.
+    # Mounted LAST so every API route (including /api/health) and /files take precedence.
+    if (settings.web_dir / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=str(settings.web_dir), html=True), name="web")
+
     return app
 
 

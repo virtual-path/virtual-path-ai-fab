@@ -149,3 +149,31 @@ def test_regenerate_clears_downstream_stages(client):
     # regenerating the CAD model invalidates the old plan/simulation
     client.post("/api/generate", json={"prompt": PROMPT, "task_id": task_id})
     assert client.get(f"/api/report/{task_id}").status_code == 409
+
+
+def test_serves_built_frontend_when_web_dir_present(tmp_path, monkeypatch):
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "index.html").write_text("<!doctype html><title>AI-Fab desktop</title>", encoding="utf-8")
+    (web / "assets" / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    monkeypatch.setenv("AIFAB_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("AIFAB_WEB_DIR", str(web))
+    monkeypatch.setenv("SIM_SERVICE_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("LLM_MODE", "cache")
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app()) as desktop_client:
+        root = desktop_client.get("/")
+        assert root.status_code == 200
+        assert "AI-Fab desktop" in root.text
+        asset = desktop_client.get("/assets/app.js")
+        assert asset.status_code == 200 and "console.log" in asset.text
+        # API and generated files keep working under the catch-all web mount
+        health = desktop_client.get("/api/health")
+        assert health.status_code == 200 and health.json()["status"] == "ok"
+        gen = desktop_client.post("/api/generate", json={"prompt": PROMPT})
+        assert gen.status_code == 200
+        stl = desktop_client.get(gen.json()["stl_url"])
+        assert stl.status_code == 200 and len(stl.content) > 100

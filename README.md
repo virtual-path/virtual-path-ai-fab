@@ -207,6 +207,29 @@ Invoke-RestMethod http://localhost:8090/api/v1/health     # {"status":"UP",...} 
 
 If `virtual-path-sim` is unreachable, `POST /api/simulate` still succeeds: `meta.source` becomes `"local-fallback"`, `meta.fallback_reason` says why, and the trace has the same shape (the UI shows the fallback badge).
 
+### Path C — Windows desktop package (for sharing with non-developers, nothing to install)
+
+`scripts/package-windows.ps1` builds a self-contained **VirtualPath-AIFab** folder plus `VirtualPath-AIFab-Windows-x64.zip` (≈ 281 MB zip / ≈ 650 MB unzipped) — the receiving machine needs no Python, Node, Java or Docker:
+
+| Inside the package | What it is |
+|---|---|
+| `Virtual Path AI-Fab.exe` | WinForms launcher (`scripts/launcher/Launcher.cs`): picks free localhost ports, starts the bundled sim (Java) and backend (Python), waits for `/api/health`, opens the default browser; closing the window stops both services |
+| `runtime/python/` | Embedded CPython 3.12 + pruned `site-packages` (build123d 0.15.0, FastAPI, Uvicorn, …) |
+| `runtime/java/` | Eclipse Temurin 17 JRE (runs the pinned sim jar) |
+| `sim/virtual-path-sim-0.1.0-SNAPSHOT.jar` | The pinned `virtual-path-sim` build (upstream unmodified) |
+| `backend/app/`, `backend/web/` | FastAPI backend + built React frontend served from one origin (`AIFAB_WEB_DIR` points at the `web` folder; API routes and `/files` take precedence over the static catch-all) |
+| `config.env.example` | Optional `LLM_*` settings (copy to `config.env`); alternatively use the in-app 「LLM 设置」 |
+| `start-cli.bat` | Console fallback launcher (fixed ports: sim 18091, UI 18001) |
+| `使用说明.txt` | Chinese end-user guide |
+
+Rebuild it (needs `backend/.venv`, the built `frontend/dist`, and `../virtual-path-sim/target/virtual-path-sim-0.1.0-SNAPSHOT.jar`; runtime archives are downloaded into a cache on first run):
+
+```powershell
+pwsh -File scripts/package-windows.ps1            # writes the folder + zip to the Desktop (or use -DestRoot <dir>)
+```
+
+Verified on 2026-12-27: the packaged `Virtual Path AI-Fab.exe` started sim + backend on free ports, served the UI on one origin, ran the one-click demo against the bundled sim in **7.4 s** (8 good / 2 NG at S4, takt 86.7 s, 0 console errors) and closing the window terminated both child processes; `start-cli.bat` was verified too. The `.exe` is an unsigned self-compiled launcher, so Windows SmartScreen may ask for “更多信息 → 仍要运行”; the package contains no API keys (LLM config stays local: `data/` SQLite or `config.env`).
+
 ---
 
 ## API overview
