@@ -76,12 +76,14 @@ def run_cad_script(script: str, task_id: str, tag: str, settings: Settings) -> C
         return CadRunResult(ok=False, error=f"ScriptRejected: {exc}", duration_ms=_elapsed_ms())
 
     settings.ensure_dirs()
-    out_dir = settings.files_dir / task_id / tag
+    # Absolute paths only: the worker runs with cwd=out_dir, so every path handed to it
+    # (script, out_dir, result.json) must be absolute or it resolves against the wrong cwd.
+    out_dir = (settings.files_dir.resolve() / task_id / tag).resolve()
     shutil.rmtree(out_dir, ignore_errors=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    script_path = settings.temp_dir / f"{task_id}_{tag}.py"
+    script_path = (settings.temp_dir.resolve() / f"{task_id}_{tag}.py").resolve()
     script_path.write_text(script, encoding="utf-8")
-    result_path = out_dir / "result.json"
+    result_path = (out_dir / "result.json").resolve()
 
     cmd = [sys.executable, "-I", str(WORKER_PATH), str(script_path), str(out_dir), str(result_path)]
     extra: dict[str, Any] = {}

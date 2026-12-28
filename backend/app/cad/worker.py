@@ -146,6 +146,8 @@ def main() -> int:
     if len(sys.argv) != 4:
         return 2
     script_path, raw_out_dir, result_path = sys.argv[1:4]
+    script_path = os.path.abspath(script_path)
+    result_path = os.path.abspath(result_path)
     out_dir = os.path.realpath(raw_out_dir)
 
     try:

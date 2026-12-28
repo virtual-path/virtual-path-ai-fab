@@ -82,8 +82,14 @@ def get_settings() -> Settings:
         for part in _env("CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
         if part.strip()
     )
+    # Always absolute: the CAD worker runs with cwd = its output directory, so relative
+    # data paths (e.g. the default `./data`) would otherwise not resolve inside it.
+    data_dir = Path(_env("AIFAB_DATA_DIR", "./data")).expanduser().resolve()
+    web_dir = Path(
+        _env("AIFAB_WEB_DIR", str(Path(__file__).resolve().parents[1] / "web"))
+    ).expanduser().resolve()
     return Settings(
-        data_dir=Path(_env("AIFAB_DATA_DIR", "./data")).expanduser(),
+        data_dir=data_dir,
         sim_url=_env("SIM_SERVICE_URL", "http://localhost:8090").rstrip("/"),
         sim_timeout_s=_env_float("SIM_TIMEOUT_S", 20.0),
         cad_timeout_s=max(1.0, _env_float("CAD_TIMEOUT_S", 10.0)),
@@ -98,5 +104,5 @@ def get_settings() -> Settings:
         llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 2500)),
         cors_origins=origins or ("http://localhost:5173",),
         # Built frontend bundle for single-origin serving (desktop package: backend/web).
-        web_dir=Path(_env("AIFAB_WEB_DIR", str(Path(__file__).resolve().parents[1] / "web"))).expanduser(),
+        web_dir=web_dir,
     )

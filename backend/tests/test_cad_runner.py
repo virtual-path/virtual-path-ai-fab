@@ -97,6 +97,28 @@ def test_non_dict_params_become_empty(settings):
     assert result.params == {}
 
 
+def test_relative_data_dir_is_resolved(settings, tmp_path, monkeypatch):
+    """Regression: the default AIFAB_DATA_DIR=./data used to break the worker.
+
+    The worker runs with cwd=<out_dir>, so relative result paths resolved against the
+    wrong directory and the fallback script failed with FileNotFoundError.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AIFAB_DATA_DIR", "./rel-data")
+    from app.config import get_settings
+
+    current = get_settings()
+    assert current.data_dir.is_absolute()
+    assert current.files_dir.is_absolute()
+    current.ensure_dirs()
+
+    result = run_cad_script(fallbacks.FLANGE_SCRIPT, "tsk_reldir", "fb", current)
+    assert result.ok, result.error
+    assert result.stl_url == "/files/tsk_reldir/final/part.stl"
+    final_dir = tmp_path / "rel-data" / "files" / "tsk_reldir" / "final"
+    assert (final_dir / "part.stl").is_file() and (final_dir / "part.step").is_file()
+
+
 def test_match_fallback_keywords():
     assert fallbacks.match_fallback("方形法兰盘，中心孔30mm，四角4个M8安装孔").id == "square_flange"
     assert fallbacks.match_fallback("L 型安装支架，底板 80×60×8mm").id == "l_bracket"

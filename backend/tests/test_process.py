@@ -49,3 +49,33 @@ def test_derive_features_handles_generic_hole_keys():
 def test_derive_features_ignores_invalid_values():
     features = derive_features({"center_bore_d_mm": "abc", "corner_hole_count": -2, "hole_count": True})
     assert features["total_holes"] == 0
+
+
+def test_derive_features_handles_llm_variant_hole_names():
+    # Naming variant produced by live LLMs (observed with Doubao): mounting_hole_count etc.
+    params = {
+        "shape": "square_flange",
+        "plate_width_mm": 100.0,
+        "plate_height_mm": 100.0,
+        "plate_thickness_mm": 12.0,
+        "center_bore_d_mm": 30.0,
+        "mounting_hole_count": 4,
+        "mounting_thread": "M8",
+        "mounting_hole_d_mm": 9.0,
+        "mounting_hole_inset_mm": 15.0,
+    }
+    features = derive_features(params)
+    assert features["total_holes"] == 5
+    labels = [group["label"] for group in features["hole_groups"]]
+    assert "centre bore" in labels
+    assert any("M8" in label and "mounting holes" in label for label in labels)
+    plan = generate_process(params)
+    assert "5 hole" in plan["steps"][1]["description"]
+    assert "Ø30" in plan["steps"][1]["description"] and "M8" in plan["steps"][1]["description"]
+    assert "rejected at S4" in plan["steps"][3]["description"]
+
+
+def test_generic_hole_count_is_ignored_when_prefixed_families_exist():
+    # A total count plus an explicit corner family must not double count the corner holes twice.
+    features = derive_features({"center_bore_d_mm": 30.0, "corner_hole_count": 4, "hole_count": 5})
+    assert features["total_holes"] == 5

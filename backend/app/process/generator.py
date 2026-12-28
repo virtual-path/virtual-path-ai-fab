@@ -3,9 +3,14 @@
 The plan is deterministic: planar blank -> mill, holes -> drill, edges ->
 deburr, final quality gate -> inspect. The LLM is never needed here (an
 optional description pass can be layered on later).
+
+Feature extraction tolerates naming variants produced by different LLMs, e.g.
+`corner_hole_count` / `corner_hole` / `corner_hole_d_mm` (cached scripts) or
+`mounting_hole_count` / `mounting_thread` / `mounting_hole_d_mm` (Doubao).
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.process.templates import DEFAULT_NG_RATE, template_for
@@ -14,6 +19,11 @@ _BORE_KEYS = (
     "center_bore_d_mm", "centre_bore_d_mm", "center_bore_mm", "center_hole_d_mm",
     "centre_hole_d_mm", "bore_d_mm", "inner_d_mm", "inner_diameter_mm",
 )
+_BORE_TOKENS = ("bore", "inner", "centre", "center_hole")
+# corner_hole_count, corner_holes_count, mounting_hole_qty, hole_count, hole_number, ...
+_COUNT_KEY_RE = re.compile(r"^(?P<prefix>[a-z0-9_]*?)holes?(?:_?(?:count|qty|number|num))$")
+_BASE_LABELS = {"corner": "corner holes", "mounting": "mounting holes", "bolt": "bolt holes", "": "mounting holes"}
+_THREAD_FALLBACK_KEYS = ("thread", "hole_thread", "tap", "hole_spec")
 
 
 def _pos_float(value: Any) -> float | None:
@@ -36,39 +46,102 @@ def _pos_int(value: Any) -> int | None:
     return number if number > 0 else None
 
 
+def _bore_diameter(lower: dict[str, Any]) -> float | None:
+    for key in _BORE_KEYS:
+        diameter = _pos_float(lower.get(key))
+        if diameter:
+            return diameter
+    # Generic variants such as `bore_diameter_mm`, `center_bore_diameter`, `inner_dia_mm`.
+    for key, value in lower.items():
+        if any(token in key for token in _BORE_TOKENS) and any(
+            token in key for token in ("_d_mm", "_d_", "diameter", "_dia")
+        ):
+            diameter = _pos_float(value)
+            if diameter:
+                return diameter
+    return None
+
+
+def _family_diameter(lower: dict[str, Any], prefix: str) -> float | None:
+    if prefix:
+        candidates = (
+            f"{prefix}_hole_d_mm", f"{prefix}_holes_d_mm", f"{prefix}_hole_d",
+            f"{prefix}_hole_diameter_mm", f"{prefix}_hole_dia_mm", f"{prefix}_hole_diameter",
+        )
+    else:
+        candidates = ("hole_d_mm", "hole_d", "hole_diameter_mm", "hole_dia_mm", "hole_diameter")
+    for key in candidates:
+        diameter = _pos_float(lower.get(key))
+        if diameter:
+            return diameter
+    # Last resort: any diameter-like key containing "hole" in the same family.
+    for key, value in lower.items():
+        if prefix and not key.startswith(prefix):
+            continue
+        if "hole" in key and any(token in key for token in ("_d_mm", "_d_", "_dia", "diameter")):
+            diameter = _pos_float(value)
+            if diameter:
+                return diameter
+    return None
+
+
+def _family_thread(lower: dict[str, Any], prefix: str) -> str | None:
+    candidates: list[str] = []
+    if prefix:
+        candidates += [f"{prefix}_hole_thread", f"{prefix}_thread", f"{prefix}_tap", f"{prefix}_hole_spec", f"{prefix}_hole"]
+    else:
+        candidates += list(_THREAD_FALLBACK_KEYS)
+    for key in candidates:
+        value = lower.get(key)
+        if isinstance(value, str) and value.strip() and _pos_float(value) is None:
+            return value.strip()
+    return None
+
+
 def derive_features(params: dict[str, Any]) -> dict[str, Any]:
-    """Extract hole groups and geometric hints from CAD `params` (tolerant of unknown keys)."""
+    """Extract hole groups and geometric hints from CAD `params` (tolerant of key naming)."""
     data = params if isinstance(params, dict) else {}
+    lower = {str(key).strip().lower(): value for key, value in data.items()}
     groups: list[dict[str, Any]] = []
 
-    for key in _BORE_KEYS:
-        diameter = _pos_float(data.get(key))
-        if diameter:
-            groups.append({"count": 1, "diameter_mm": diameter, "label": "centre bore"})
-            break
+    bore_d = _bore_diameter(lower)
+    if bore_d:
+        groups.append({"count": 1, "diameter_mm": bore_d, "label": "centre bore"})
 
-    corner_count = _pos_int(data.get("corner_hole_count"))
-    if corner_count:
+    # Hole families declared via a *_hole_count / hole_count style key.
+    families: list[tuple[str, int]] = []
+    for key, value in lower.items():
+        match = _COUNT_KEY_RE.match(key)
+        if not match:
+            continue
+        count = _pos_int(value)
+        if not count:
+            continue
+        prefix = (match.group("prefix") or "").strip("_")
+        families.append((prefix, count))
+
+    prefixed = [item for item in families if item[0]]
+    generic = [item for item in families if not item[0]]
+    chosen = prefixed if prefixed else generic[:1]
+    seen_prefixes: set[str] = set()
+    for prefix, count in chosen:
+        if prefix in seen_prefixes:
+            continue
+        seen_prefixes.add(prefix)
+        base = _BASE_LABELS.get(prefix) or (prefix.replace("_", " ") + " holes")
+        thread = _family_thread(lower, prefix)
         groups.append({
-            "count": corner_count,
-            "diameter_mm": _pos_float(data.get("corner_hole_d_mm")),
-            "label": str(data.get("corner_hole") or "corner") + " corner holes",
+            "count": count,
+            "diameter_mm": _family_diameter(lower, prefix),
+            "label": f"{thread} {base}" if thread else base,
         })
 
-    hole_count = _pos_int(data.get("hole_count"))
-    if hole_count:
-        groups.append({
-            "count": hole_count,
-            "diameter_mm": _pos_float(data.get("hole_d_mm")),
-            "label": "mounting holes",
-        })
-
-    extra_holes = data.get("holes")
-    if isinstance(extra_holes, list) and extra_holes:
-        groups.append({"count": len(extra_holes), "diameter_mm": None, "label": "holes"})
-
-    if not groups and _pos_float(data.get("hole_d_mm")):
-        groups.append({"count": 1, "diameter_mm": _pos_float(data.get("hole_d_mm")), "label": "hole"})
+    if not prefixed and not generic:
+        extra_holes = lower.get("holes")
+        if isinstance(extra_holes, list) and extra_holes:
+            groups.append({"count": len(extra_holes), "diameter_mm": None, "label": "holes"})
+        elif _pos_float(lower.get("hole_d_mm")):
+            groups.append({"count": 1, "diameter_mm": _pos_float(lower.get("hole_d_mm")), "label": "mounting holes"})
 
     total_holes = sum(int(group["count"]) for group in groups)
     has_geometry = bool(data)
