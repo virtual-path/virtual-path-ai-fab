@@ -10,6 +10,7 @@ import Timeline from './components/Timeline';
 import Viewport3D from './components/Viewport3D';
 import {
   IconAlert,
+  IconArrowUpRight,
   IconBolt,
   IconCheck,
   IconFileText,
@@ -557,7 +558,12 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
-          <button type="button" className="btn btn-ghost" onClick={openSettings} title="配置 LLM 模式、端点、模型与 API Key">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={openSettings}
+            title="配置 LLM 模式、端点、模型与 API Key"
+          >
             <IconSettings size={15} /> <span className="btn-label">LLM 设置</span>
           </button>
           <button
@@ -569,6 +575,7 @@ export default function App() {
           >
             {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
             <span className="btn-label">生成报告</span>
+            <IconArrowUpRight size={15} />
           </button>
         </div>
       </header>
@@ -628,24 +635,23 @@ export default function App() {
             getTime={getTime}
             lineCounts={counts}
           />
+          <Timeline
+            hasPlan={!!plan}
+            duration={duration}
+            currentTime={uiTime}
+            playing={playing}
+            speed={speed}
+            counts={counts}
+            onTogglePlay={handleTogglePlay}
+            onSpeedChange={handleSpeedChange}
+            onSeek={handleSeek}
+          />
         </section>
 
         <aside className="panel panel-right" aria-label="KPI 与数据来源">
           <KpiPanel sim={sim} steps={proc?.steps ?? null} taskId={taskId} />
         </aside>
       </main>
-
-      <Timeline
-        hasPlan={!!plan}
-        duration={duration}
-        currentTime={uiTime}
-        playing={playing}
-        speed={speed}
-        counts={counts}
-        onTogglePlay={handleTogglePlay}
-        onSpeedChange={handleSpeedChange}
-        onSeek={handleSeek}
-      />
 
       {settingsOpen ? (
         <LlmSettings onClose={closeSettings} onSaved={handleSettingsSaved} notify={notify} />

@@ -1,16 +1,12 @@
-// Right panel: KPI cards, station table and data-source details for the
-// latest simulation. Shows a friendly placeholder before the first run.
-import type { ReactNode } from 'react';
+// Right rail: KPI hero stats (takt / NG rate / bottleneck), secondary KPI cards,
+// station table and traceability details for the latest simulation.
 import { fmtInt, fmtNum, fmtPct } from '../format';
 import type { ProcessStep, SimulateResponse } from '../types';
 import {
   IconAlert,
-  IconChart,
   IconClock,
   IconFactory,
-  IconFlame,
   IconGauge,
-  IconInfo,
   IconLayers,
 } from './icons';
 
@@ -18,41 +14,6 @@ export interface KpiPanelProps {
   sim: SimulateResponse | null;
   steps: ProcessStep[] | null;
   taskId: string | null;
-}
-
-interface KpiCardProps {
-  label: string;
-  value: string;
-  unit?: string;
-  hint?: ReactNode;
-  icon?: ReactNode;
-  tone?: 'ok' | 'warn' | 'bad';
-  highlight?: boolean;
-  wide?: boolean;
-}
-
-function KpiCard({ label, value, unit, hint, icon, tone, highlight, wide }: KpiCardProps) {
-  const cls = [
-    'kpi-card',
-    wide ? 'wide' : '',
-    highlight ? 'highlight' : '',
-    tone ? `tone-${tone}` : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return (
-    <div className={cls}>
-      <div className="kpi-label">
-        {icon}
-        <span>{label}</span>
-      </div>
-      <div className="kpi-value">
-        <span className="kpi-number">{value}</span>
-        {unit ? <span className="kpi-unit">{unit}</span> : null}
-      </div>
-      {hint ? <div className="kpi-hint">{hint}</div> : null}
-    </div>
-  );
 }
 
 function SourceBadge({ sim }: { sim: SimulateResponse }) {
@@ -76,16 +37,17 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
   if (!sim) {
     return (
       <div className="panel-scroll">
-        <div className="panel-head">
-          <div className="section-title">
-            <IconChart size={13} /> KPI 看板
+        <div className="rail-head">
+          <div>
+            <div className="eyebrow">PERFORMANCE</div>
+            <h2 className="rail-title">KPI 看板</h2>
           </div>
           <span className="badge badge-slate">待仿真</span>
         </div>
 
-        <div className="empty-state">
+        <div className="card empty-state">
           <div className="empty-state-icon">
-            <IconFactory size={24} />
+            <IconFactory size={22} />
           </div>
           <div className="empty-state-title">尚无仿真结果</div>
           <div className="empty-state-text">
@@ -93,18 +55,20 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
           </div>
         </div>
 
-        <div className="meta-list">
-          <div className="meta-row">
-            <span className="k">当前任务</span>
-            <span className="v">{taskId ?? '未创建'}</span>
-          </div>
-          <div className="meta-row">
-            <span className="k">工艺路线</span>
-            <span className="v">{steps && steps.length > 0 ? `${steps.length} 道工序` : '未生成'}</span>
-          </div>
-          <div className="meta-row">
-            <span className="k">可执行操作</span>
-            <span className="v">{taskId ? '继续生成工序 / 仿真' : '从「生成模型」开始'}</span>
+        <div className="card meta-card">
+          <div className="meta-list">
+            <div className="meta-row">
+              <span className="k">当前任务</span>
+              <span className="v mono">{taskId ?? '未创建'}</span>
+            </div>
+            <div className="meta-row">
+              <span className="k">工艺路线</span>
+              <span className="v">{steps && steps.length > 0 ? `${steps.length} 道工序` : '未生成'}</span>
+            </div>
+            <div className="meta-row">
+              <span className="k">可执行操作</span>
+              <span className="v">{taskId ? '继续生成工序 / 仿真' : '从「生成模型」开始'}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -127,75 +91,98 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
   }
 
   const bottleneckName = stepList.find((s) => s.station === k.bottleneck)?.name ?? '';
-  const ngTone: KpiCardProps['tone'] = k.ng_rate > 0.15 ? 'bad' : k.ng_rate > 0 ? 'warn' : 'ok';
+  const ngTone = k.ng_rate > 0.15 ? 'bad' : k.ng_rate > 0 ? 'warn' : 'ok';
 
   return (
     <div className="panel-scroll">
-      <div className="panel-head">
-        <div className="section-title">
-          <IconChart size={13} /> KPI 看板
+      <div className="rail-head">
+        <div>
+          <div className="eyebrow">PERFORMANCE</div>
+          <h2 className="rail-title">KPI 看板</h2>
         </div>
         <SourceBadge sim={sim} />
       </div>
 
+      <section className="card kpi-hero">
+        <div className="stat-row">
+          <div className="stat">
+            <div className="stat-k">节拍 <span>TAKT</span></div>
+            <div className="stat-v">
+              {fmtNum(k.cycle_time, 1)}
+              <span className="unit">s</span>
+            </div>
+            <div className="stat-h">平均下线间隔</div>
+          </div>
+          <div className={`stat is-${ngTone}`}>
+            <div className="stat-k">NG 率 <span>SCRAP</span></div>
+            <div className="stat-v">{fmtPct(k.ng_rate, 1)}</div>
+            <div className="stat-h">{k.ng_rate > 0.15 ? '高于 15% 阈值' : '报废 / 总投产'}</div>
+          </div>
+          <div className="stat is-blue">
+            <div className="stat-k">瓶颈 <span>LIMIT</span></div>
+            <div className="stat-v">{k.bottleneck || '—'}</div>
+            <div className="stat-h" title={bottleneckName}>
+              {bottleneckName || '利用率最高'}
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div className="kpi-grid">
-        <KpiCard
-          label="节拍"
-          value={fmtNum(k.cycle_time, 1)}
-          unit="s"
-          icon={<IconClock size={12} />}
-          hint="平均下线间隔（Takt）"
-        />
-        <KpiCard
-          label="NG 率"
-          value={fmtPct(k.ng_rate, 1)}
-          icon={<IconAlert size={12} />}
-          tone={ngTone}
-          hint={k.ng_rate > 0.15 ? '高于 15% 可行阈值' : '报废 / 总投产'}
-        />
-        <KpiCard
-          wide
-          highlight
-          label="瓶颈工位"
-          value={k.bottleneck || '—'}
-          unit={bottleneckName || undefined}
-          icon={<IconFlame size={12} />}
-          hint="利用率最高，优先改善该工位"
-        />
-        <KpiCard
-          label="产出"
-          value={fmtInt(k.throughput_units)}
-          unit="件"
-          icon={<IconLayers size={12} />}
-          tone="ok"
-          hint="完成最后工位的良品"
-        />
-        <KpiCard
-          label="报废"
-          value={fmtInt(k.scrap_units)}
-          unit="件"
-          icon={<IconAlert size={12} />}
-          tone={k.scrap_units > 0 ? 'bad' : undefined}
-          hint="NG 工件数"
-        />
-        <KpiCard
-          label="交付周期"
-          value={fmtNum(k.lead_time_s, 1)}
-          unit="s"
-          icon={<IconGauge size={12} />}
-          hint={`P95 ${fmtNum(k.lead_time_p95_s, 1)} s · 准时率 ${fmtPct(k.on_time_rate, 0)}`}
-        />
-        <KpiCard
-          label="最大利用率"
-          value={fmtPct(k.max_utilization, 1)}
-          icon={<IconGauge size={12} />}
-          hint="所有工位中最高值"
-        />
+        <div className="card kpi-card">
+          <div className="kpi-label">
+            <IconLayers size={12} />
+            <span>产出</span>
+          </div>
+          <div className="kpi-value">
+            <span className="kpi-number">{fmtInt(k.throughput_units)}</span>
+            <span className="kpi-unit">件</span>
+          </div>
+          <div className="kpi-hint">完成最后工位的良品</div>
+        </div>
+        <div className={`card kpi-card ${k.scrap_units > 0 ? 'tone-bad' : ''}`}>
+          <div className="kpi-label">
+            <IconAlert size={12} />
+            <span>报废</span>
+          </div>
+          <div className="kpi-value">
+            <span className="kpi-number">{fmtInt(k.scrap_units)}</span>
+            <span className="kpi-unit">件</span>
+          </div>
+          <div className="kpi-hint">NG 工件数</div>
+        </div>
+        <div className="card kpi-card">
+          <div className="kpi-label">
+            <IconClock size={12} />
+            <span>交付周期</span>
+          </div>
+          <div className="kpi-value">
+            <span className="kpi-number">{fmtNum(k.lead_time_s, 1)}</span>
+            <span className="kpi-unit">s</span>
+          </div>
+          <div className="kpi-hint">
+            P95 {fmtNum(k.lead_time_p95_s, 1)} s · 准时率 {fmtPct(k.on_time_rate, 0)}
+          </div>
+        </div>
+        <div className="card kpi-card">
+          <div className="kpi-label">
+            <IconGauge size={12} />
+            <span>最大利用率</span>
+          </div>
+          <div className="kpi-value">
+            <span className="kpi-number">{fmtPct(k.max_utilization, 1)}</span>
+          </div>
+          <div className="kpi-hint">所有工位中最高值</div>
+        </div>
       </div>
 
-      <div className="section">
-        <div className="section-title">
-          <IconFactory size={13} /> 工位明细
+      <section className="card station-card">
+        <div className="section-head compact">
+          <div>
+            <div className="eyebrow">STATIONS</div>
+            <h3 className="section-h sm">工位明细</h3>
+          </div>
+          <span className="count-pill mono">{rows.length} ST</span>
         </div>
         {rows.length === 0 ? (
           <div className="placeholder">工位数据为空</div>
@@ -256,11 +243,14 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
             </table>
           </div>
         )}
-      </div>
+      </section>
 
-      <div className="section">
-        <div className="section-title">
-          <IconInfo size={13} /> 数据来源
+      <section className="card source-card">
+        <div className="section-head compact">
+          <div>
+            <div className="eyebrow">TRACEABILITY</div>
+            <h3 className="section-h sm">数据来源</h3>
+          </div>
         </div>
         <div className="meta-list">
           <div className="meta-row">
@@ -271,29 +261,29 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
           </div>
           <div className="meta-row">
             <span className="k">任务编号</span>
-            <span className="v">{sim.task_id}</span>
+            <span className="v mono">{sim.task_id}</span>
           </div>
           <div className="meta-row">
             <span className="k">场景</span>
-            <span className="v">{meta?.scenario_id || '—'}</span>
+            <span className="v mono">{meta?.scenario_id || '—'}</span>
           </div>
           <div className="meta-row">
             <span className="k">运行</span>
-            <span className="v">{meta?.run_id || '—'}</span>
+            <span className="v mono">{meta?.run_id || '—'}</span>
           </div>
           <div className="meta-row">
             <span className="k">随机种子</span>
-            <span className="v">
+            <span className="v mono">
               {Array.isArray(meta?.seeds) && meta.seeds.length > 0 ? meta.seeds.join(', ') : '—'}
             </span>
           </div>
           <div className="meta-row">
             <span className="k">轨迹事件</span>
-            <span className="v">{fmtInt(meta?.event_count)} 条</span>
+            <span className="v mono">{fmtInt(meta?.event_count)} 条</span>
           </div>
           <div className="meta-row">
             <span className="k">仿真时域</span>
-            <span className="v">{fmtNum(meta?.horizon_s, 0)} s</span>
+            <span className="v mono">{fmtNum(meta?.horizon_s, 0)} s</span>
           </div>
         </div>
         {!isReal && meta?.fallback_reason ? (
@@ -305,7 +295,7 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
             </div>
           </div>
         ) : null}
-      </div>
+      </section>
     </div>
   );
 }

@@ -170,8 +170,11 @@ export default function LlmSettings({ onClose, onSaved, notify }: LlmSettingsPro
     >
       <div className="modal" role="dialog" aria-modal="true" aria-labelledby="llm-settings-title">
         <div className="modal-header">
-          <div className="modal-title" id="llm-settings-title">
-            <IconSettings size={17} /> LLM 设置
+          <div className="modal-title-wrap">
+            <div className="eyebrow">LLM SETTINGS</div>
+            <div className="modal-title" id="llm-settings-title">
+              <IconSettings size={18} /> LLM 设置
+            </div>
           </div>
           <button
             type="button"

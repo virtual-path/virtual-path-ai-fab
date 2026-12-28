@@ -35,7 +35,7 @@ export interface SceneOptions {
   getTime?: () => number;
 }
 
-const BG_COLOR = 0x070c16;
+const BG_COLOR = 0x0b1730;
 const PART_TARGET_SIZE = 4.2;
 const FONT_STACK =
   '"Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
@@ -401,7 +401,7 @@ export class FabScene {
     this.controls.target.set(0, 1.2, 0);
 
     // Lights
-    this.hemi = new THREE.HemisphereLight(0xbdd7ff, 0x0a101c, 0.6);
+    this.hemi = new THREE.HemisphereLight(0xbdd7ff, 0x0a1730, 0.6);
     this.scene.add(this.hemi);
 
     this.keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
@@ -427,7 +427,7 @@ export class FabScene {
     // Part-mode stage: floor + grid.
     this.partStage = new THREE.Group();
     const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x0a1425,
+      color: 0x0d1e3d,
       roughness: 0.94,
       metalness: 0.08,
     });

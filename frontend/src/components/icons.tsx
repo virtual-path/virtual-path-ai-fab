@@ -206,3 +206,10 @@ export const IconArrowRight = makeIcon(
     <path d="m14 6 6 6-6 6" />
   </>,
 );
+
+export const IconArrowUpRight = makeIcon(
+  <>
+    <path d="M7 17 17 7" />
+    <path d="M8.5 7H17v8.5" />
+  </>,
+);

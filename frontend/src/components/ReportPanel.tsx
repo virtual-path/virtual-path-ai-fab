@@ -111,8 +111,11 @@ export default function ReportPanel({ report, onClose, notify }: ReportPanelProp
         aria-labelledby="report-panel-title"
       >
         <div className="modal-header">
-          <div className="modal-title" id="report-panel-title">
-            <IconFileText size={17} /> 可行性报告
+          <div className="modal-title-wrap">
+            <div className="eyebrow">FEASIBILITY REPORT</div>
+            <div className="modal-title" id="report-panel-title">
+              <IconFileText size={18} /> 可行性报告
+            </div>
           </div>
           <span className="badge badge-slate mono">{report.task_id}</span>
           <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="关闭报告">

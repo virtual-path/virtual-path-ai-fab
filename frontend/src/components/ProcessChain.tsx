@@ -1,5 +1,5 @@
-// Process route rendering: op icon + colour, station pill, name, description,
-// plus the template rules returned by /api/process.
+// Process route rendering: numbered station cards (op icon, station pill, name,
+// description) plus the template rules returned by /api/process.
 import type { ComponentType } from 'react';
 import type { ProcessResponse } from '../types';
 import {
@@ -18,14 +18,14 @@ export interface OpMeta {
 }
 
 const OP_META: Record<string, OpMeta> = {
-  mill: { label: '铣削', color: '#38bdf8', Icon: IconMill },
-  drill: { label: '钻孔', color: '#a78bfa', Icon: IconDrill },
-  deburr: { label: '去毛刺', color: '#fbbf24', Icon: IconSparkles },
-  inspect: { label: '视觉检测', color: '#34d399', Icon: IconEye },
+  mill: { label: '铣削', color: '#1a52a1', Icon: IconMill },
+  drill: { label: '钻孔', color: '#0f766e', Icon: IconDrill },
+  deburr: { label: '去毛刺', color: '#b45309', Icon: IconSparkles },
+  inspect: { label: '视觉检测', color: '#15803d', Icon: IconEye },
 };
 
 export function opMeta(op: string): OpMeta {
-  return OP_META[(op || '').toLowerCase()] ?? { label: op || '工序', color: '#94a3b8', Icon: IconCog };
+  return OP_META[(op || '').toLowerCase()] ?? { label: op || '工序', color: '#5b6779', Icon: IconCog };
 }
 
 export default function ProcessChain({ proc }: { proc: ProcessResponse }) {
@@ -38,28 +38,31 @@ export default function ProcessChain({ proc }: { proc: ProcessResponse }) {
           const Icon = meta.Icon;
           return (
             <li className="chain-step" key={`${step.station}-${i}`}>
-              <span
-                className="op-icon"
-                style={{
-                  color: meta.color,
-                  borderColor: `${meta.color}66`,
-                  background: `${meta.color}14`,
-                }}
-              >
-                <Icon size={15} />
-              </span>
-              <div className="chain-body">
-                <div className="chain-head">
-                  <span className="station-pill">{step.station}</span>
-                  <span className="chain-name">{step.name}</span>
-                  <span
-                    className="op-tag"
-                    style={{ color: meta.color, borderColor: `${meta.color}44` }}
-                  >
-                    {meta.label}
-                  </span>
-                </div>
-                <div className="chain-desc">{step.description}</div>
+              <div className="chain-top">
+                <span className="chain-idx mono">{String(i + 1).padStart(2, '0')}</span>
+                <span
+                  className="op-icon"
+                  style={{
+                    color: meta.color,
+                    borderColor: `${meta.color}33`,
+                    background: `${meta.color}12`,
+                  }}
+                >
+                  <Icon size={15} />
+                </span>
+              </div>
+              <div className="chain-head">
+                <span className="station-pill">{step.station}</span>
+                <span
+                  className="op-tag"
+                  style={{ color: meta.color, borderColor: `${meta.color}44` }}
+                >
+                  {meta.label}
+                </span>
+              </div>
+              <div className="chain-name">{step.name}</div>
+              <div className="chain-desc" title={step.description}>
+                {step.description}
               </div>
             </li>
           );

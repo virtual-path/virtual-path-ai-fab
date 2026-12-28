@@ -1,5 +1,5 @@
-// Left panel: prompt + examples, workpiece count, action buttons with live
-// pipeline status, process chain, generation attempt log + script, LLM strip.
+// Left rail: editorial hero, prompt card (examples, production params, actions,
+// live pipeline status), process route cards, generation record and LLM card.
 import { useMemo, useState } from 'react';
 import {
   DEMO_STAGE_INDEX,
@@ -23,6 +23,7 @@ import type {
 import ProcessChain from './ProcessChain';
 import {
   IconAlert,
+  IconArrowUpRight,
   IconBolt,
   IconCheck,
   IconChevronDown,
@@ -33,7 +34,6 @@ import {
   IconPlay,
   IconRoute,
   IconSettings,
-  IconSparkles,
 } from './icons';
 
 export interface PromptPanelProps {
@@ -165,21 +165,21 @@ function GenerationLog({ gen }: { gen: GenerateResponse }) {
       <div className="kv-grid">
         <div className="kv">
           <div className="k">三角面</div>
-          <div className="v">{fmtInt(metrics?.triangles)}</div>
+          <div className="v mono">{fmtInt(metrics?.triangles)}</div>
         </div>
         <div className="kv">
           <div className="k">体积</div>
-          <div className="v">{fmtCompact((metrics?.volume_mm3 ?? NaN) / 1000, 1)} cm³</div>
+          <div className="v mono">{fmtCompact((metrics?.volume_mm3 ?? NaN) / 1000, 1)} cm³</div>
         </div>
         <div className="kv">
           <div className="k">STL / STEP</div>
-          <div className="v">
+          <div className="v mono">
             {fmtBytes(metrics?.stl_bytes)} / {fmtBytes(metrics?.step_bytes)}
           </div>
         </div>
         <div className="kv kv-span">
           <div className="k">包围盒（X × Y × Z）</div>
-          <div className="v">
+          <div className="v mono">
             {bbox ? `${bbox.map((v) => Number(v).toFixed(1)).join(' × ')} mm` : '—'}
           </div>
         </div>
@@ -271,9 +271,28 @@ export default function PromptPanel({
 
   return (
     <div className="panel-scroll">
-      {/* Prompt ----------------------------------------------------------- */}
-      <section className="section">
-        <div className="section-title">零件描述</div>
+      {/* Hero ------------------------------------------------------------- */}
+      <div className="hero">
+        <div className="eyebrow">
+          <span className="eyebrow-dot" />
+          AI-FAB · TEXT → PRODUCTION PATH
+        </div>
+        <h1 className="hero-title">
+          从一句描述，
+          <br />
+          到一条能跑的生产路径。
+        </h1>
+        <p className="hero-sub">
+          大模型写 build123d 脚本，规则推导工序，离散事件仿真回放成 3D 产线，并给出可行性结论。
+        </p>
+      </div>
+
+      {/* Prompt + params + actions --------------------------------------- */}
+      <section className="card prompt-card">
+        <div className="card-head">
+          <span className="eyebrow">01 · 零件描述 PROMPT</span>
+          <span className="muted mono card-head-meta">Ctrl + Enter</span>
+        </div>
         <textarea
           id="prompt-input"
           className="textarea"
@@ -291,11 +310,9 @@ export default function PromptPanel({
           aria-label="零件描述"
         />
         <div className="prompt-foot">
-          <span className="muted">Ctrl + Enter 快速生成</span>
+          <span className="muted">示例零件（点击填入）</span>
           <span className="muted mono">{prompt.length} 字</span>
         </div>
-
-        <div className="sub-label">示例零件（点击填入）</div>
         <div className="chips">
           {EXAMPLE_PROMPTS.map((example, i) => (
             <button
@@ -306,37 +323,37 @@ export default function PromptPanel({
               title={example}
               aria-pressed={prompt.trim() === example}
             >
-              <span className="chip-idx mono">{i + 1}</span>
-              <span>{example}</span>
+              <span className="chip-idx mono">{String(i + 1).padStart(2, '0')}</span>
+              <span className="chip-text">{example}</span>
+              <IconArrowUpRight size={12} className="chip-arrow" />
             </button>
           ))}
         </div>
-      </section>
 
-      {/* Workpieces + actions --------------------------------------------- */}
-      <section className="section">
-        <div className="section-title">生产参数</div>
-        <div className="field-row">
-          <label className="field-label-inline" htmlFor="workpieces-input">
-            工件数量
+        <div className="param-row">
+          <label className="param-field" htmlFor="workpieces-input">
+            <span className="eyebrow">工件数量</span>
+            <span className="param-input-wrap">
+              <input
+                id="workpieces-input"
+                className={`input num-input ${workpiecesInvalid ? 'is-invalid' : ''}`}
+                type="number"
+                min={1}
+                max={100}
+                step={1}
+                inputMode="numeric"
+                value={workpiecesText}
+                onChange={(e) => onWorkpiecesChange(e.target.value)}
+                onBlur={onWorkpiecesBlur}
+                aria-label="工件数量（1 到 100）"
+              />
+              <span className="muted">件</span>
+            </span>
           </label>
-          <input
-            id="workpieces-input"
-            className={`input num-input ${workpiecesInvalid ? 'is-invalid' : ''}`}
-            type="number"
-            min={1}
-            max={100}
-            step={1}
-            inputMode="numeric"
-            value={workpiecesText}
-            onChange={(e) => onWorkpiecesChange(e.target.value)}
-            onBlur={onWorkpiecesBlur}
-            aria-label="工件数量（1 到 100）"
-          />
-          <span className="muted">件（1–100）</span>
-          <span className="seed-tag" title="仿真随机种子固定为 42">
-            种子 <span className="mono">42</span>
-          </span>
+          <div className="param-seed" title="仿真随机种子固定为 42">
+            <span className="eyebrow">随机种子</span>
+            <span className="seed-pill mono">42</span>
+          </div>
         </div>
         {workpiecesInvalid ? (
           <div className="field-help warn-text">
@@ -347,7 +364,18 @@ export default function PromptPanel({
         <div className="actions">
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-demo btn-span"
+            onClick={onDemo}
+            disabled={anyBusy || !promptOk}
+            title="一键依次执行：生成模型 → 生成工序 → 运行仿真 → 生成报告"
+          >
+            {demo.active ? <span className="spinner" /> : <IconBolt size={17} />}
+            {demo.active ? '演示进行中…' : '一键演示'}
+            {!demo.active ? <IconArrowUpRight size={16} /> : null}
+          </button>
+          <button
+            type="button"
+            className="btn"
             onClick={onGenerate}
             disabled={anyBusy || !promptOk}
             title={!promptOk ? '请先输入零件描述' : '调用 LLM 生成 build123d 脚本并导出 STL / STEP（Ctrl+Enter）'}
@@ -385,16 +413,6 @@ export default function PromptPanel({
             {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
             生成报告
           </button>
-          <button
-            type="button"
-            className="btn btn-demo btn-span"
-            onClick={onDemo}
-            disabled={anyBusy || !promptOk}
-            title="一键依次执行：生成模型 → 生成工序 → 运行仿真 → 生成报告"
-          >
-            {demo.active ? <span className="spinner" /> : <IconBolt size={16} />}
-            {demo.active ? '演示进行中…' : '一键演示'}
-          </button>
         </div>
 
         {/* Step status */}
@@ -420,7 +438,7 @@ export default function PromptPanel({
 
         {demo.active && demo.stage ? (
           <div className="alert alert-info demo-alert">
-            <span className="spinner" />
+            <span className="spinner spinner-dark" />
             <div>
               <b>一键演示进行中</b> · {STAGE_LABELS[demo.stage]}（{DEMO_STAGE_INDEX[demo.stage]}/4）…
             </div>
@@ -456,20 +474,31 @@ export default function PromptPanel({
       </section>
 
       {/* Process chain ---------------------------------------------------- */}
-      <section className="section">
-        <div className="section-title">工艺路线</div>
+      <section className="section chain-section">
+        <div className="section-head">
+          <div>
+            <div className="eyebrow">02 · 工艺路线 WHAT WE DO</div>
+            <h2 className="section-h">四道工序，一条产线。</h2>
+          </div>
+          {proc ? <span className="count-pill mono">{proc.steps.length} STATIONS</span> : null}
+        </div>
         {proc ? (
           <ProcessChain proc={proc} />
         ) : (
-          <div className="placeholder">
+          <div className="placeholder-card">
             尚未生成工序。{gen ? '点击「生成工序」按零件特征推导工位与工艺。' : '先生成模型，再生成工序。'}
           </div>
         )}
       </section>
 
       {/* Generation log --------------------------------------------------- */}
-      <section className="section">
-        <div className="section-title">生成记录</div>
+      <section className="section card gen-card">
+        <div className="section-head">
+          <div>
+            <div className="eyebrow">03 · 生成记录 RECORD</div>
+            <h2 className="section-h sm">模型脚本与尝试</h2>
+          </div>
+        </div>
         {gen ? (
           <GenerationLog gen={gen} />
         ) : (
@@ -479,35 +508,29 @@ export default function PromptPanel({
         )}
       </section>
 
-      {/* LLM strip -------------------------------------------------------- */}
-      <section className="section">
-        <div className="section-title">LLM 引擎</div>
-        <div className="llm-strip">
-          <div className="llm-strip-main">
-            <div className="llm-strip-title">
-              <IconSparkles size={13} /> 文本 → build123d
-            </div>
-            <div className="llm-strip-val">
-              {llm ? (
-                <>
-                  <span className={`badge ${llm.configured ? 'badge-green' : 'badge-amber'}`}>
-                    {llm.mode}
-                  </span>
-                  <span className="mono llm-model" title={llm.base_url || undefined}>
-                    {llm.model || (llm.mode === 'cache' ? '离线兜底' : '未指定模型')}
-                  </span>
-                  <span className={`llm-flag ${llm.configured ? 'ok' : 'warn'}`}>
-                    {llm.configured ? '已配置 Key' : '未配置 Key'}
-                  </span>
-                </>
-              ) : (
-                <span className="muted">后端未连接，无法读取 LLM 配置</span>
-              )}
-            </div>
-          </div>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={onOpenSettings}>
+      {/* LLM card --------------------------------------------------------- */}
+      <section className="llm-card">
+        <div className="llm-card-head">
+          <span className="eyebrow light">LLM ENGINE</span>
+          <button type="button" className="pill-btn-light" onClick={onOpenSettings}>
             <IconSettings size={13} /> 设置
           </button>
+        </div>
+        <div className="llm-card-title">
+          {llm ? llm.model || (llm.mode === 'cache' ? '离线兜底' : '未指定模型') : '未连接后端'}
+        </div>
+        <div className="llm-card-meta">
+          {llm ? (
+            <>
+              <span className={`llm-dot ${llm.configured ? 'ok' : 'warn'}`} />
+              文本 → build123d · {llm.mode} · {llm.configured ? '已配置 Key' : '未配置 Key'}
+              <span className="llm-card-url" title={llm.base_url || undefined}>
+                {llm.base_url || '未设置 Base URL'}
+              </span>
+            </>
+          ) : (
+            '后端未连接，无法读取 LLM 配置'
+          )}
         </div>
       </section>
     </div>
