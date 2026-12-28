@@ -31,6 +31,9 @@ namespace VirtualPathAiFab
     {
         private readonly string root;
         private readonly string logDir;
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
         private Process simProc;
         private Process backendProc;
         private int simPort;
@@ -71,11 +74,11 @@ namespace VirtualPathAiFab
             ForeColor = CText;
             Font = new Font("Microsoft YaHei UI", 10f);
             StartPosition = FormStartPosition.CenterScreen;
+            // DPI is handled explicitly in ApplyDpiSizing() (physical-pixel window size),
+            // so WinForms must not bitmap-scale the form.
+            AutoScaleMode = AutoScaleMode.None;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            Rectangle area = Screen.PrimaryScreen.WorkingArea;
-            int w = Math.Min(1440, (int)(area.Width * 0.94));
-            int h = Math.Min(900, (int)(area.Height * 0.94));
-            Size = new Size(Math.Max(1100, w), Math.Max(720, h));
+            Size = new Size(1200, 760);
             MinimumSize = new Size(1000, 660);
 
             BuildSplash();
@@ -199,11 +202,12 @@ namespace VirtualPathAiFab
             splash.Visible = true;
             splash.BringToFront();
             if (webView != null) webView.Visible = false;
+            float k = DpiK();
             lblHint.Visible = false;
             lblError.Text = "启动失败：" + message;
-            lblError.Height = 74;
+            lblError.Height = (int)(74 * k);
             lblError.Visible = true;
-            btnRetry.Location = new Point(4, 366);
+            btnRetry.Location = new Point((int)(4 * k), (int)(366 * k));
             btnRetry.Visible = true;
         }
 
@@ -212,8 +216,40 @@ namespace VirtualPathAiFab
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            ApplyDpiSizing();
             CenterSplashBox();
             BeginStart();
+        }
+
+        /// <summary>Window size in physical pixels for the current monitor DPI (crisp 125%/150% scaling).</summary>
+        private void ApplyDpiSizing()
+        {
+            float scale = DpiK();
+            Rectangle area = Screen.FromControl(this).WorkingArea;
+            int w = Math.Min((int)(1440 * scale), (int)(area.Width * 0.94));
+            int h = Math.Min((int)(900 * scale), (int)(area.Height * 0.94));
+            int minW = (int)(1000 * scale);
+            int minH = (int)(660 * scale);
+            MinimumSize = new Size(minW, minH);
+            Size = new Size(Math.Max(minW, w), Math.Max(minH, h));
+            Location = new Point(area.X + (area.Width - Width) / 2, area.Y + (area.Height - Height) / 2);
+            AppendLog("launcher.log", "dpi sizing: scale=" + scale.ToString("0.##") + " window=" + Width + "x" + Height + " physical, workingArea=" + area.Width + "x" + area.Height);
+        }
+
+        private float DpiK()
+        {
+            // GetDpiForWindow returns the real monitor DPI under PerMonitorV2; Control.DeviceDpi
+            // can still report 96 in .NET Framework WinForms without full DPI config support.
+            try
+            {
+                if (IsHandleCreated)
+                {
+                    uint dpi = GetDpiForWindow(Handle);
+                    if (dpi >= 96) return Math.Max(1f, dpi / 96f);
+                }
+            }
+            catch { }
+            try { return Math.Max(1f, DeviceDpi / 96f); } catch { return 1f; }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -330,6 +366,7 @@ namespace VirtualPathAiFab
                     core.Settings.IsPasswordAutosaveEnabled = false;
                     core.Settings.IsGeneralAutofillEnabled = false;
                     core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+                    webView.ZoomFactor = 1.0;
 
                     // Links that ask for a new window (e.g. the printable HTML report) open in the system browser.
                     core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
@@ -370,11 +407,12 @@ namespace VirtualPathAiFab
                 try { Process.Start(url); } catch { }
                 Ui(delegate
                 {
-                    lblError.Height = 74;
+                    float k = DpiK();
+                    lblError.Height = (int)(74 * k);
                     lblError.Text = "内嵌界面初始化失败（可能缺少 WebView2 运行时），已在系统浏览器中打开界面。\n" + ex.Message;
                     lblHint.Visible = false;
                     lblError.Visible = true;
-                    btnRetry.Location = new Point(4, 366);
+                    btnRetry.Location = new Point((int)(4 * k), (int)(366 * k));
                     btnRetry.Visible = true;
                 });
             }
@@ -561,9 +599,15 @@ namespace VirtualPathAiFab
 
     static class Program
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
         [STAThread]
         static void Main()
         {
+            // DPI awareness is declared in app.manifest (+ exe.config); this is a runtime fallback
+            // (PER_MONITOR_AWARE_V2 = -4) so the UI is never bitmap-stretched on scaled displays.
+            try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());

@@ -159,9 +159,15 @@ foreach ($dll in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wi
 }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Assert-Input $csc '.NET Framework 4.x C# compiler'
+$manifest = Join-Path $PSScriptRoot 'launcher\app.manifest'
+$appConfig = Join-Path $PSScriptRoot 'launcher\app.config'
+Assert-Input $manifest 'DPI-aware application manifest'
+Assert-Input $appConfig 'WinForms DPI config'
 $exe = Join-Path $stage 'Virtual Path AI-Fab.exe'
-& $csc /nologo /target:winexe /optimize+ /platform:x64 /codepage:65001 "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" (Join-Path $PSScriptRoot 'launcher\Launcher.cs')
+& $csc /nologo /target:winexe /optimize+ /platform:x64 /codepage:65001 "/win32manifest:$manifest" "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" (Join-Path $PSScriptRoot 'launcher\Launcher.cs')
 if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+# .NET Framework reads "<exe>.config" next to the executable (WinForms PerMonitorV2 DPI mode).
+Copy-Item $appConfig (Join-Path $stage 'Virtual Path AI-Fab.exe.config') -Force
 
 Write-Host "[7/8] Config template, README and CLI fallback"
 @'

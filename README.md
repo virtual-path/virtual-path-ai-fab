@@ -213,7 +213,7 @@ If `virtual-path-sim` is unreachable, `POST /api/simulate` still succeeds: `meta
 
 | Inside the package | What it is |
 |---|---|
-| `Virtual Path AI-Fab.exe` | Desktop app (`scripts/launcher/Launcher.cs`, WinForms + `WebView2`): shows a dark splash, picks free localhost ports, **auto-starts** the bundled sim (Java) and backend (Python), then loads the UI **inside the same window** via WebView2; closing the window stops every child process (services + WebView2). If the WebView2 runtime is missing on a stripped-down OS it falls back to the system browser and says so |
+| `Virtual Path AI-Fab.exe` | Desktop app (`scripts/launcher/Launcher.cs`, WinForms + `WebView2`): shows a dark splash, picks free localhost ports, **auto-starts** the bundled sim (Java) and backend (Python), then loads the UI **inside the same window** via WebView2; closing the window stops every child process (services + WebView2). Declares **PerMonitorV2 DPI awareness** (`app.manifest` + `exe.config`, with a `SetProcessDpiAwarenessContext` fallback) and sizes the window in physical pixels from `GetDpiForWindow`, so text, CSS and the WebGL canvas stay sharp at 125 % / 150 % display scaling. If the WebView2 runtime is missing on a stripped-down OS it falls back to the system browser and says so |
 | `Microsoft.Web.WebView2.*.dll`, `WebView2Loader.dll` | WebView2 SDK assemblies (nuget `Microsoft.Web.WebView2` 1.0.4129.50, copied next to the exe) |
 | `runtime/python/` | Embedded CPython 3.12 + pruned `site-packages` (build123d 0.15.0, FastAPI, Uvicorn, …) |
 | `runtime/java/` | Eclipse Temurin 17 JRE (runs the pinned sim jar) |
