@@ -4,11 +4,15 @@
   Build a self-contained Windows desktop package of Virtual Path AI-Fab.
 
 .DESCRIPTION
-  Produces a "double-click and go" folder (+ zip) that runs without installing
-  Python, Node.js, Java or Docker on the target machine:
+  Produces a "double-click and go" Windows DESKTOP CLIENT folder (+ zip) that runs
+  without installing Python, Node.js, Java or Docker on the target machine.
+  Launching the exe opens one application window (dark splash); services start
+  automatically and the built UI is embedded in the same window via WebView2
+  (Edge runtime shipped with Windows 10/11) - no external browser, no start click.
 
     VirtualPath-AIFab/
-      Virtual Path AI-Fab.exe      WinForms launcher (picks free ports, starts sim + backend, opens browser)
+      Virtual Path AI-Fab.exe      WinForms + WebView2 desktop app (auto-starts services, closes them on exit)
+      Microsoft.Web.WebView2.*.dll / WebView2Loader.dll
       runtime/python/              embedded CPython 3.12 + bundled third-party site-packages (build123d, ...)
       runtime/java/                Eclipse Temurin 17 JRE (runs the pinned virtual-path-sim jar)
       sim/virtual-path-sim-0.1.0-SNAPSHOT.jar
@@ -16,16 +20,17 @@
       backend/web/                 built React frontend (served by the backend on the same origin)
       config.env.example           optional LLM settings (copy to config.env)
       使用说明.txt
-      start-cli.bat                console fallback launcher (fixed ports)
+      start-cli.bat                console fallback launcher (system browser, fixed ports)
 
   Inputs expected next to the repository:
     ../virtual-path-sim/target/virtual-path-sim-0.1.0-SNAPSHOT.jar   (or -SimJar)
     backend/.venv/Lib/site-packages                                  (Python 3.12 venv with requirements.txt)
     frontend/dist                                                    (run `npm run build` first)
 
-  Runtime archives are cached in -CacheDir and downloaded when missing:
+  Build-time archives are cached in -CacheDir and downloaded when missing:
     python-3.12.3-embed-amd64.zip          https://www.python.org/ftp/python/3.12.3/
     temurin-jre17-win-x64.zip              Tsinghua Adoptium mirror (Temurin 17.0.21.1+2 JRE)
+    microsoft.web.webview2.1.0.4129.50.nupkg   nuget.org (WebView2 SDK; runtime ships with Windows 10/11)
 
 .EXAMPLE
   pwsh -File scripts/package-windows.ps1
@@ -55,6 +60,11 @@ $pyZipName = 'python-3.12.3-embed-amd64.zip'
 $jreZipName = 'temurin-jre17-win-x64.zip'
 $pyUrl = 'https://www.python.org/ftp/python/3.12.3/python-3.12.3-embed-amd64.zip'
 $jreUrl = 'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jre/x64/windows/OpenJDK17U-jre_x64_windows_hotspot_17.0.21.1_2.zip'
+# WebView2 SDK (build-time only; the WebView2 *runtime* ships with Windows 10/11 Edge).
+# Version matches the runtime on the authoring machine (151.0.4129.x).
+$wvVersion = '1.0.4129.50'
+$wvPkgName = "microsoft.web.webview2.$wvVersion.nupkg"
+$wvUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$wvVersion/microsoft.web.webview2.$wvVersion.nupkg"
 
 function Assert-Input([string]$path, [string]$hint) {
     if (-not (Test-Path $path)) { throw "Missing input: $path ($hint)" }
@@ -126,11 +136,31 @@ Invoke-Robocopy (Join-Path $repo 'backend\app') (Join-Path $stage 'backend\app')
 Invoke-Robocopy $distDir (Join-Path $stage 'backend\web')
 Copy-Item $SimJar (Join-Path $stage ("sim\virtual-path-sim-{0}.jar" -f $SimVersion)) -Force
 
-Write-Host "[6/8] Compiling desktop launcher"
+Write-Host "[6/8] WebView2 SDK + desktop launcher (WinForms + embedded WebView2 window)"
+$wvNupkg = Get-Cached $wvPkgName $wvUrl
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$wvZip = [System.IO.Compression.ZipFile]::OpenRead($wvNupkg)
+try {
+    $wanted = @{
+        'lib/net462/Microsoft.Web.WebView2.Core.dll' = 'Microsoft.Web.WebView2.Core.dll'
+        'lib/net462/Microsoft.Web.WebView2.WinForms.dll' = 'Microsoft.Web.WebView2.WinForms.dll'
+        'runtimes/win-x64/native/WebView2Loader.dll' = 'WebView2Loader.dll'
+    }
+    foreach ($entry in $wvZip.Entries) {
+        if ($wanted.ContainsKey($entry.FullName)) {
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $stage $wanted[$entry.FullName]), $true)
+        }
+    }
+} finally {
+    $wvZip.Dispose()
+}
+foreach ($dll in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll')) {
+    Assert-Input (Join-Path $stage $dll) 'WebView2 SDK dll (check the NuGet package layout)'
+}
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Assert-Input $csc '.NET Framework 4.x C# compiler'
 $exe = Join-Path $stage 'Virtual Path AI-Fab.exe'
-& $csc /nologo /target:winexe /optimize+ /platform:anycpu /codepage:65001 "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $PSScriptRoot 'launcher\Launcher.cs')
+& $csc /nologo /target:winexe /optimize+ /platform:x64 /codepage:65001 "/out:$exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" "/r:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" (Join-Path $PSScriptRoot 'launcher\Launcher.cs')
 if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
 
 Write-Host "[7/8] Config template, README and CLI fallback"
@@ -155,11 +185,18 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 
 【怎么用】
 1. 把整个 VirtualPath-AIFab 文件夹解压到任意位置（不要在压缩包里直接双击）。
-2. 双击「Virtual Path AI-Fab.exe」。若 Windows 提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
-3. 弹出的小窗口会自动启动仿真引擎和后端（约 5–15 秒），随后默认浏览器自动打开演示界面。
-4. 在页面里点击「一键演示」，约 8 秒完成：生成模型 → 工艺路线 → 产线仿真回放 → 可行性报告。
+2. 双击「Virtual Path AI-Fab.exe」——直接打开桌面应用窗口；不需要浏览器，也不需要点任何“启动”按钮。
+   若 Windows 提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
+3. 应用会自动在后台启动仿真引擎和后端（约 5–15 秒，启动画面显示进度），随后界面直接出现在同一个窗口里。
+4. 在界面里点击「一键演示」，约 8–25 秒完成：生成模型 → 工艺路线 → 产线仿真回放 → 可行性报告。
    也可以单步点：生成模型 / 生成工序 / 运行仿真 / 生成报告；时间轴可暂停、拖拽、调倍速。
-5. 关闭小窗口即停止所有本地服务。
+5. 关闭应用窗口即停止所有本地服务并退出。
+
+【界面说明】
+- 整个界面运行在桌面窗口内（Windows 10/11 自带的 WebView2 / Edge 内核），不打开浏览器标签页。
+- 「打开 HTML 报告」会在系统默认浏览器里打开可打印的报告页；「下载 JSON」保存到系统“下载”文件夹。
+- 不要删除窗口目录里的 runtime、sim、backend 文件夹；data 目录是运行数据（SQLite、生成的 STL/STEP、日志），可随时删除重置。
+- 如系统是精简版 Windows 且缺少 WebView2 运行时，应用会提示并自动回退到系统浏览器打开同一界面。
 
 【默认演示内容（离线、确定性）】
 提示词：方形法兰盘，中心孔30mm，四角4个M8安装孔；工件 10 件；种子 42。
@@ -173,19 +210,21 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（10–15 秒超时）；失败最多重试 3 次，仍失败回退缓存脚本。
 
 【常见问题】
-- 没弹出浏览器：看小窗口里的“界面地址”，手动复制到 Chrome / Edge 打开；点「打开界面」也可以。
-- 启动失败：查看 data\logs\backend.log 或 launcher.log；点「重启服务」重试一次。
-- 杀毒软件误报：启动器是未签名的自编译小工具（.NET WinForms）；选择允许即可，或用备用 start-cli.bat。
-- 端口被占用：启动器会自动挑选空闲端口，无需手动配置。
-- 网络：默认演示完全离线可用；只有在你配置了在线 LLM 时才会访问网络。
-- 体积：运行时自带 Python 3.12 + build123d(OpenCascade) + Temurin JRE 17 + 仿真 jar，约 600 MB，属正常。
+- 窗口一直停在启动画面：查看 data\logs\backend.log 或 launcher.log；点「重试」；首次运行杀毒软件扫描可能多等几秒。
+- 提示“内嵌界面初始化失败”：精简版 Windows 可能缺少 WebView2 运行时，应用会自动回退到系统浏览器打开同一界面；安装 Microsoft Edge WebView2 Runtime 后点「重试」即可恢复窗口内显示。
+- 启动失败：查看 data\logs\backend.log 或 launcher.log；点「重试」重新启动服务。
+- 杀毒软件误报：应用是未签名的自编译桌面包（.NET WinForms + WebView2）；选择允许即可，或用备用 start-cli.bat。
+- 端口被占用：应用会自动挑选空闲端口，无需手动配置。
+- 网络：默认演示完全离线可用；只有在你配置了在线 LLM 或点击「打开 HTML 报告」时才会用到浏览器/网络。
+- 体积：运行时自带 Python 3.12 + build123d(OpenCascade) + Temurin JRE 17 + 仿真 jar + WebView2 SDK，约 620 MB，属正常。
 
 【备用启动（命令行）】
 双击 start-cli.bat：以固定端口启动（sim 18091 / 界面 18001）并打开浏览器；弹出的两个最小化窗口即服务，关闭它们即停止。
 
 【目录说明】
-  Virtual Path AI-Fab.exe   启动器
-  start-cli.bat             命令行备用启动
+  Virtual Path AI-Fab.exe   桌面应用本体（WinForms + 内嵌 WebView2 窗口 + 自动启动服务）
+  Microsoft.Web.WebView2.*.dll / WebView2Loader.dll   内嵌窗口所需 SDK 组件
+  start-cli.bat             命令行备用启动（浏览器方式，仅在排障时使用）
   config.env.example        LLM 配置模板
   runtime\python            Python 3.12 嵌入式运行时 + 依赖（build123d 0.15.0 等）
   runtime\java              Eclipse Temurin 17 JRE（Apache-2.0 / GPLv2+CE）

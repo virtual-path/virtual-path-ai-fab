@@ -1,15 +1,17 @@
-// Virtual Path AI-Fab - desktop launcher (WinForms, .NET Framework 4.x, C# 5 syntax).
+// Virtual Path AI-Fab - desktop client (WinForms + WebView2, .NET Framework 4.x, C# 5 syntax).
 //
 // Double-click experience:
-//   * picks free localhost ports,
-//   * starts the bundled virtual-path-sim (Java 17 + jar) if present,
-//   * starts the bundled FastAPI backend (embedded Python 3.12 + build123d),
-//     which also serves the built web UI on the same origin,
-//   * waits for /api/health and opens the default browser,
-//   * stops both child processes when the window is closed.
+//   * the application window opens immediately (dark splash),
+//   * services start automatically (no buttons to click):
+//       - bundled virtual-path-sim (Temurin 17 JRE + pinned jar), if present,
+//       - bundled FastAPI backend (embedded Python 3.12 + build123d), which also serves the web UI,
+//   * the built UI is loaded INSIDE the same window via WebView2 (Edge Chromium runtime,
+//     preinstalled on Windows 10/11) - no external browser, no manual start step,
+//   * closing the window stops both child processes.
 //
 // Optional LLM configuration: a `config.env` file next to this exe with
 // KEY=VALUE lines (LLM_MODE, LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, ...).
+// In-app LLM settings (saved in data/aifab.sqlite3) also work.
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -18,7 +20,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
 
 namespace VirtualPathAiFab
 {
@@ -32,14 +37,22 @@ namespace VirtualPathAiFab
         private int backendPort;
         private string url = "";
         private volatile bool stopping;
-        private Label lblSim;
-        private Label lblBackend;
-        private TextBox txtUrl;
-        private Button btnOpen;
-        private Button btnRestart;
-        private Button btnExit;
         private readonly object logLock = new object();
 
+        // Splash / status UI
+        private Panel splash;
+        private Panel splashBox;
+        private Label lblSim;
+        private Label lblBackend;
+        private Label lblHint;
+        private Label lblError;
+        private Button btnRetry;
+
+        // Embedded app UI
+        private WebView2 webView;
+
+        private static readonly Color CBg = Color.FromArgb(11, 18, 32);
+        private static readonly Color CPanel = Color.FromArgb(17, 26, 44);
         private static readonly Color CText = Color.FromArgb(229, 231, 235);
         private static readonly Color CMuted = Color.FromArgb(148, 163, 184);
         private static readonly Color CAccent = Color.FromArgb(56, 189, 248);
@@ -54,70 +67,94 @@ namespace VirtualPathAiFab
             Directory.CreateDirectory(logDir);
 
             Text = "Virtual Path AI-Fab";
-            ClientSize = new Size(600, 322);
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(11, 18, 32);
+            BackColor = CBg;
             ForeColor = CText;
-            Font = new Font("Microsoft YaHei UI", 9.5f);
+            Font = new Font("Microsoft YaHei UI", 10f);
+            StartPosition = FormStartPosition.CenterScreen;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            int w = Math.Min(1440, (int)(area.Width * 0.94));
+            int h = Math.Min(900, (int)(area.Height * 0.94));
+            Size = new Size(Math.Max(1100, w), Math.Max(720, h));
+            MinimumSize = new Size(1000, 660);
+
+            BuildSplash();
+        }
+
+        // ------------------------------------------------------------------ splash
+
+        private void BuildSplash()
+        {
+            splash = new Panel();
+            splash.Dock = DockStyle.Fill;
+            splash.BackColor = CBg;
+
+            splashBox = new Panel();
+            splashBox.Size = new Size(560, 330);
+            splashBox.BackColor = CBg;
+            splash.Resize += delegate { CenterSplashBox(); };
+            Controls.Add(splash);
+            splash.Controls.Add(splashBox);
 
             Label title = new Label();
             title.Text = "Virtual Path AI-Fab";
-            title.Font = new Font("Microsoft YaHei UI", 17f, FontStyle.Bold);
+            title.Font = new Font("Microsoft YaHei UI", 24f, FontStyle.Bold);
             title.ForeColor = CAccent;
             title.AutoSize = true;
-            title.Location = new Point(24, 16);
-            Controls.Add(title);
+            title.Location = new Point(0, 0);
+            splashBox.Controls.Add(title);
 
             Label sub = new Label();
-            sub.Text = "一句话 → CAD 模型 → 工序 → 仿真回放 → 可行性报告 · 完整体验在浏览器中打开";
+            sub.Text = "一句话 → CAD 模型 → 工序 → 仿真回放 → 可行性报告";
             sub.ForeColor = CMuted;
             sub.AutoSize = true;
-            sub.Location = new Point(27, 52);
-            Controls.Add(sub);
+            sub.Location = new Point(4, 54);
+            splashBox.Controls.Add(sub);
 
-            AddRow("仿真引擎 (virtual-path-sim)", 92, out lblSim);
-            AddRow("后端服务 (FastAPI + build123d)", 122, out lblBackend);
+            Panel line = new Panel();
+            line.BackColor = Color.FromArgb(31, 42, 58);
+            line.Location = new Point(4, 92);
+            line.Size = new Size(540, 1);
+            splashBox.Controls.Add(line);
 
-            Label urlLabel = new Label();
-            urlLabel.Text = "界面地址";
-            urlLabel.ForeColor = CMuted;
-            urlLabel.AutoSize = true;
-            urlLabel.Location = new Point(26, 160);
-            Controls.Add(urlLabel);
+            AddRow("仿真引擎 (virtual-path-sim)", 118, out lblSim);
+            AddRow("后端服务 (FastAPI + build123d)", 152, out lblBackend);
 
-            txtUrl = new TextBox();
-            txtUrl.ReadOnly = true;
-            txtUrl.Location = new Point(150, 156);
-            txtUrl.Width = 420;
-            txtUrl.BackColor = Color.FromArgb(17, 26, 44);
-            txtUrl.ForeColor = CText;
-            txtUrl.BorderStyle = BorderStyle.FixedSingle;
-            txtUrl.Font = new Font("Consolas", 10f);
-            txtUrl.Text = "正在启动…";
-            Controls.Add(txtUrl);
-
-            btnOpen = MakeButton("打开界面", 150, 206, 130, CAccent, Color.FromArgb(8, 20, 38));
-            btnOpen.Click += delegate { OpenBrowser(); };
-            btnOpen.Enabled = false;
-            Controls.Add(btnOpen);
-
-            btnRestart = MakeButton("重启服务", 292, 206, 110, Color.FromArgb(30, 41, 59), CText);
-            btnRestart.Click += delegate { Restart(); };
-            btnRestart.Enabled = false;
-            Controls.Add(btnRestart);
-
-            btnExit = MakeButton("停止并退出", 414, 206, 150, Color.FromArgb(30, 41, 59), CText);
-            btnExit.Click += delegate { Close(); };
-            Controls.Add(btnExit);
+            lblHint = new Label();
+            lblHint.Text = "正在启动本地引擎并载入界面，请稍候…（首次约 5–15 秒）";
+            lblHint.ForeColor = CText;
+            lblHint.AutoSize = true;
+            lblHint.Location = new Point(4, 206);
+            splashBox.Controls.Add(lblHint);
 
             Label foot = new Label();
-            foot.Text = "首次启动约 5–15 秒；关闭本窗口会同时停止本地服务。\n要接真实大模型：在页面右上角「LLM 设置」填入任意 OpenAI 兼容端点与 Key（仅保存在本机）。";
-            foot.ForeColor = CMuted;
+            foot.Text = "服务随本窗口自动启动；关闭窗口即停止并退出。\n日志目录：data\\logs";
+            foot.ForeColor = Color.FromArgb(100, 116, 139);
             foot.AutoSize = true;
-            foot.Location = new Point(27, 258);
-            Controls.Add(foot);
+            foot.Location = new Point(4, 236);
+            splashBox.Controls.Add(foot);
+
+            lblError = new Label();
+            lblError.ForeColor = CBad;
+            lblError.AutoSize = false;
+            lblError.Location = new Point(4, 286);
+            lblError.Size = new Size(540, 0);
+            lblError.Visible = false;
+            splashBox.Controls.Add(lblError);
+
+            btnRetry = new Button();
+            btnRetry.Text = "重试";
+            btnRetry.Location = new Point(4, 286);
+            btnRetry.Size = new Size(120, 34);
+            btnRetry.FlatStyle = FlatStyle.Flat;
+            btnRetry.FlatAppearance.BorderSize = 0;
+            btnRetry.BackColor = CAccent;
+            btnRetry.ForeColor = Color.FromArgb(8, 20, 38);
+            btnRetry.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+            btnRetry.Cursor = Cursors.Hand;
+            btnRetry.Visible = false;
+            btnRetry.Click += delegate { Restart(); };
+            splashBox.Controls.Add(btnRetry);
         }
 
         private void AddRow(string caption, int y, out Label status)
@@ -126,36 +163,57 @@ namespace VirtualPathAiFab
             cap.Text = caption;
             cap.ForeColor = CMuted;
             cap.AutoSize = true;
-            cap.Location = new Point(26, y);
-            Controls.Add(cap);
+            cap.Location = new Point(4, y);
+            splashBox.Controls.Add(cap);
             Label st = new Label();
             st.Text = "等待中";
             st.ForeColor = CWarn;
             st.AutoSize = true;
-            st.Location = new Point(300, y);
-            Controls.Add(st);
+            st.Location = new Point(320, y);
+            splashBox.Controls.Add(st);
             status = st;
         }
 
-        private Button MakeButton(string text, int x, int y, int w, Color back, Color fore)
+        private void CenterSplashBox()
         {
-            Button b = new Button();
-            b.Text = text;
-            b.Location = new Point(x, y);
-            b.Size = new Size(w, 36);
-            b.FlatStyle = FlatStyle.Flat;
-            b.FlatAppearance.BorderSize = 0;
-            b.BackColor = back;
-            b.ForeColor = fore;
-            b.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
-            b.Cursor = Cursors.Hand;
-            return b;
+            if (splash == null || splashBox == null) return;
+            int x = Math.Max(0, (splash.ClientSize.Width - splashBox.Width) / 2);
+            int y = Math.Max(0, (splash.ClientSize.Height - splashBox.Height) / 2 - 20);
+            splashBox.Location = new Point(x, y);
         }
+
+        private void ShowSplash()
+        {
+            splash.Visible = true;
+            CenterSplashBox();
+            splash.BringToFront();
+            if (webView != null) webView.Visible = false;
+            lblError.Visible = false;
+            btnRetry.Visible = false;
+            lblHint.Visible = true;
+            lblHint.Text = "正在启动本地引擎并载入界面，请稍候…（首次约 5–15 秒）";
+        }
+
+        private void ShowError(string message)
+        {
+            splash.Visible = true;
+            splash.BringToFront();
+            if (webView != null) webView.Visible = false;
+            lblHint.Visible = false;
+            lblError.Text = "启动失败：" + message;
+            lblError.Height = 74;
+            lblError.Visible = true;
+            btnRetry.Location = new Point(4, 366);
+            btnRetry.Visible = true;
+        }
+
+        // ------------------------------------------------------------------ lifecycle
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            StartAll();
+            CenterSplashBox();
+            BeginStart();
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -167,26 +225,26 @@ namespace VirtualPathAiFab
         private void Restart()
         {
             StopAll();
-            StartAll();
+            if (webView != null) { try { webView.Dispose(); } catch { } try { Controls.Remove(webView); } catch { } webView = null; }
+            BeginStart();
         }
 
-        private void StartAll()
+        private void BeginStart()
         {
             stopping = false;
             url = "";
-            btnOpen.Enabled = false;
-            btnRestart.Enabled = false;
-            txtUrl.Text = "正在启动…";
+            ShowSplash();
             SetStatus(lblSim, "启动中…", CWarn);
             SetStatus(lblBackend, "等待中", CMuted);
-            Thread t = new Thread(new ThreadStart(StartProcesses));
+            Thread t = new Thread(new ThreadStart(StartServices));
             t.IsBackground = true;
             t.Start();
         }
 
         private void Ui(Action action)
         {
-            if (InvokeRequired) { BeginInvoke(action); return; }
+            if (IsDisposed) return;
+            if (InvokeRequired) { try { BeginInvoke(action); } catch { } return; }
             action();
         }
 
@@ -204,7 +262,7 @@ namespace VirtualPathAiFab
             return port;
         }
 
-        private void StartProcesses()
+        private void StartServices()
         {
             try
             {
@@ -215,37 +273,114 @@ namespace VirtualPathAiFab
                 bool simOk = false;
                 try { simOk = StartSim(); }
                 catch (Exception ex) { AppendLog("launcher.log", "sim start error: " + ex); }
+                if (stopping) return;
                 if (simOk) SetStatus(lblSim, "就绪 · 端口 " + simPort, COk);
-                else SetStatus(lblSim, "不可用（将使用本地确定性回退）", CWarn);
+                else SetStatus(lblSim, "不可用（使用本地确定性回退）", CWarn);
 
                 StartBackend(simOk ? "http://127.0.0.1:" + simPort : "http://127.0.0.1:9");
 
                 if (!WaitHttp("http://127.0.0.1:" + backendPort + "/api/health", 120))
                 {
-                    throw new Exception("backend not ready within 120 s (see data\\logs\\backend.log)");
+                    throw new Exception("后端未在 120 秒内就绪（详见 data\\logs\\backend.log）");
                 }
                 if (stopping) return;
                 url = "http://127.0.0.1:" + backendPort + "/";
                 SetStatus(lblBackend, "就绪 · 端口 " + backendPort, COk);
-                Ui(delegate
-                {
-                    txtUrl.Text = url;
-                    btnOpen.Enabled = true;
-                    btnRestart.Enabled = true;
-                    OpenBrowser();
-                });
+                SetHint("正在载入界面…");
+                Ui(delegate { LoadApp(); });
             }
             catch (Exception ex)
             {
                 AppendLog("launcher.log", "startup failed: " + ex);
-                SetStatus(lblBackend, "启动失败，详见 data\\logs\\launcher.log", CBad);
+                if (!stopping) Ui(delegate { ShowError(ex.Message); });
+            }
+        }
+
+        private void SetHint(string text)
+        {
+            Ui(delegate { lblHint.Visible = true; lblHint.Text = text; });
+        }
+
+        // ------------------------------------------------------------------ WebView2
+
+        private async void LoadApp()
+        {
+            if (stopping || url.Length == 0) return;
+            try
+            {
+                if (webView == null)
+                {
+                    string userData = Path.Combine(root, "data", "webview2");
+                    Directory.CreateDirectory(userData);
+                    CoreWebView2Environment env = await CoreWebView2Environment.CreateAsync(null, userData);
+
+                    webView = new WebView2();
+                    webView.Dock = DockStyle.Fill;
+                    webView.DefaultBackgroundColor = CBg;
+                    webView.Visible = false;
+                    Controls.Add(webView);
+                    webView.SendToBack();
+
+                    await webView.EnsureCoreWebView2Async(env);
+                    CoreWebView2 core = webView.CoreWebView2;
+                    core.Settings.IsStatusBarEnabled = false;
+                    core.Settings.AreDefaultContextMenusEnabled = false;
+                    core.Settings.IsZoomControlEnabled = false;
+                    core.Settings.AreDevToolsEnabled = false;
+                    core.Settings.IsPasswordAutosaveEnabled = false;
+                    core.Settings.IsGeneralAutofillEnabled = false;
+                    core.Settings.AreBrowserAcceleratorKeysEnabled = true;
+
+                    // Links that ask for a new window (e.g. the printable HTML report) open in the system browser.
+                    core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
+                    {
+                        e.Handled = true;
+                        try { Process.Start(e.Uri); } catch { }
+                    };
+                    core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs e)
+                    {
+                        AppendLog("launcher.log", "webview navigation completed success=" + e.IsSuccess + " url=" + url);
+                        if (e.IsSuccess)
+                        {
+                            Ui(delegate
+                            {
+                                splash.Visible = false;
+                                webView.Visible = true;
+                                webView.BringToFront();
+                                webView.Focus();
+                            });
+                        }
+                        else
+                        {
+                            Ui(delegate { ShowError("界面加载失败（WebView2 导航错误 " + e.WebErrorStatus + "）"); });
+                        }
+                    };
+                }
+                webView.CoreWebView2.Navigate(url);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("launcher.log", "webview2 init failed: " + ex);
+                if (webView != null)
+                {
+                    try { Controls.Remove(webView); webView.Dispose(); } catch { }
+                    webView = null;
+                }
+                // Fallback: open the local UI in the default browser and explain in the window.
+                try { Process.Start(url); } catch { }
                 Ui(delegate
                 {
-                    txtUrl.Text = "启动失败（查看 data\\logs\\backend.log）";
-                    btnRestart.Enabled = true;
+                    lblError.Height = 74;
+                    lblError.Text = "内嵌界面初始化失败（可能缺少 WebView2 运行时），已在系统浏览器中打开界面。\n" + ex.Message;
+                    lblHint.Visible = false;
+                    lblError.Visible = true;
+                    btnRetry.Location = new Point(4, 366);
+                    btnRetry.Visible = true;
                 });
             }
         }
+
+        // ------------------------------------------------------------------ services
 
         private bool StartSim()
         {
@@ -380,13 +515,6 @@ namespace VirtualPathAiFab
                 Thread.Sleep(300);
             }
             return false;
-        }
-
-        private void OpenBrowser()
-        {
-            if (url.Length == 0) return;
-            try { Process.Start(url); }
-            catch (Exception ex) { AppendLog("launcher.log", "open browser failed: " + ex.Message); }
         }
 
         private void AppendLog(string file, string line)

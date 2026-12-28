@@ -151,14 +151,17 @@ Event breakdown (sums to 167):
   167-event trace (finished/NG counters, station lamps, scrubbing).
 - **CI**: GitHub Actions CI on the public repo passed (backend pytest on
   Ubuntu, frontend `npm ci && npm run build`, `docker compose config -q`).
-- **Windows desktop package** (`scripts/package-windows.ps1` → Desktop folder
-  + `VirtualPath-AIFab-Windows-x64.zip`, 281 MB zip / 650 MB folder): the
-  packaged `Virtual Path AI-Fab.exe` launched the bundled Temurin 17 JRE sim
-  and embedded-Python backend on free ports, served the UI from one origin,
-  completed the one-click demo against the bundled sim in **7.4 s** (8 good /
-  2 NG at S4, takt 86.7 s, 167 events, 0 console errors) and terminated both
-  child processes when the window was closed. The `start-cli.bat` fallback
-  (fixed ports 18091 / 18001) was verified as well.
+- **Windows desktop client** (`scripts/package-windows.ps1` → Desktop folder
+  + `VirtualPath-AIFab-Windows-x64.zip`, 281.6 MB zip / 624.4 MB folder):
+  `Virtual Path AI-Fab.exe` is a WinForms + **WebView2** desktop app that opens
+  its own window, **auto-starts** the bundled Temurin 17 JRE sim and
+  embedded-Python backend on free ports, and renders the UI inside the same
+  window (verified viewport 1424×861, no browser). Driven over the WebView2
+  debugging port: one-click demo with the live Doubao LLM finished in
+  **14.0 s** (`source: llm`, real sim, 8 good / 2 NG at S4, takt 86.7 s, 167
+  events, 0 console errors; cached-script mode 7.4 s), and closing the window
+  terminated the backend, sim and WebView2 processes. The `start-cli.bat`
+  console fallback (fixed ports 18091 / 18001) was verified as well.
 - **CAD toolchain**: build123d 0.15.0 installed on Python 3.12; the sandboxed
   worker exports STL and STEP and computes metrics.
 - **Provenance**: all four Virtual Path repositories are public, their working
