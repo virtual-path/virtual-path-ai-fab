@@ -1,22 +1,24 @@
 // Virtual Path AI-Fab — application shell: state orchestration, pipeline
-// actions (generate → process → simulate → report), playback clock, layout.
+// actions (generate → process → simulate → report), playback clock, task
+// history, project import/export and layout (sidebar + workspace + composer).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
-import KpiPanel from './components/KpiPanel';
-import LlmSettings from './components/LlmSettings';
-import PromptPanel from './components/PromptPanel';
+import Composer from './components/Composer';
 import ReportPanel from './components/ReportPanel';
+import RightRail from './components/RightRail';
+import SettingsModal, { type SettingsTab } from './components/SettingsModal';
+import Sidebar from './components/Sidebar';
 import Timeline from './components/Timeline';
 import Viewport3D from './components/Viewport3D';
 import {
   IconAlert,
   IconArrowUpRight,
-  IconBolt,
   IconCheck,
   IconFileText,
   IconInfo,
+  IconMenu,
+  IconPanelLeft,
   IconRefresh,
-  IconSettings,
   IconX,
 } from './components/icons';
 import {
@@ -31,6 +33,8 @@ import {
   type StageStates,
 } from './constants';
 import { clampWorkpieces, errorMessage } from './format';
+import { loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
+import { buildProjectFile, downloadProjectFile, parseProjectFile } from './project';
 import { countsAt, buildPlaybackPlan, type PlaybackCounts } from './three/playback';
 import type { ViewMode } from './three/scene';
 import type {
@@ -39,6 +43,7 @@ import type {
   ProcessResponse,
   ReportResponse,
   SimulateResponse,
+  TaskSummary,
 } from './types';
 
 interface ToastItem {
@@ -47,7 +52,25 @@ interface ToastItem {
   text: string;
 }
 
+interface RestoreInput {
+  taskId: string | null;
+  prompt: string;
+  workpieces?: number | null;
+  seed?: number | null;
+  gen: GenerateResponse | null;
+  proc: ProcessResponse | null;
+  sim: SimulateResponse | null;
+  report: ReportResponse | null;
+}
+
 export default function App() {
+  // --- Persisted preferences ------------------------------------------------
+  const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
+  const persistPrefs = useCallback((next: Prefs) => {
+    setPrefs(next);
+    savePrefs(next);
+  }, []);
+
   // --- Health ---------------------------------------------------------------
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
@@ -107,9 +130,32 @@ export default function App() {
     }
   }, []);
 
+  // --- Task history -----------------------------------------------------------
+  const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const tasksSeq = useRef(0);
+
+  // Refresh silently: unknown endpoints / network failures leave an empty list.
+  const refreshTasks = useCallback(async () => {
+    const seq = ++tasksSeq.current;
+    try {
+      const res = await api.listTasks(30);
+      if (seq !== tasksSeq.current) return;
+      setTasks(Array.isArray(res?.tasks) ? res.tasks : []);
+    } catch {
+      if (seq === tasksSeq.current) setTasks([]);
+    }
+  }, []);
+
+  const online = !!health;
+
+  useEffect(() => {
+    if (online) void refreshTasks();
+  }, [online, refreshTasks]);
+
   // --- Inputs ---------------------------------------------------------------
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
-  const [workpiecesText, setWorkpiecesText] = useState('10');
+  const [workpiecesText, setWorkpiecesText] = useState(() => String(loadPrefs().defaultWorkpieces));
+  const [seed, setSeed] = useState<number>(() => loadPrefs().seed);
   const workpieces = useMemo(() => clampWorkpieces(workpiecesText), [workpiecesText]);
   const handleWorkpiecesBlur = useCallback(() => {
     setWorkpiecesText((prev) => String(clampWorkpieces(prev)));
@@ -124,6 +170,7 @@ export default function App() {
   const [report, setReport] = useState<ReportResponse | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
 
   const [stageState, setStageState] = useState<StageStates>(IDLE_STAGES);
   const [stageErrors, setStageErrors] = useState<StageErrors>({});
@@ -261,13 +308,14 @@ export default function App() {
       setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
       setStageErrors({});
       notify('ok', `模型已生成（${res.source === 'llm' ? 'LLM 生成' : '兜底缓存'}）`);
+      void refreshTasks();
     } catch (err) {
       const msg = errorMessage(err);
       setStageState((prev) => ({ ...prev, generate: 'error' }));
       setStageErrors((prev) => ({ ...prev, generate: msg }));
       notify('error', `生成模型失败：${msg}`);
     }
-  }, [prompt, taskId, notify, clearStageError]);
+  }, [prompt, taskId, notify, clearStageError, refreshTasks]);
 
   const handleProcess = useCallback(async () => {
     if (!gen) return;
@@ -288,13 +336,14 @@ export default function App() {
       setStageState({ generate: 'done', process: 'done', simulate: 'idle', report: 'idle' });
       setStageErrors({});
       notify('ok', `已生成 ${res.steps.length} 道工序`);
+      void refreshTasks();
     } catch (err) {
       const msg = errorMessage(err);
       setStageState((prev) => ({ ...prev, process: 'error' }));
       setStageErrors((prev) => ({ ...prev, process: msg }));
       notify('error', `生成工序失败：${msg}`);
     }
-  }, [gen, taskId, notify, clearStageError]);
+  }, [gen, taskId, notify, clearStageError, refreshTasks]);
 
   const handleSimulate = useCallback(async () => {
     if (!proc) return;
@@ -308,7 +357,7 @@ export default function App() {
         steps: proc.steps,
         workpieces: units,
         task_id: reuseTask,
-        seed: 42,
+        seed,
       });
       setSim(res);
       if (res.task_id) setTaskId(res.task_id);
@@ -325,13 +374,14 @@ export default function App() {
       setPlaying(true);
       const realSim = res.meta?.source === 'sim';
       notify(realSim ? 'ok' : 'info', realSim ? '仿真完成 · 数据来自真实 sim' : '仿真完成 · 使用本地兜底轨迹');
+      void refreshTasks();
     } catch (err) {
       const msg = errorMessage(err);
       setStageState((prev) => ({ ...prev, simulate: 'error' }));
       setStageErrors((prev) => ({ ...prev, simulate: msg }));
       notify('error', `运行仿真失败：${msg}`);
     }
-  }, [proc, taskId, workpiecesText, notify, clearStageError]);
+  }, [proc, taskId, workpiecesText, seed, notify, clearStageError, refreshTasks]);
 
   const handleReport = useCallback(async () => {
     const tid = sim?.task_id || taskId;
@@ -348,13 +398,14 @@ export default function App() {
       setReportOpen(true);
       setStageState((prev) => ({ ...prev, report: 'done' }));
       notify('ok', `报告已生成：${res.verdict_label || res.verdict}`);
+      void refreshTasks();
     } catch (err) {
       const msg = errorMessage(err);
       setStageState((prev) => ({ ...prev, report: 'error' }));
       setStageErrors((prev) => ({ ...prev, report: msg }));
       notify('error', `生成报告失败：${msg}`);
     }
-  }, [sim, taskId, notify, clearStageError]);
+  }, [sim, taskId, notify, clearStageError, refreshTasks]);
 
   const handleDemo = useCallback(async () => {
     const text = prompt.trim();
@@ -379,6 +430,7 @@ export default function App() {
         error: `${STAGE_LABELS[stage]}失败：${msg}`,
       });
       notify('error', `一键演示中断：${STAGE_LABELS[stage]}失败`);
+      void refreshTasks();
     };
 
     // 1) Generate CAD ---------------------------------------------------------
@@ -417,7 +469,7 @@ export default function App() {
     setStageState({ generate: 'done', process: 'done', simulate: 'running', report: 'idle' });
     let s: SimulateResponse;
     try {
-      s = await api.simulate({ steps: p.steps, workpieces: units, task_id: g.task_id, seed: 42 });
+      s = await api.simulate({ steps: p.steps, workpieces: units, task_id: g.task_id, seed });
     } catch (err) {
       fail('simulate', err);
       return;
@@ -446,13 +498,189 @@ export default function App() {
     setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'done' });
     setDemo({ active: false, stage: null, done: true, error: null });
     notify('ok', `一键演示完成：${r.verdict_label || r.verdict}`);
-  }, [prompt, workpiecesText, notify]);
+    void refreshTasks();
+  }, [prompt, workpiecesText, seed, notify, refreshTasks]);
 
-  // --- Modal callbacks ---------------------------------------------------------
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  // --- New task / restore / history --------------------------------------------
+  const resetToNewTask = useCallback(() => {
+    setTaskId(null);
+    setGen(null);
+    setProc(null);
+    setSim(null);
+    setReport(null);
+    setReportOpen(false);
+    setPrompt(DEFAULT_PROMPT);
+    setWorkpiecesText(String(prefs.defaultWorkpieces));
+    setSeed(prefs.seed);
+    clockRef.current.t = 0;
+    setUiTime(0);
+    setPlaying(false);
+    setViewMode('part');
+    setStageState(IDLE_STAGES);
+    setStageErrors({});
+    setDemo(IDLE_DEMO);
+  }, [prefs.defaultWorkpieces, prefs.seed]);
+
+  // Shared by history clicks and project import. Never auto-plays.
+  const restoreState = useCallback(
+    (p: RestoreInput) => {
+      const simWp = p.sim?.meta?.workpieces;
+      const nextWp =
+        typeof simWp === 'number' && Number.isFinite(simWp)
+          ? simWp
+          : typeof p.workpieces === 'number' && Number.isFinite(p.workpieces)
+            ? p.workpieces
+            : clampWorkpieces(workpiecesText);
+      const seed0 =
+        p.sim && Array.isArray(p.sim.meta?.seeds) && p.sim.meta.seeds.length > 0
+          ? p.sim.meta.seeds[0]
+          : undefined;
+      const nextSeed =
+        typeof seed0 === 'number' && Number.isFinite(seed0)
+          ? seed0
+          : typeof p.seed === 'number' && Number.isFinite(p.seed)
+            ? p.seed
+            : prefs.seed;
+
+      setPrompt(p.prompt);
+      setWorkpiecesText(String(clampWorkpieces(nextWp)));
+      setSeed(Math.max(0, Math.round(nextSeed)));
+      setTaskId(p.taskId);
+      setGen(p.gen);
+      setProc(p.proc);
+      setSim(p.sim);
+      setReport(p.report);
+      setPartRevision((r) => r + 1);
+      clockRef.current.t = 0;
+      setUiTime(0);
+      setPlaying(false);
+      setViewMode(p.sim ? 'line' : 'part');
+      setStageState({
+        generate: p.gen ? 'done' : 'idle',
+        process: p.proc ? 'done' : 'idle',
+        simulate: p.sim ? 'done' : 'idle',
+        report: p.report ? 'done' : 'idle',
+      });
+      setStageErrors({});
+      setDemo(IDLE_DEMO);
+      setReportOpen(false);
+      setSettingsOpen(false);
+    },
+    [workpiecesText, prefs.seed],
+  );
+
+  const handleOpenTask = useCallback(
+    async (id: string) => {
+      try {
+        const detail = await api.getTask(id);
+        restoreState({
+          taskId: detail.id || id,
+          prompt: typeof detail.prompt === 'string' ? detail.prompt : '',
+          gen: detail.generate ?? null,
+          proc: detail.process ?? null,
+          sim: detail.simulate ?? null,
+          report: detail.report ?? null,
+        });
+        void refreshTasks();
+      } catch (err) {
+        notify('error', `加载记录失败：${errorMessage(err)}`);
+        void refreshTasks();
+      }
+    },
+    [restoreState, refreshTasks, notify],
+  );
+
+  const handleDeleteTask = useCallback(
+    async (id: string) => {
+      if (!window.confirm('删除这条记录？')) return;
+      try {
+        await api.deleteTask(id);
+      } catch (err) {
+        notify('error', `删除失败：${errorMessage(err)}`);
+        void refreshTasks();
+        return;
+      }
+      setTasks((prev) => prev.filter((t) => t.id !== id));
+      if (taskId === id) resetToNewTask();
+      notify('ok', '记录已删除');
+      void refreshTasks();
+    },
+    [taskId, resetToNewTask, refreshTasks, notify],
+  );
+
+  // --- Project file (.aifab.json) ----------------------------------------------
+  const canExport = !!(taskId || gen || proc || sim || report);
+
+  const handleExportProject = useCallback(() => {
+    if (!taskId && !gen && !proc && !sim && !report) return;
+    const file = buildProjectFile({ taskId, prompt, workpieces, seed, gen, proc, sim, report });
+    downloadProjectFile(file);
+    notify('ok', '工程已导出');
+  }, [taskId, prompt, workpieces, seed, gen, proc, sim, report, notify]);
+
+  const handleImportFile = useCallback(
+    async (file: File) => {
+      let text = '';
+      try {
+        text = await file.text();
+      } catch {
+        notify('error', '工程文件无效');
+        return;
+      }
+      const parsed = parseProjectFile(text, { workpieces, seed: prefs.seed });
+      if (!parsed) {
+        notify('error', '工程文件无效');
+        return;
+      }
+      restoreState({
+        taskId: parsed.task_id,
+        prompt: parsed.prompt,
+        workpieces: parsed.workpieces,
+        seed: parsed.seed,
+        gen: parsed.generate,
+        proc: parsed.process,
+        sim: parsed.simulate,
+        report: parsed.report,
+      });
+      notify('ok', '工程已导入');
+      void refreshTasks();
+    },
+    [workpieces, prefs.seed, restoreState, notify, refreshTasks],
+  );
+
+  // --- Settings / modal callbacks ----------------------------------------------
+  const openSettings = useCallback((tab: SettingsTab = 'general') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeReport = useCallback(() => setReportOpen(false), []);
   const handleSettingsSaved = useCallback(() => checkHealth(), [checkHealth]);
+
+  const toggleSidebar = useCallback(() => {
+    persistPrefs({ ...prefs, sidebarCollapsed: !prefs.sidebarCollapsed });
+  }, [persistPrefs, prefs]);
+
+  const applySettingsPrefs = useCallback(
+    (next: Prefs) => {
+      const clean = sanitizePrefs(next, prefs);
+      persistPrefs(clean);
+      // The seed applies to the next simulation right away.
+      setSeed(clean.seed);
+      // Default workpieces only applies when no task is active.
+      if (
+        clean.defaultWorkpieces !== prefs.defaultWorkpieces &&
+        !taskId &&
+        !gen &&
+        !proc &&
+        !sim &&
+        !report
+      ) {
+        setWorkpiecesText(String(clean.defaultWorkpieces));
+      }
+    },
+    [persistPrefs, prefs, taskId, gen, proc, sim, report],
+  );
 
   // Space toggles playback when focus is not in a form control or open modal.
   useEffect(() => {
@@ -481,7 +709,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [settingsOpen, reportOpen, sim, handleTogglePlay]);
 
-  // --- Derived status for top bar ---------------------------------------------
+  // --- Derived status for top bar / sidebar -------------------------------------
   const offline = !health && healthError !== null;
 
   const backendPill: { cls: string; text: string; title: string } = health
@@ -509,152 +737,190 @@ export default function App() {
     : { cls: 'idle', text: '仿真 · 待运行', title: '运行仿真后显示数据来源' };
 
   let llmPill: { cls: string; text: string; title: string };
+  let llmShort: { text: string; tone: 'ok' | 'warn' | 'idle' };
   if (!health) {
     llmPill = { cls: 'idle', text: 'LLM —', title: offline ? '后端未连接，无法读取 LLM 状态' : '正在读取 LLM 状态' };
+    llmShort = { text: 'LLM · —', tone: 'idle' };
   } else {
     const llm = health.llm;
     const title = `模式 ${llm.mode}${llm.model ? ` · 模型 ${llm.model}` : ''}${llm.base_url ? ` · ${llm.base_url}` : ''}`;
     if (llm.mode === 'cache') {
       llmPill = { cls: 'idle', text: 'LLM · 离线兜底', title: `${title}（不调用 LLM）` };
+      llmShort = { text: 'LLM · 离线兜底', tone: 'idle' };
     } else if (llm.configured) {
       llmPill = { cls: 'ok', text: `LLM · ${llm.mode} 已配置`, title };
+      llmShort = { text: 'LLM · 已配置', tone: 'ok' };
     } else {
       llmPill = { cls: 'warn', text: `LLM · ${llm.mode} 未配置`, title: `${title}（将使用兜底缓存）` };
+      llmShort = { text: 'LLM · 未配置', tone: 'warn' };
     }
   }
 
   const reportDisabled = !sim || anyBusy;
 
+  const titleSource = prompt.replace(/\s+/g, ' ').trim();
+  const titleText = titleSource
+    ? titleSource.length > 40
+      ? `${titleSource.slice(0, 40)}…`
+      : titleSource
+    : '新任务';
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            <IconBolt size={19} />
+    <div className={`app ${prefs.sidebarCollapsed ? 'is-collapsed' : ''}`}>
+      <Sidebar
+        collapsed={prefs.sidebarCollapsed}
+        tasks={tasks}
+        activeTaskId={taskId}
+        onNewTask={resetToNewTask}
+        onOpenTask={(id) => void handleOpenTask(id)}
+        onDeleteTask={(id) => void handleDeleteTask(id)}
+        onImportFile={(file) => void handleImportFile(file)}
+        onExport={handleExportProject}
+        canExport={canExport}
+        onOpenSettings={() => openSettings('general')}
+        online={online}
+        llmText={llmShort.text}
+        llmTone={llmShort.tone}
+      />
+
+      <div className="main">
+        <header className="topbar">
+          <button
+            type="button"
+            className="icon-btn topbar-toggle"
+            onClick={toggleSidebar}
+            title={prefs.sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-label={prefs.sidebarCollapsed ? '展开侧栏' : '收起侧栏'}
+            aria-expanded={!prefs.sidebarCollapsed}
+            aria-controls="app-sidebar"
+          >
+            {prefs.sidebarCollapsed ? <IconMenu size={17} /> : <IconPanelLeft size={17} />}
+          </button>
+
+          <div className="topbar-title-wrap">
+            <h1 className="topbar-title" title={titleSource || '新任务'}>
+              {titleText}
+            </h1>
+            {taskId ? <span className="topbar-task mono">{taskId}</span> : null}
           </div>
-          <div className="brand-text">
-            <div className="brand-name">
-              Virtual Path <em>AI-Fab</em>
+
+          <div className="status-pills" aria-label="系统状态">
+            <span className={`pill pill-${backendPill.cls}`} title={backendPill.title}>
+              <i className="pill-dot" />
+              {backendPill.text}
+            </span>
+            <span className={`pill pill-${simPill.cls}`} title={simPill.title}>
+              <i className="pill-dot" />
+              {simPill.text}
+            </span>
+            <span className={`pill pill-${llmPill.cls}`} title={llmPill.title}>
+              <i className="pill-dot" />
+              {llmPill.text}
+            </span>
+          </div>
+
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleReport()}
+              disabled={reportDisabled}
+              title={sim ? '生成可行性报告并打开报告面板' : '请先运行仿真，再生成报告'}
+            >
+              {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
+              <span className="btn-label">生成报告</span>
+              <IconArrowUpRight size={15} />
+            </button>
+          </div>
+        </header>
+
+        {offline ? (
+          <div className="offline-bar" role="alert">
+            <IconAlert size={16} />
+            <div className="grow">
+              <b>后端未连接</b>
+              <span> · 健康检查失败：{healthError}。每 20 秒自动重试。</span>
             </div>
-            <div className="brand-sub">一句话 → 可生产路径</div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void checkHealth()}
+              disabled={healthChecking}
+              title="立即重新检查后端健康状态"
+            >
+              {healthChecking ? <span className="spinner" /> : <IconRefresh size={13} />} 重试连接
+            </button>
           </div>
-        </div>
+        ) : null}
 
-        <div className="topbar-spacer" />
+        <main className="stage-row">
+          <section className="center" aria-label="三维视口">
+            <Viewport3D
+              mode={viewMode}
+              onModeChange={handleModeChange}
+              canShowLine={!!plan}
+              stlUrl={gen?.stl_url ?? ''}
+              partRevision={partRevision}
+              plan={plan}
+              getTime={getTime}
+              lineCounts={counts}
+            />
+            <Timeline
+              hasPlan={!!plan}
+              duration={duration}
+              currentTime={uiTime}
+              playing={playing}
+              speed={speed}
+              counts={counts}
+              onTogglePlay={handleTogglePlay}
+              onSpeedChange={handleSpeedChange}
+              onSeek={handleSeek}
+            />
+          </section>
 
-        <div className="status-pills" aria-label="系统状态">
-          <span className={`pill pill-${backendPill.cls}`} title={backendPill.title}>
-            <i className="pill-dot" />
-            {backendPill.text}
-          </span>
-          <span className={`pill pill-${simPill.cls}`} title={simPill.title}>
-            <i className="pill-dot" />
-            {simPill.text}
-          </span>
-          <span className={`pill pill-${llmPill.cls}`} title={llmPill.title}>
-            <i className="pill-dot" />
-            {llmPill.text}
-          </span>
-        </div>
-
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={openSettings}
-            title="配置 LLM 模式、端点、模型与 API Key"
-          >
-            <IconSettings size={15} /> <span className="btn-label">LLM 设置</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void handleReport()}
-            disabled={reportDisabled}
-            title={sim ? '生成可行性报告并打开报告面板' : '请先运行仿真，再生成报告'}
-          >
-            {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
-            <span className="btn-label">生成报告</span>
-            <IconArrowUpRight size={15} />
-          </button>
-        </div>
-      </header>
-
-      {offline ? (
-        <div className="offline-bar" role="alert">
-          <IconAlert size={16} />
-          <div className="grow">
-            <b>后端未连接</b>
-            <span> · 健康检查失败：{healthError}。界面仍可浏览，每 20 秒自动重试。</span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => void checkHealth()}
-            disabled={healthChecking}
-          >
-            {healthChecking ? <span className="spinner" /> : <IconRefresh size={13} />} 重试连接
-          </button>
-        </div>
-      ) : null}
-
-      <main className="workspace">
-        <aside className="panel panel-left" aria-label="任务与操作">
-          <PromptPanel
-            prompt={prompt}
-            onPromptChange={setPrompt}
-            workpiecesText={workpiecesText}
-            onWorkpiecesChange={setWorkpiecesText}
-            onWorkpiecesBlur={handleWorkpiecesBlur}
-            workpieces={workpieces}
-            gen={gen}
-            proc={proc}
+          <RightRail
             sim={sim}
+            proc={proc}
+            gen={gen}
             taskId={taskId}
-            stageState={stageState}
-            stageErrors={stageErrors}
-            demo={demo}
             health={health}
-            onGenerate={() => void handleGenerate()}
-            onProcess={() => void handleProcess()}
-            onSimulate={() => void handleSimulate()}
-            onDemo={() => void handleDemo()}
-            onReport={() => void handleReport()}
-            onOpenSettings={openSettings}
+            onOpenSettings={() => openSettings('model')}
           />
-        </aside>
+        </main>
 
-        <section className="center" aria-label="三维视口">
-          <Viewport3D
-            mode={viewMode}
-            onModeChange={handleModeChange}
-            canShowLine={!!plan}
-            stlUrl={gen?.stl_url ?? ''}
-            partRevision={partRevision}
-            plan={plan}
-            getTime={getTime}
-            lineCounts={counts}
-          />
-          <Timeline
-            hasPlan={!!plan}
-            duration={duration}
-            currentTime={uiTime}
-            playing={playing}
-            speed={speed}
-            counts={counts}
-            onTogglePlay={handleTogglePlay}
-            onSpeedChange={handleSpeedChange}
-            onSeek={handleSeek}
-          />
-        </section>
-
-        <aside className="panel panel-right" aria-label="KPI 与数据来源">
-          <KpiPanel sim={sim} steps={proc?.steps ?? null} taskId={taskId} />
-        </aside>
-      </main>
+        <Composer
+          prompt={prompt}
+          onPromptChange={setPrompt}
+          workpiecesText={workpiecesText}
+          onWorkpiecesChange={setWorkpiecesText}
+          onWorkpiecesBlur={handleWorkpiecesBlur}
+          workpieces={workpieces}
+          seed={seed}
+          gen={gen}
+          proc={proc}
+          sim={sim}
+          stageState={stageState}
+          stageErrors={stageErrors}
+          demo={demo}
+          onGenerate={() => void handleGenerate()}
+          onProcess={() => void handleProcess()}
+          onSimulate={() => void handleSimulate()}
+          onReport={() => void handleReport()}
+          onDemo={() => void handleDemo()}
+        />
+      </div>
 
       {settingsOpen ? (
-        <LlmSettings onClose={closeSettings} onSaved={handleSettingsSaved} notify={notify} />
+        <SettingsModal
+          tab={settingsTab}
+          onTabChange={setSettingsTab}
+          onClose={closeSettings}
+          prefs={prefs}
+          onSavePrefs={applySettingsPrefs}
+          health={health}
+          onSaved={handleSettingsSaved}
+          notify={notify}
+        />
       ) : null}
 
       {reportOpen && report ? (

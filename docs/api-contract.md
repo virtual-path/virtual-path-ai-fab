@@ -278,3 +278,128 @@ Send `"api_key": ""` to clear the stored key. Response is the same shape as
     a scrapped `job.finish` at S4 flashes the lamp red briefly.
 - Part viewport: load `stl_url` with `STLLoader` + `OrbitControls`, fit camera
   to the bounding box, add grid + lights + simple X/Y/Z size labels.
+
+## 8. Tasks history — `GET /api/tasks`, `GET /api/tasks/{task_id}`, `DELETE /api/tasks/{task_id}`
+
+### `GET /api/tasks?limit=30`
+
+Returns the most recently updated tasks. `limit` is an optional integer in
+`1..100` (default `30`); values outside that range (or non-integers) are
+rejected with `422`. Ordering is `updated_at` descending, then `id` descending
+(deterministic, including ties).
+
+Response `200`:
+
+```json
+{
+  "tasks": [
+    {
+      "id": "tsk_ab12cd34ef",
+      "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
+      "status": "simulated",
+      "created_at": "2026-12-28T10:00:00+00:00",
+      "updated_at": "2026-12-28T10:00:09+00:00",
+      "has_generate": true,
+      "has_process": true,
+      "has_simulate": true,
+      "workpieces": 10,
+      "source": "llm",
+      "sim_source": "sim",
+      "verdict": "CONDITIONAL",
+      "verdict_label": "有条件可行",
+      "cycle_time": 86.74,
+      "ng_rate": 0.2,
+      "bottleneck": "S1",
+      "throughput_units": 8,
+      "scrap_units": 2
+    }
+  ]
+}
+```
+
+Field rules:
+
+- `status`: the task's persisted status (`created`, `generated`, `processed` or
+  `simulated`).
+- `has_generate` / `has_process` / `has_simulate`: whether that stage payload is
+  stored on the task.
+- `workpieces`: `simulate.meta.workpieces` when present, else `null`.
+- `source`: `generate.source` (`"llm"` or `"fallback"`), or `null`.
+- `sim_source`: `simulate.meta.source` (`"sim"` or `"local-fallback"`), or `null`.
+- `verdict` / `verdict_label`: computed like the report (`FEASIBLE` / `可行` or
+  `CONDITIONAL` / `有条件可行`) when both `generate` and `simulate` exist; else `null`.
+- `cycle_time`, `ng_rate`, `bottleneck`, `throughput_units`, `scrap_units`: taken
+  from `simulate.kpi`; all `null` when no simulation is stored.
+- Tasks without `generate` or `simulate` (including tasks with no stages yet) are
+  still listed: the missing fields are `null` and never cause an error.
+
+### `GET /api/tasks/{task_id}`
+
+Response `200` (stage payloads abridged here; the real response returns them in
+full):
+
+```json
+{
+  "id": "tsk_ab12cd34ef",
+  "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
+  "status": "simulated",
+  "created_at": "2026-12-28T10:00:00+00:00",
+  "updated_at": "2026-12-28T10:00:09+00:00",
+  "generate": { "task_id": "tsk_ab12cd34ef", "stl_url": "/files/tsk_ab12cd34ef/final/part.stl", "source": "llm" },
+  "process": { "steps": [], "summary": "...", "rules": [] },
+  "simulate": { "task_id": "tsk_ab12cd34ef", "steps": [], "kpi": {}, "trace": [], "meta": {} },
+  "report": { "task_id": "tsk_ab12cd34ef", "verdict": "CONDITIONAL", "verdict_label": "有条件可行", "part": {}, "findings": [], "suggestions": [] }
+}
+```
+
+- `generate` / `process` / `simulate`: the exact payload stored by the respective
+  stage endpoint, or `null` when that stage has not been run.
+- `report`: the full `ReportResponse` (same shape as `GET /api/report/{task_id}`)
+  when both `generate` and `simulate` are stored, otherwise `null`. This endpoint
+  never returns `409`.
+- `404 {"detail": "task not found: <task_id>"}` for unknown ids.
+
+### `DELETE /api/tasks/{task_id}`
+
+Deletes the task row and its `attempts` rows in one transaction. No auth (local
+app). Generated files under `/files/<task_id>/` are left in place.
+
+Response `200`:
+
+```json
+{ "deleted": true, "id": "tsk_ab12cd34ef" }
+```
+
+- `404 {"detail": "task not found: <task_id>"}` for unknown ids (including
+  deleting the same id twice).
+
+## 9. Project file (`.aifab.json`) — frontend-only, for reference
+
+Export and import happen entirely in the browser (download / file picker);
+there is **no backend endpoint** for this. Shape:
+
+```json
+{
+  "schema": "aifab.project/1.0",
+  "exported_at": "2026-12-28T10:05:00+00:00",
+  "task_id": "tsk_ab12cd34ef",
+  "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
+  "workpieces": 10,
+  "seed": 42,
+  "generate": null,
+  "process": null,
+  "simulate": null,
+  "report": null
+}
+```
+
+- `schema`: always `"aifab.project/1.0"`.
+- `exported_at`: ISO-8601 timestamp of the export.
+- `task_id`: id of the task the project was exported from, or `null` for an
+  unsaved/offline project.
+- `prompt`, `workpieces`, `seed`: the current UI inputs.
+- `generate` / `process` / `simulate` / `report`: the last stage payloads
+  (`GenerateResponse | null`, `ProcessResponse | null`, `SimulateResponse | null`,
+  `ReportResponse | null`).
+- Importing a project restores the task state locally (prompt, inputs, stage
+  results, report and playback) without calling the backend.

@@ -182,15 +182,16 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 
 | Module | Responsibility |
 |---|---|
-| `main.py` | `create_app()`: ensures the data directories and DB exist, enables CORS from `CORS_ORIGINS` (no credentials), mounts the five routers under `/api`, serves `data/files` read-only at `/files`, exposes `GET /api/health` |
-| `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=10`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. `AIFAB_WEB_DIR` (default `<backend>/web`) is optional: when it contains `index.html`, `main.py` mounts it at `/` after all API routes and `/files`, so the desktop package serves UI + API from one origin. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
+| `main.py` | `create_app()`: ensures the data directories and DB exist, enables CORS from `CORS_ORIGINS` (no credentials), mounts the six routers under `/api` (generate, process, simulate, report, settings, tasks), serves `data/files` read-only at `/files`, exposes `GET /api/health` |
+| `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=20`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. `AIFAB_WEB_DIR` (default `<backend>/web`) is optional: when it contains `index.html`, `main.py` mounts it at `/` after all API routes and `/files`, so the desktop package serves UI + API from one origin. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
 | `models.py` | Pydantic request models and validation limits: prompt 1..4000 chars (non-blank), `task_id` ≤ 64, `steps` 1..12, `workpieces` 1..100 (default 10), `seed` 0..2147483647 (default 42), `op` lower-cased, `base_url` must start with `http(s)://`, `mode` ∈ `auto|live|cache` |
-| `storage.py` | SQLite persistence (stdlib `sqlite3`, WAL, 30 s busy timeout): `tasks`, `attempts`, `settings`; task status transitions `created → generated → processed → simulated`; stale downstream stages cleared on re-run |
+| `storage.py` | SQLite persistence (stdlib `sqlite3`, WAL, 30 s busy timeout): `tasks`, `attempts`, `settings`; task status transitions `created → generated → processed → simulated`; stale downstream stages cleared on re-run; `list_tasks(limit)` (updated_at DESC, id DESC) and `delete_task(id)` (task + attempts in one transaction) for the history API |
 | `routes/generate.py` | `POST /api/generate`: validate/reuse task, call `generate_cad`, persist the result |
 | `routes/process.py` | `POST /api/process`: call `generate_process(params)`, optionally attach to the task |
 | `routes/simulate.py` | `POST /api/simulate`: call `simulate(...)`, persist the result |
 | `routes/report.py` | `GET /api/report/{task_id}?format=json|html`: build report, map `ReportIncomplete → 409`, render HTML |
 | `routes/settings.py` | `GET`/`PUT /api/settings/llm`: read effective config; upsert/delete DB overrides (empty string clears an override so env applies again); never returns the key |
+| `routes/tasks.py` | Task history: `GET /api/tasks?limit=` (newest-first summaries with verdict/KPI/sources/workpieces via `summarize_task`), `GET /api/tasks/{id}` (full stage payloads + computed report, 404 unknown), `DELETE /api/tasks/{id}` (rows + attempts, 404 unknown) |
 | `llm/client.py` | OpenAI-compatible client (`POST {base_url}/chat/completions`, `Authorization: Bearer <key>` when a key is set) and config resolution: DB overrides env overrides defaults. A localhost endpoint (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `0.0.0.0`) may run without a key |
 | `llm/cad_generator.py` | System prompt, code-block extraction, retry loop with error feedback, cached fallback selection, attempt recording |
 | `cad/static_check.py` | Layer 1: AST whitelist over the generated script (`ScriptRejected` with a fixable message) |
@@ -202,26 +203,30 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 | `sim/adapter.py` | `normalize_steps`, `estimate_horizon`, `build_scenario`, `SimClient`, KPI mapping, `simulate()` with fallback |
 | `sim/kpi.py` | `normalize_event` (contract keys, `t` rounded to 4 decimals) and `compute_takt` |
 | `sim/local_fallback.py` | Seeded deterministic trace + KPI generator with the same event shape |
-| `report/builder.py` | `build_report` (verdict thresholds `NG_RATE_LIMIT = 0.15`, `THROUGHPUT_RATIO_LIMIT = 0.5`, findings, suggestions) and `render_report_html` (self-contained dark-theme HTML with print styles, all values HTML-escaped) |
+| `report/builder.py` | `build_report` (verdict thresholds `NG_RATE_LIMIT = 0.15`, `THROUGHPUT_RATIO_LIMIT = 0.5`, findings, suggestions) and `render_report_html` (self-contained light-editorial HTML with print styles, all values HTML-escaped) |
 
 ### 4.2 Frontend (`frontend/`)
 
 React 19 + TypeScript + Vite, plain Three.js (WebGL 2.0, no React Three
 Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
 
-- `PromptPanel` (left): prompt input with the demo prompt, actions
-  「生成模型」「生成工序」「运行仿真」「生成报告」 and 「一键演示」 (runs
-  generate → process → simulate → report in sequence), plus generation status
-  (script, `PARAMS`, `source`, `model`, `retries`, per-attempt log) and the
-  step list (op, station, name, description, rules).
-- `Viewport3D` + `three/` (centre): `STLLoader` + `OrbitControls`, camera
-  fitted to the bounding box, grid, lights and X/Y/Z size labels; switches to
-  the four-station line for playback.
-- `KpiPanel` (right): KPI cards (takt, NG rate, bottleneck, throughput/scrap,
-  lead times, utilisation, per-station table), run metadata (`run_id`,
-  `scenario_id`, `horizon_s`, `event_count`) and the sim source badge driven
-  by `meta.source` (`仿真 · 真实 sim` vs `仿真 · 本地兜底`, with
-  `meta.fallback_reason` on hover).
+- `Sidebar` (left, dark navy, collapsible 276 ↔ 68 px): brand, 「新任务」,
+  task history from `GET /api/tasks` (click to restore a task, hover trash →
+  `DELETE`, active item highlighted), project files (「导入工程」/「导出工程」
+  `.aifab.json`), 「设置」 and a compact service / LLM status line.
+- `Composer` (bottom): auto-growing prompt textarea, 「示例 ▾」 popover, workpieces
+  input, seed chip, 4-step progress dots, step buttons 「生成模型」「生成工序」
+  「运行仿真」「生成报告」 and the primary 「一键演示」 (generate → process →
+  simulate → report in sequence), plus compact progress/done/error lines.
+- `Viewport3D` + `three/` (centre): `STLLoader` + `OrbitControls`, camera fitted
+  to the bounding box, grid, lights and X/Y/Z size labels; switches to the
+  four-station line for playback. Dark navy "studio" stage inside a white card
+  with a header chip and the `零件预览 / 产线回放` toggle.
+- `RightRail` (`.panel-right`): segmented tabs **KPI / 工序 / 记录** — `KpiPanel`
+  (stats row 节拍/NG 率/瓶颈, 4 mini cards, station table, run metadata, sim
+  source badge driven by `meta.source`), `ProcessChain` (numbered station cards
+  + rules) and `GenerationLog` (task id, badges, metrics, attempts, params,
+  script, LLM engine row).
 - `Timeline` + `three/playback.ts`: scrubable timeline covering `0 .. max(t)`
   of `trace` (scrubbing works both ways). Playback is derived purely from
   trace events: `job.arrive` → job appears at its first station; `job.start`
@@ -231,12 +236,18 @@ Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
   `machine.state` → station lamp colour (`processing` blue, `idle` green,
   `starved` green-ish/yellow, `setup`/`blocked` yellow, `down` red), with a
   brief red flash on a scrapped `job.finish` at S4.
-- `LlmSettings` modal bound to `GET`/`PUT /api/settings/llm` (mode, base URL,
-  model, API key, masked key hint, clear key).
+- `SettingsModal` (three tabs): 通用 (default workpieces + seed, persisted in
+  `localStorage` via `prefs.ts`), 模型 (`LlmSettingsPanel` bound to
+  `GET`/`PUT /api/settings/llm`: mode, base URL, model, API key, masked hint,
+  clear key) and 关于 (version, sim URL, shortcuts, repo).
 - `ReportPanel` drawer: verdict badge (`可行` / `有条件可行`), findings,
   suggestions, NG events, printable HTML link and JSON download/copy.
-- Header status pills: backend health (`服务在线` / `后端未连接`), sim source,
-  and LLM state (`LLM · 离线兜底` / `LLM · <mode> 已配置` / `LLM · <mode> 未配置`).
+- Topbar: task title, status pills (backend health `服务在线` / `后端未连接`,
+  sim source, LLM state) and 「生成报告」.
+- Project files (`project.ts`): `{ schema: "aifab.project/1.0", exported_at,
+  task_id, prompt, workpieces, seed, generate, process, simulate, report }`;
+  export downloads `aifab_<task_id>.aifab.json`, import restores the full
+  client state (no backend call).
 
 The Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
 in Docker, nginx does the same against `http://backend:8000`.
@@ -348,7 +359,7 @@ are published.
 | Layer | Where | What it does |
 |---|---|---|
 | **1. Static AST whitelist** | `cad/static_check.py` (runs in the API process *and* is re-run in the worker) | Script ≤ `CAD_MAX_SCRIPT_CHARS` (default 20 000). Imports limited to `build123d` and `math` (relative imports rejected). Attribute access starting with `__` rejected. Forbidden names (`eval`, `exec`, `compile`, `__import__`, `open`, `input`, `breakpoint`, `exit`, `quit`, `help`, `globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `memoryview`, `type`, `super`, `os`, `sys`, `subprocess`, `socket`, `pathlib`, `shutil`, `importlib`, `ctypes`, `builtins`, `pickle`, `marshal`, `io`, `inspect`, `threading`, `multiprocessing`, `signal`, `resource`, `tempfile`, `webbrowser`, `http`, `urllib`, `requests`, `httpx`, …) and forbidden attributes (`system`, `popen`, `spawn`, `fork`, `remove`, `unlink`, `rename`, `environ`, `chmod`, `kill`, …) rejected |
-| **2. Isolated child process** | `cad/runner.py` | `sys.executable -I cad/worker.py <script> <out_dir> <result.json>`, cwd = per-attempt output directory, timeout `CAD_TIMEOUT_S` (default 10 s, minimum 1 s). Environment is rebuilt from scratch: `PATH`, `PYTHONIOENCODING`, `PYTHONDONTWRITEBYTECODE`, `TEMP`/`TMP` pointing at the output dir, `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` pointing at `<out_dir>/home` (build123d's import chain needs a resolvable home; the real user profile stays out of reach), plus Windows OS basics (`SYSTEMROOT`, `WINDIR`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`) — **no API keys or application secrets**. The script source is written to `data/tmp/` and deleted in a `finally` block |
+| **2. Isolated child process** | `cad/runner.py` | `sys.executable -I cad/worker.py <script> <out_dir> <result.json>`, cwd = per-attempt output directory, timeout `CAD_TIMEOUT_S` (default 20 s, minimum 1 s; 20 s covers a cold OpenCascade import). Environment is rebuilt from scratch: `PATH`, `PYTHONIOENCODING`, `PYTHONDONTWRITEBYTECODE`, `TEMP`/`TMP` pointing at the output dir, `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` pointing at `<out_dir>/home` (build123d's import chain needs a resolvable home; the real user profile stays out of reach), plus Windows OS basics (`SYSTEMROOT`, `WINDIR`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`) — **no API keys or application secrets**. The script source is written to `data/tmp/` and deleted in a `finally` block |
 | **3. Runtime audit hook** | `cad/worker.py` (`sys.addaudithook`) | Blocks `subprocess.*`, `os.system`, `os.exec*`, `os.spawn*`, `os.fork`, `os.posix_spawn`, `os.kill`, `os.startfile`, `socket.*`, `urllib.*`, `http.client.*`, `ftplib`, `smtplib`, `poplib`, `imaplib`, `webbrowser`, `pty`, `telnetlib`; blocks file opens for writing and `os.remove/unlink/rename/rmdir/mkdir/chmod/truncate` outside the attempt output directory (and temp dir) |
 | **4. Restricted builtins + import whitelist** | `cad/worker.py` | The script's `__builtins__` contains only an allow-list of safe builtins plus a handful of exception types; `__import__` is replaced by a wrapper that only permits `build123d` and `math`. `build123d` is imported *before* restrictions are installed; the script itself may only use `from build123d import *` and `import math` |
 | **5. Container (Docker path)** | `backend/Dockerfile` | Backend runs as unprivileged user `aifab` (uid 10001); only `/data` is writable; no Docker socket, no privileged mode |
@@ -706,7 +717,7 @@ Vite dev server :5173 ──/api, /files──▶ Uvicorn :8000 ──HTTP──
   backend to reach an external LLM endpoint — the CAD worker relies on the
   Python-level restrictions plus this network model.
 - **Prompt length and script limits.** Prompt ≤ 4000 chars, generated script
-  ≤ 20 000 chars, execution ≤ 10 s, `steps` ≤ 12, `workpieces` ≤ 100, seed
+  ≤ 20 000 chars, execution ≤ 20 s, `steps` ≤ 12, `workpieces` ≤ 100, seed
   range validated by Pydantic.
 
 ---

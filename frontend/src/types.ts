@@ -131,6 +131,8 @@ export interface SimMeta {
   seeds: number[];
   horizon_s: number;
   fallback_reason: string | null;
+  /** Workpiece count used for the run (persisted by newer backends). */
+  workpieces?: number;
 }
 
 export interface SimulateResponse {
@@ -189,4 +191,50 @@ export interface LlmSettingsUpdate {
   base_url?: string;
   api_key?: string;
   model?: string;
+}
+
+// --- Task history -----------------------------------------------------------
+
+export type TaskStatus = 'created' | 'generated' | 'processed' | 'simulated' | (string & {});
+
+export interface TaskSummary {
+  id: string;
+  prompt: string;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+  has_generate: boolean;
+  has_process: boolean;
+  has_simulate: boolean;
+  workpieces: number | null;
+  source: 'llm' | 'fallback' | null;
+  sim_source: 'sim' | 'local-fallback' | null;
+  verdict: 'FEASIBLE' | 'CONDITIONAL' | null;
+  verdict_label: string | null;
+  cycle_time: number | null;
+  ng_rate: number | null;
+  bottleneck: string | null;
+  throughput_units: number | null;
+  scrap_units: number | null;
+}
+
+export interface TaskListResponse {
+  tasks: TaskSummary[];
+}
+
+export interface TaskDetail {
+  id: string;
+  prompt: string;
+  status: TaskStatus;
+  created_at: string;
+  updated_at: string;
+  generate: GenerateResponse | null;
+  process: ProcessResponse | null;
+  simulate: SimulateResponse | null;
+  report: ReportResponse | null;
+}
+
+export interface TaskDeletedResponse {
+  deleted: boolean;
+  id: string;
 }

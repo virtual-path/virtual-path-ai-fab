@@ -92,7 +92,9 @@ def get_settings() -> Settings:
         data_dir=data_dir,
         sim_url=_env("SIM_SERVICE_URL", "http://localhost:8090").rstrip("/"),
         sim_timeout_s=_env_float("SIM_TIMEOUT_S", 20.0),
-        cad_timeout_s=max(1.0, _env_float("CAD_TIMEOUT_S", 10.0)),
+        # 20 s default: the OpenCascade import in the sandboxed worker can exceed 10 s on a cold
+        # disk/antivirus cache; warm runs take ~3-6 s. Still a hard, bounded timeout.
+        cad_timeout_s=max(1.0, _env_float("CAD_TIMEOUT_S", 20.0)),
         cad_max_script_chars=max(500, _env_int("CAD_MAX_SCRIPT_CHARS", 20000)),
         llm_base_url=_env("LLM_BASE_URL", ""),
         llm_api_key=_env("LLM_API_KEY", ""),

@@ -1,0 +1,186 @@
+// Generation record: task id, source badges, mesh metrics, attempts (expandable
+// errors), modeling params and the build123d script (copyable) for /api/generate.
+import { useMemo, useState } from 'react';
+import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
+import type { GenerateAttempt, GenerateResponse } from '../types';
+import {
+  IconCheck,
+  IconChevronDown,
+  IconChevronRight,
+  IconCopy,
+} from './icons';
+
+function AttemptRow({ attempt }: { attempt: GenerateAttempt }) {
+  const [expanded, setExpanded] = useState(false);
+  const err = attempt.error ?? '';
+  const hasErr = err.trim().length > 0;
+  const sourceLabel =
+    attempt.source === 'llm' ? 'llm' : attempt.source === 'fallback' ? 'fallback' : attempt.source || '—';
+  return (
+    <div className={`attempt ${attempt.ok ? 'ok' : 'bad'}`}>
+      <div className="attempt-head">
+        <span className="attempt-no mono">#{attempt.attempt_no}</span>
+        <span className={`badge ${attempt.ok ? 'badge-green' : 'badge-red'}`}>
+          {attempt.ok ? '成功' : '失败'}
+        </span>
+        <span className="badge badge-slate">{sourceLabel}</span>
+        <span className="mono muted attempt-ms">{fmtInt(attempt.duration_ms)} ms</span>
+        {hasErr ? (
+          <button
+            type="button"
+            className="link-btn attempt-toggle"
+            onClick={() => setExpanded((v) => !v)}
+            aria-expanded={expanded}
+            title={expanded ? '收起错误详情' : '展开错误详情'}
+          >
+            {expanded ? '收起' : '展开'}
+            <IconChevronDown size={12} className={expanded ? 'rot180' : ''} />
+          </button>
+        ) : null}
+      </div>
+      {hasErr ? (
+        expanded ? (
+          <pre className="code-block attempt-pre">{err}</pre>
+        ) : (
+          <div className="err-preview">{err}</div>
+        )
+      ) : null}
+    </div>
+  );
+}
+
+export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [copiedTask, setCopiedTask] = useState(false);
+
+  const isLlm = gen.source === 'llm';
+  const scriptLines = useMemo(() => (gen.script ? gen.script.split('\n').length : 0), [gen.script]);
+  const metrics = gen.metrics;
+  const bbox = Array.isArray(metrics?.bbox_mm) && metrics.bbox_mm.length === 3 ? metrics.bbox_mm : null;
+  const paramEntries = useMemo(() => Object.entries(gen.params ?? {}), [gen.params]);
+
+  const onCopyScript = async () => {
+    const ok = await copyText(gen.script ?? '');
+    if (ok) {
+      setCopiedScript(true);
+      window.setTimeout(() => setCopiedScript(false), 1800);
+    }
+  };
+  const onCopyTask = async () => {
+    const ok = await copyText(gen.task_id);
+    if (ok) {
+      setCopiedTask(true);
+      window.setTimeout(() => setCopiedTask(false), 1800);
+    }
+  };
+
+  return (
+    <div className="gen-log">
+      <div className="task-line">
+        <span className="muted">任务</span>
+        <span className="mono task-id">{gen.task_id}</span>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onCopyTask}
+          title="复制任务编号"
+          aria-label="复制任务编号"
+        >
+          {copiedTask ? <IconCheck size={13} /> : <IconCopy size={13} />}
+        </button>
+      </div>
+
+      <div className="badges">
+        <span
+          className={`badge ${isLlm ? 'badge-cyan' : 'badge-amber'}`}
+          title={
+            isLlm
+              ? '由 LLM 生成 build123d 脚本并成功执行'
+              : '使用预置兜底脚本（未调用 LLM、配置为 cache 或重试耗尽）'
+          }
+        >
+          <span className="badge-dot" />
+          {isLlm ? 'LLM 生成' : '兜底缓存'}
+        </span>
+        <span className="badge badge-slate" title="首次尝试之后的纠错重试次数">
+          重试 {fmtInt(gen.retries)}
+        </span>
+        <span className="badge badge-violet" title={gen.model ? `模型：${gen.model}` : '未调用 LLM'}>
+          {gen.model ?? '未调用 LLM'}
+        </span>
+      </div>
+
+      <div className="kv-grid">
+        <div className="kv">
+          <div className="k">三角面</div>
+          <div className="v mono">{fmtInt(metrics?.triangles)}</div>
+        </div>
+        <div className="kv">
+          <div className="k">体积</div>
+          <div className="v mono">{fmtCompact((metrics?.volume_mm3 ?? NaN) / 1000, 1)} cm³</div>
+        </div>
+        <div className="kv kv-span">
+          <div className="k">STL / STEP</div>
+          <div className="v mono">
+            {fmtBytes(metrics?.stl_bytes)} / {fmtBytes(metrics?.step_bytes)}
+          </div>
+        </div>
+        <div className="kv kv-span">
+          <div className="k">包围盒（X × Y × Z）</div>
+          <div className="v mono">
+            {bbox ? `${bbox.map((v) => Number(v).toFixed(1)).join(' × ')} mm` : '—'}
+          </div>
+        </div>
+      </div>
+
+      {gen.attempts && gen.attempts.length > 0 ? (
+        <div className="attempts">
+          <div className="sub-label">生成尝试（{gen.attempts.length}）</div>
+          {gen.attempts.map((a, i) => (
+            <AttemptRow key={`${a.attempt_no}-${i}`} attempt={a} />
+          ))}
+        </div>
+      ) : null}
+
+      {paramEntries.length > 0 ? (
+        <details className="script">
+          <summary title="展开 / 收起建模参数">
+            <IconChevronRight size={13} className="chev" />
+            <span>建模参数</span>
+            <span className="muted">（{paramEntries.length} 项）</span>
+          </summary>
+          <div className="params-grid">
+            {paramEntries.map(([key, value]) => (
+              <div className="param-item" key={key}>
+                <span className="param-key">{key}</span>
+                <span className="param-val mono">{paramValueText(value)}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+
+      <details className="script">
+        <summary title="展开 / 收起 build123d 脚本">
+          <IconChevronRight size={13} className="chev" />
+          <span>build123d 脚本</span>
+          <span className="muted">（{scriptLines} 行）</span>
+        </summary>
+        <div className="script-body">
+          <div className="script-tools">
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              onClick={() => void onCopyScript()}
+              title="复制 build123d 脚本"
+            >
+              {copiedScript ? <IconCheck size={12} /> : <IconCopy size={12} />}
+              {copiedScript ? '已复制' : '复制脚本'}
+            </button>
+          </div>
+          <pre className="code-block script-pre">{gen.script || '# (空脚本)'}</pre>
+        </div>
+      </details>
+    </div>
+  );
+}

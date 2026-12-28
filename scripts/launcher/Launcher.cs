@@ -303,6 +303,11 @@ namespace VirtualPathAiFab
             try
             {
                 Directory.CreateDirectory(Path.Combine(root, "data"));
+                // Warm the OpenCascade / build123d import in parallel with service startup so the
+                // first "生成模型" click on a cold machine does not hit the CAD timeout.
+                Thread warm = new Thread(new ThreadStart(WarmCadCache));
+                warm.IsBackground = true;
+                warm.Start();
                 simPort = PickFreePort();
                 backendPort = PickFreePort();
 
@@ -484,7 +489,7 @@ namespace VirtualPathAiFab
             psi.EnvironmentVariables["AIFAB_WEB_DIR"] = Path.Combine(root, "backend", "web");
             psi.EnvironmentVariables["SIM_SERVICE_URL"] = simUrl;
             psi.EnvironmentVariables["SIM_TIMEOUT_S"] = "4";
-            psi.EnvironmentVariables["CAD_TIMEOUT_S"] = "15";
+            psi.EnvironmentVariables["CAD_TIMEOUT_S"] = "25";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
             ApplyConfigEnv(psi);
@@ -497,6 +502,38 @@ namespace VirtualPathAiFab
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
             backendProc = p;
+        }
+
+        /// <summary>Best-effort: pre-import build123d once so OS caches are warm for the first worker run.</summary>
+        private void WarmCadCache()
+        {
+            try
+            {
+                string python = Path.Combine(root, "runtime", "python", "python.exe");
+                if (!File.Exists(python)) return;
+                string home = Path.Combine(root, "data", "tmp", "warmup");
+                Directory.CreateDirectory(home);
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = python;
+                psi.Arguments = "-I -c \"import build123d\"";
+                psi.WorkingDirectory = home;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.EnvironmentVariables["TEMP"] = home;
+                psi.EnvironmentVariables["TMP"] = home;
+                psi.EnvironmentVariables["USERPROFILE"] = home;
+                psi.EnvironmentVariables["HOME"] = home;
+                Process p = Process.Start(psi);
+                if (p != null)
+                {
+                    p.WaitForExit(90000);
+                    AppendLog("launcher.log", "cad cache warmup exit=" + p.ExitCode);
+                    try { p.Dispose(); } catch { }
+                }
+            }
+            catch (Exception ex) { AppendLog("launcher.log", "cad cache warmup failed: " + ex.Message); }
         }
 
         private void ApplyConfigEnv(ProcessStartInfo psi)

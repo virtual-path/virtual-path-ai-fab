@@ -213,3 +213,45 @@ export const IconArrowUpRight = makeIcon(
     <path d="M8.5 7H17v8.5" />
   </>,
 );
+
+export const IconPlus = makeIcon(<path d="M12 5v14M5 12h14" />);
+
+export const IconChevronLeft = makeIcon(<path d="m14.5 6-6 6 6 6" />);
+
+export const IconMenu = makeIcon(<path d="M4 7h16M4 12h16M4 17h16" />);
+
+export const IconPanelLeft = makeIcon(
+  <>
+    <rect x="3" y="4" width="18" height="16" rx="2.6" />
+    <path d="M9.5 4v16" />
+  </>,
+);
+
+export const IconHistory = makeIcon(
+  <>
+    <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1L3.5 8.5" />
+    <path d="M3.5 4.5v4h4" />
+    <path d="M12 7.5V12l3 1.8" />
+  </>,
+);
+
+export const IconTrash = makeIcon(
+  <>
+    <path d="M4 7h16" />
+    <path d="M9.5 7V4.5h5V7" />
+    <path d="M6.5 7l1 12.4a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9L17.5 7" />
+    <path d="M10 11v5.5M14 11v5.5" />
+  </>,
+);
+
+export const IconFolder = makeIcon(
+  <path d="M3 7a2 2 0 0 1 2-2h4l2 2.2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />,
+);
+
+export const IconUpload = makeIcon(
+  <>
+    <path d="M12 15V4" />
+    <path d="m7.5 8.5 4.5-4.5 4.5 4.5" />
+    <path d="M5 19.5h14" />
+  </>,
+);

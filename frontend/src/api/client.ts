@@ -10,6 +10,9 @@ import type {
   ReportResponse,
   SimulateRequest,
   SimulateResponse,
+  TaskDeletedResponse,
+  TaskDetail,
+  TaskListResponse,
 } from '../types';
 
 const RAW_BASE = (import.meta.env.VITE_API_BASE ?? '').trim();
@@ -84,7 +87,7 @@ function describeDetail(detail: unknown): string {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PUT';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   timeoutMs?: number;
 }
@@ -182,4 +185,21 @@ export const api = {
   /** PUT /api/settings/llm. */
   putLlmSettings: (req: LlmSettingsUpdate) =>
     request<LlmSettingsResponse>('/api/settings/llm', { method: 'PUT', body: req, timeoutMs: 12000 }),
+
+  /** GET /api/tasks?limit=30 — newest-updated first. */
+  listTasks: (limit = 30, timeoutMs = 8000) => {
+    const safe = Math.min(100, Math.max(1, Math.round(Number.isFinite(limit) ? limit : 30)));
+    return request<TaskListResponse>(`/api/tasks?limit=${safe}`, { timeoutMs });
+  },
+
+  /** GET /api/tasks/{task_id} — full artefacts for one task (404 unknown). */
+  getTask: (id: string, timeoutMs = 15000) =>
+    request<TaskDetail>(`/api/tasks/${encodeURIComponent(id)}`, { timeoutMs }),
+
+  /** DELETE /api/tasks/{task_id}. */
+  deleteTask: (id: string, timeoutMs = 8000) =>
+    request<TaskDeletedResponse>(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      timeoutMs,
+    }),
 };

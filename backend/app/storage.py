@@ -96,6 +96,16 @@ def create_task(db_path: Path, prompt: str = "") -> dict[str, Any]:
     return get_task(db_path, task_id)  # type: ignore[return-value]
 
 
+def _parse_stage(raw: Any) -> Any:
+    """Decode a stored stage JSON column; malformed or empty values become None."""
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
     task: dict[str, Any] = {
         "id": row["id"],
@@ -105,8 +115,7 @@ def _row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": row["updated_at"],
     }
     for stage, column in _STAGE_COLUMNS.items():
-        raw = row[column]
-        task[stage] = json.loads(raw) if raw else None
+        task[stage] = _parse_stage(row[column])
     return task
 
 
@@ -114,6 +123,32 @@ def get_task(db_path: Path, task_id: str) -> dict[str, Any] | None:
     with _db(db_path) as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
     return _row_to_task(row) if row is not None else None
+
+
+def list_tasks(db_path: Path, limit: int = 30) -> list[dict[str, Any]]:
+    """List tasks as full parsed dicts, newest-updated first (updated_at DESC, id DESC)."""
+    try:
+        limit_value = int(limit)
+    except (TypeError, ValueError):
+        limit_value = 30
+    limit_value = max(1, min(100, limit_value))
+    with _db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM tasks ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (limit_value,),
+        ).fetchall()
+    return [_row_to_task(row) for row in rows]
+
+
+def delete_task(db_path: Path, task_id: str) -> bool:
+    """Delete a task and its attempts rows in one transaction. False when the task does not exist."""
+    with _db(db_path) as conn:
+        existing = conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if existing is None:
+            return False
+        conn.execute("DELETE FROM attempts WHERE task_id = ?", (task_id,))
+        conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+    return True
 
 
 def save_task_stage(db_path: Path, task_id: str, stage: str, payload: dict[str, Any], status: str) -> None:

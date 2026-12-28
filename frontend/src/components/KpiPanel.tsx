@@ -1,5 +1,5 @@
-// Right rail: KPI hero stats (takt / NG rate / bottleneck), secondary KPI cards,
-// station table and traceability details for the latest simulation.
+// Right rail KPI tab: KPI hero stats (takt / NG rate / bottleneck), secondary
+// KPI cards, station table and traceability details for the latest simulation.
 import { fmtInt, fmtNum, fmtPct } from '../format';
 import type { ProcessStep, SimulateResponse } from '../types';
 import {
@@ -16,7 +16,7 @@ export interface KpiPanelProps {
   taskId: string | null;
 }
 
-function SourceBadge({ sim }: { sim: SimulateResponse }) {
+export function SourceBadge({ sim }: { sim: SimulateResponse }) {
   const source = sim.meta?.source;
   const isReal = source === 'sim';
   const reason = sim.meta?.fallback_reason;
@@ -36,23 +36,13 @@ function SourceBadge({ sim }: { sim: SimulateResponse }) {
 export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
   if (!sim) {
     return (
-      <div className="panel-scroll">
-        <div className="rail-head">
-          <div>
-            <div className="eyebrow">PERFORMANCE</div>
-            <h2 className="rail-title">KPI 看板</h2>
-          </div>
-          <span className="badge badge-slate">待仿真</span>
-        </div>
-
+      <>
         <div className="card empty-state">
           <div className="empty-state-icon">
             <IconFactory size={22} />
           </div>
           <div className="empty-state-title">尚无仿真结果</div>
-          <div className="empty-state-text">
-            完成「生成模型 → 生成工序 → 运行仿真」后，这里会显示节拍、NG 率、瓶颈工位、产出与各工位利用率。
-          </div>
+          <div className="empty-state-text">完成「生成模型 → 生成工序 → 运行仿真」后显示 KPI。</div>
         </div>
 
         <div className="card meta-card">
@@ -63,15 +53,13 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
             </div>
             <div className="meta-row">
               <span className="k">工艺路线</span>
-              <span className="v">{steps && steps.length > 0 ? `${steps.length} 道工序` : '未生成'}</span>
-            </div>
-            <div className="meta-row">
-              <span className="k">可执行操作</span>
-              <span className="v">{taskId ? '继续生成工序 / 仿真' : '从「生成模型」开始'}</span>
+              <span className="v">
+                {steps && steps.length > 0 ? `${steps.length} 道工序` : '未生成'}
+              </span>
             </div>
           </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -94,15 +82,7 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
   const ngTone = k.ng_rate > 0.15 ? 'bad' : k.ng_rate > 0 ? 'warn' : 'ok';
 
   return (
-    <div className="panel-scroll">
-      <div className="rail-head">
-        <div>
-          <div className="eyebrow">PERFORMANCE</div>
-          <h2 className="rail-title">KPI 看板</h2>
-        </div>
-        <SourceBadge sim={sim} />
-      </div>
-
+    <>
       <section className="card kpi-hero">
         <div className="stat-row">
           <div className="stat">
@@ -138,7 +118,7 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
             <span className="kpi-number">{fmtInt(k.throughput_units)}</span>
             <span className="kpi-unit">件</span>
           </div>
-          <div className="kpi-hint">完成最后工位的良品</div>
+          <div className="kpi-hint">良品下线</div>
         </div>
         <div className={`card kpi-card ${k.scrap_units > 0 ? 'tone-bad' : ''}`}>
           <div className="kpi-label">
@@ -172,16 +152,13 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
           <div className="kpi-value">
             <span className="kpi-number">{fmtPct(k.max_utilization, 1)}</span>
           </div>
-          <div className="kpi-hint">所有工位中最高值</div>
+          <div className="kpi-hint">工位最高值</div>
         </div>
       </div>
 
       <section className="card station-card">
         <div className="section-head compact">
-          <div>
-            <div className="eyebrow">STATIONS</div>
-            <h3 className="section-h sm">工位明细</h3>
-          </div>
+          <h3 className="section-h sm">工位明细</h3>
           <span className="count-pill mono">{rows.length} ST</span>
         </div>
         {rows.length === 0 ? (
@@ -190,8 +167,8 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
           <div className="table-wrap">
             <table className="station-table">
               <colgroup>
-                <col style={{ width: '31%' }} />
-                <col style={{ width: '23%' }} />
+                <col style={{ width: '32%' }} />
+                <col style={{ width: '22%' }} />
                 <col style={{ width: '11%' }} />
                 <col style={{ width: '11%' }} />
                 <col style={{ width: '24%' }} />
@@ -247,21 +224,13 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
 
       <section className="card source-card">
         <div className="section-head compact">
-          <div>
-            <div className="eyebrow">TRACEABILITY</div>
-            <h3 className="section-h sm">数据来源</h3>
-          </div>
+          <h3 className="section-h sm">数据来源</h3>
+          <SourceBadge sim={sim} />
         </div>
         <div className="meta-list">
           <div className="meta-row">
-            <span className="k">仿真来源</span>
-            <span className="v">
-              <SourceBadge sim={sim} />
-            </span>
-          </div>
-          <div className="meta-row">
             <span className="k">任务编号</span>
-            <span className="v mono">{sim.task_id}</span>
+            <span className="v mono">{sim.task_id || '—'}</span>
           </div>
           <div className="meta-row">
             <span className="k">场景</span>
@@ -296,6 +265,6 @@ export default function KpiPanel({ sim, steps, taskId }: KpiPanelProps) {
           </div>
         ) : null}
       </section>
-    </div>
+    </>
   );
 }

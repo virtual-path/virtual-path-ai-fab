@@ -15,7 +15,7 @@ Online prelim 2026-11-29 → submission 2027-01-21 · Guangzhou semi-final 2027-
 | Area | State |
 |---|---|
 | **Backend** (`backend/`, FastAPI + build123d + SQLite) | Implemented and tested: `generate → process → simulate → report`, LLM settings, sandboxed CAD runner, LLM retry loop, cached fallbacks, deterministic local simulation fallback |
-| **Frontend** (`frontend/`, React 19 + TypeScript + Vite + Three.js) | Demo UI in a light editorial style (off-white canvas, white rounded cards, deep-navy blocks, electric-blue accent `#1a52a1`, pill buttons with ↗, tight bold headlines, numbered process cards, stats row KPI hero): prompt, 3D STL viewport, process cards, KPI cards, timeline playback, feasibility report drawer, LLM settings. The standalone HTML report uses the same design |
+| **Frontend** (`frontend/`, React 19 + TypeScript + Vite + Three.js) | **Industrial ChatGPT-style desktop UI**: dark navy sidebar (brand, 新任务, task history with restore/delete, project files export/import `.aifab.json`, 设置, status line), light workspace (3D viewport card, right rail with **KPI / 工序 / 记录** tabs, timeline), bottom **composer** (auto-growing prompt, 示例 menu, workpieces/seed, step buttons + 一键演示), unified **Settings** modal (通用 / 模型 / 关于) and the feasibility report drawer. Light editorial visual language (off-white canvas, white cards, navy `#0e2146`, electric blue `#1a52a1`). The standalone HTML report uses the same design |
 | **Containers** (`deploy/sim.Dockerfile`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `docker-compose.yml`) | **Authored but NOT executed in the authoring environment** — the Docker daemon was not running there (CI only checks `docker compose config -q` syntax). Verify with `docker compose up --build` on a machine with Docker. |
 | **Verified path** | Local development: Python 3.12 venv + Uvicorn on `:8000`, Vite dev server on `:5173`, `virtual-path-sim` on `:8090` (or the automatic local fallback). Exercised end-to-end against a real isolated sim and driven through headless Chrome (one-click demo finishes in ~8 s, 0 console errors) |
 | **Verified LLM path (authoring probe)** | One live request to a Zhipu GLM endpoint via the OpenAI-compatible client produced a working flange script on the first attempt (no retries, STL exported); offline demonstrations use the cached fallback |
@@ -24,11 +24,12 @@ Online prelim 2026-11-29 → submission 2027-01-21 · Guangzhou semi-final 2027-
 
 ## Screenshots (real Vite + FastAPI + virtual-path-sim stack)
 
-<img src="docs/screenshots/part-preview.png" width="860" alt="Part preview: STL flange with X/Y/Z dimension labels and KPI panel">
-<img src="docs/screenshots/line-playback.png" width="860" alt="Line playback: 4 stations, conveyor, status lamps, timeline">
+<img src="docs/screenshots/line-playback.png" width="860" alt="Industrial ChatGPT-style shell: navy sidebar with history and project files, 3D line playback, KPI rail, bottom composer">
+<img src="docs/screenshots/part-preview.png" width="860" alt="Part preview tab with STL flange, dimensions and KPI rail">
 <img src="docs/screenshots/report.png" width="860" alt="Feasibility report drawer: verdict, KPIs, findings, suggestions">
+<img src="docs/screenshots/settings.png" width="860" alt="Settings modal - model tab (LLM mode, base URL, model, API key)">
 
-> Captured on 2026-12-28 from the real stack (demo prompt, 10 workpieces, seed 42, cached fallback script): 8 good / 2 NG at S4, takt 86.7 s, bottleneck S1, verdict `有条件可行`. The UI was redesigned in a light editorial style inspired by a Framer reference (off-white canvas, white rounded cards, navy blocks, pill buttons with ↗, numbered cards); the HTML report page uses the same design.
+> Captured on 2026-12-28 from the real stack (demo prompt, 10 workpieces, seed 42, cached fallback script): 8 good / 2 NG at S4, takt 86.7 s, bottleneck S1, verdict `有条件可行`. The shell follows an "industrial ChatGPT" layout (navy sidebar + light canvas + bottom composer + right detail tabs) in the light editorial visual language; history, project files and settings are stored locally (SQLite / localStorage).
 
 ---
 
@@ -219,7 +220,7 @@ If `virtual-path-sim` is unreachable, `POST /api/simulate` still succeeds: `meta
 | `runtime/java/` | Eclipse Temurin 17 JRE (runs the pinned sim jar) |
 | `sim/virtual-path-sim-0.1.0-SNAPSHOT.jar` | The pinned `virtual-path-sim` build (upstream unmodified) |
 | `backend/app/`, `backend/web/` | FastAPI backend + built React frontend served from one origin (`AIFAB_WEB_DIR` points at the `web` folder; API routes and `/files` take precedence over the static catch-all) |
-| `config.env.example` | Optional `LLM_*` settings (copy to `config.env`); alternatively use the in-app 「LLM 设置」 |
+| `config.env.example` | Optional `LLM_*` settings (copy to `config.env`); alternatively use the in-app 「设置 → 模型」 |
 | `start-cli.bat` | Console fallback launcher (system browser, fixed ports: sim 18091, UI 18001) |
 | `使用说明.txt` | Chinese end-user guide |
 
@@ -245,16 +246,17 @@ Base URL `/api`; all bodies are JSON (UTF-8); errors use `{"detail": "..."}`. Th
 | `POST /api/simulate` | `steps` + `workpieces` (1..100, default 10) + `seed` (default 42) → `kpi`, `trace`, `meta.source` (`sim` / `local-fallback`) | §4 |
 | `GET /api/report/{task_id}` | Feasibility report (`?format=json` default, `?format=html` standalone printable page); `404` unknown task, `409` when CAD or simulation is missing | §5 |
 | `GET /api/settings/llm`, `PUT /api/settings/llm` | Runtime LLM config (`mode`, `base_url`, `model`, `api_key`); key never returned | §6 |
+| `GET /api/tasks`, `GET /api/tasks/{task_id}`, `DELETE /api/tasks/{task_id}` | Task history: newest-first summaries (verdict, KPI, sources, workpieces), full task payload + computed report, delete task (+ attempts) | §8 |
 | `GET /files/{task_id}/final/part.stl`, `part.step` | Generated artefacts, served read-only from the data directory | header |
 
-KPI fields returned by `/api/simulate`: `cycle_time`, `ng_rate`, `bottleneck`, `throughput_units`, `scrap_units`, `lead_time_s`, `lead_time_p95_s`, `on_time_rate`, `max_utilization`, `stations[]`. Trace events: `job.arrive`, `job.start`, `job.finish` (`data.scrapped` marks NG), `machine.state`, `order.done`, `shift.change`, sorted by `t`.
+KPI fields returned by `/api/simulate`: `cycle_time`, `ng_rate`, `bottleneck`, `throughput_units`, `scrap_units`, `lead_time_s`, `lead_time_p95_s`, `on_time_rate`, `max_utilization`, `stations[]`. Trace events: `job.arrive`, `job.start`, `job.finish` (`data.scrapped` marks NG), `machine.state`, `order.done`, `shift.change`, sorted by `t`. Project files (`.aifab.json`, §9) are exported and imported entirely in the frontend (no backend endpoint).
 
 ---
 
 ## Design decisions
 
 1. **Bring your own LLM, any OpenAI-compatible endpoint.** No vendor lock-in and no key shipped with the repo. The user supplies `base_url` / `api_key` / `model` via `.env` or `PUT /api/settings/llm`. With no key, `LLM_MODE=cache` behaviour is automatic and the cached build123d scripts drive the demo offline.
-2. **The LLM writes a script, never executes code unsandboxed.** Generated Python is limited to `from build123d import *` / `import math`, must define a literal `PARAMS` dict plus `build_part()`/`part`, and passes a static AST whitelist (bans dunder attributes, `open`, `eval`, `exec`, `__import__`, `os`, `sys`, `subprocess`, `socket`, …; 20 KB limit) before it runs in an isolated child process (`python -I`, minimal env without secrets, temp working dir, 10 s timeout) with a runtime audit hook (blocks subprocess/network/dangerous `os` events and writes outside the output directory) and restricted builtins with an import whitelist. In Docker the backend runs as non-root user `aifab` (uid 10001). **Honest note:** this is defense-in-depth for a demo, not a hardened multi-tenant sandbox.
+2. **The LLM writes a script, never executes code unsandboxed.** Generated Python is limited to `from build123d import *` / `import math`, must define a literal `PARAMS` dict plus `build_part()`/`part`, and passes a static AST whitelist (bans dunder attributes, `open`, `eval`, `exec`, `__import__`, `os`, `sys`, `subprocess`, `socket`, …; 20 KB limit) before it runs in an isolated child process (`python -I`, minimal env without secrets, temp working dir, 20 s default timeout (cold OpenCascade start can take longer than 10 s)) with a runtime audit hook (blocks subprocess/network/dangerous `os` events and writes outside the output directory) and restricted builtins with an import whitelist. In Docker the backend runs as non-root user `aifab` (uid 10001). **Honest note:** this is defense-in-depth for a demo, not a hardened multi-tenant sandbox.
 3. **Process planning is template-first, not LLM-first.** Features in `params` map deterministically to operations and stations (`mill → drill → deburr → inspect`), so a plan always exists and the simulation always has valid steps.
 4. **`virtual-path-sim` is reused as an HTTP service at a pinned commit** (`1c2e14f03195c6396179e81326d4c51d18e6a774`), built from source by `deploy/sim.Dockerfile`. The upstream repo is not modified and not vendored; the adapter only calls `/api/v1/scenarios`, `/api/v1/sim-runs` and `/api/v1/sim-runs/{runId}/events`.
 5. **The NG demo is driven only by the simulation's S4 inspection scrap rate** (`scrapRate`, default `0.08`). A `job.finish` event with `data.scrapped=true` at S4 is rendered red in playback and stops at that station. `virtual-path-vision` is **not** integrated (it is a Windows WPF/.NET application, outside the Linux container path); the S4 “vision inspection” is a simulation gate.

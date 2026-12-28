@@ -129,7 +129,6 @@ export default function Viewport3D({
     <div className="viewport-card">
       <div className="viewport-head">
         <div className="vp-head-left">
-          <span className="eyebrow">3D VIEWPORT</span>
           {mode === 'part' ? (
             <div className="vp-chip">
               <IconCube size={14} />
@@ -203,7 +202,7 @@ export default function Viewport3D({
               <div className="vp-empty-text">
                 {webglError}
                 <br />
-                请使用支持 WebGL2 的现代浏览器（Chrome / Edge / Firefox）并开启硬件加速。
+                请使用支持 WebGL2 的浏览器并开启硬件加速
               </div>
             </div>
           </div>
@@ -217,9 +216,9 @@ export default function Viewport3D({
                   </div>
                   <div className="vp-empty-title">等待生成零件</div>
                   <div className="vp-empty-text">
-                    在左侧输入零件描述，点击「一键演示」或「生成模型」
+                    在下方描述零件，点击「生成模型」或「一键演示」
                     <br />
-                    LLM 会编写 build123d 脚本，并在这里渲染 STL 模型
+                    LLM 生成 build123d 脚本并渲染 STL
                   </div>
                 </div>
               </div>
