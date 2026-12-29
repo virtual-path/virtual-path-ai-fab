@@ -183,7 +183,7 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 | Module | Responsibility |
 |---|---|
 | `main.py` | `create_app()`: ensures the data directories and DB exist, enables CORS from `CORS_ORIGINS` (no credentials), mounts the six routers under `/api` (generate, process, simulate, report, settings, tasks), serves `data/files` read-only at `/files`, exposes `GET /api/health` |
-| `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=20`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. `AIFAB_WEB_DIR` (default `<backend>/web`) is optional: when it contains `index.html`, `main.py` mounts it at `/` after all API routes and `/files`, so the desktop package serves UI + API from one origin. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
+| `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=30`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. `AIFAB_WEB_DIR` (default `<backend>/web`) is optional: when it contains `index.html`, `main.py` mounts it at `/` after all API routes and `/files`, so the desktop package serves UI + API from one origin. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
 | `models.py` | Pydantic request models and validation limits: prompt 1..4000 chars (non-blank), `task_id` ≤ 64, `steps` 1..12, `workpieces` 1..100 (default 10), `seed` 0..2147483647 (default 42), `op` lower-cased, `base_url` must start with `http(s)://`, `mode` ∈ `auto|live|cache` |
 | `storage.py` | SQLite persistence (stdlib `sqlite3`, WAL, 30 s busy timeout): `tasks`, `attempts`, `settings`; task status transitions `created → generated → processed → simulated`; stale downstream stages cleared on re-run; `list_tasks(limit)` (updated_at DESC, id DESC) and `delete_task(id)` (task + attempts in one transaction) for the history API |
 | `routes/generate.py` | `POST /api/generate`: validate/reuse task, call `generate_cad`, persist the result. `POST /api/generate/stream`: same validation/task setup, then SSE (`task`, `stage`, `llm_delta`, `attempt`, `result` / `error`) produced by a daemon worker thread + queue with 10 s `: ping` heartbeats; the stage is persisted before `result` is emitted |
@@ -287,6 +287,43 @@ Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
   stage, code blocks, primary buttons and user bubbles. Raised text contrast
   tokens (`--muted #4f5d74`, `--faint #5b6880`). All interactive states keep
   readable contrast; no external images or fonts.
+- **Engineering drawings UI** (`DrawingPreview.tsx`): generate result cards and the
+  记录 tab show `查看工程图` (glass modal rendering `drawing.svg` on a white sheet via
+  portal, footer `新窗口打开 SVG / 下载 DXF / 下载 SVG / 关闭`) plus DXF/SVG download
+  links when the payload carries `drawing_dxf_url` / `drawing_svg_url`
+  (`drawing_error` shows a muted note instead).
+- **Process families & equipment** (`ProcessChain.tsx`, `ChatPanel.tsx`): `family`
+  / `family_label` pill and per-step `equipment.name` chips (`CNC Lathe`,
+  `CNC Machining Center`, `Radial Drilling Machine`, …); `opMeta()` covers
+  `mill / drill / turn / bore / deburr / inspect / saw`.
+- **Realistic line scene** (`three/scene.ts`): per-op detailed machines (VMC
+  enclosure, CNC lathe, radial drill, boring unit, deburring bench, vision
+  gantry, band saw, generic cabinet), bevelled conveyor with legs / rollers /
+  animated chevrons, yellow safety fence and floor stripes, raw-material pallet
+  (`原料区`) and finished pallet (`成品区`), per-station NG trays + red NG bin,
+  control cabinet, three-tier stack lights with scrap flash (and an NG monitor
+  on the inspect station). Workpieces reuse the loaded STL geometry (shared
+  BufferGeometry, normalised to ≈0.82 units) or a bevelled blank; static parts
+  are merged per material and the line camera fits the silhouette points.
+- **Examples**: six prompts in `EXAMPLE_PROMPTS` (flange, L-bracket, bushing,
+  stepped shaft with keyway, aluminium heat sink, bearing block).
+- **Backend additions (this round)**: `cad/drawing.py` (`export_engineering_drawing`
+  → A4 landscape DXF via ezdxf + vector SVG; `part.drawing_view` visible/hidden
+  edges with `project_to_viewport` + orthographic wireframe fallbacks; views
+  FRONT/TOP/RIGHT/ISO, dimensions, title block; worker writes it in try/except
+  so a drawing failure never fails the CAD run); `cad/worker.py` result carries
+  `drawing` / `drawing_error`, runner publishes `final/drawing.{dxf,svg}` and the
+  generate payload gets `drawing_dxf_url / drawing_svg_url / drawing_error`;
+  `process/templates.py` adds `turn` (`eq.cnc.lathe@1.5.0`) and `bore`
+  (`eq.cnc.bore@1.0.0`) plus `equipment_name` labels (existing mill/drill/deburr/
+  inspect numbers untouched); `process/generator.py` classifies `rotational`
+  (`turn → bore|drill → deburr → inspect`) vs `prismatic` (`mill → drill? →
+  deburr → inspect`); `sim/adapter.py` widens station spacing to
+  `(wA + wB)/2 + max(clearance)` so 2600 mm machines pass `LAYOUT_CLEARANCE`;
+  fallbacks add `stepped_shaft`, `heat_sink`, `bearing_block`; the LLM system
+  prompt was rebuilt for build123d 0.15 (no `centered=`, `align=`, Locations,
+  revolve/fillet/chamfer guidance) with robust `extract_code` and pitfall-aware
+  retry feedback.
 
 The Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
 in Docker, nginx does the same against `http://backend:8000`.
@@ -398,7 +435,7 @@ are published.
 | Layer | Where | What it does |
 |---|---|---|
 | **1. Static AST whitelist** | `cad/static_check.py` (runs in the API process *and* is re-run in the worker) | Script ≤ `CAD_MAX_SCRIPT_CHARS` (default 20 000). Imports limited to `build123d` and `math` (relative imports rejected). Attribute access starting with `__` rejected. Forbidden names (`eval`, `exec`, `compile`, `__import__`, `open`, `input`, `breakpoint`, `exit`, `quit`, `help`, `globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `memoryview`, `type`, `super`, `os`, `sys`, `subprocess`, `socket`, `pathlib`, `shutil`, `importlib`, `ctypes`, `builtins`, `pickle`, `marshal`, `io`, `inspect`, `threading`, `multiprocessing`, `signal`, `resource`, `tempfile`, `webbrowser`, `http`, `urllib`, `requests`, `httpx`, …) and forbidden attributes (`system`, `popen`, `spawn`, `fork`, `remove`, `unlink`, `rename`, `environ`, `chmod`, `kill`, …) rejected |
-| **2. Isolated child process** | `cad/runner.py` | `sys.executable -I cad/worker.py <script> <out_dir> <result.json>`, cwd = per-attempt output directory, timeout `CAD_TIMEOUT_S` (default 20 s, minimum 1 s; 20 s covers a cold OpenCascade import). Environment is rebuilt from scratch: `PATH`, `PYTHONIOENCODING`, `PYTHONDONTWRITEBYTECODE`, `TEMP`/`TMP` pointing at the output dir, `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` pointing at `<out_dir>/home` (build123d's import chain needs a resolvable home; the real user profile stays out of reach), plus Windows OS basics (`SYSTEMROOT`, `WINDIR`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`) — **no API keys or application secrets**. The script source is written to `data/tmp/` and deleted in a `finally` block |
+| **2. Isolated child process** | `cad/runner.py` | `sys.executable -I cad/worker.py <script> <out_dir> <result.json>`, cwd = per-attempt output directory, timeout `CAD_TIMEOUT_S` (default 30 s, minimum 1 s; the desktop launcher passes 45 s; covers a cold OpenCascade import, complex generated parts and drawing export). Environment is rebuilt from scratch: `PATH`, `PYTHONIOENCODING`, `PYTHONDONTWRITEBYTECODE`, `TEMP`/`TMP` pointing at the output dir, `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` pointing at `<out_dir>/home` (build123d's import chain needs a resolvable home; the real user profile stays out of reach), plus Windows OS basics (`SYSTEMROOT`, `WINDIR`, `COMSPEC`, `HOMEDRIVE`, `HOMEPATH`) — **no API keys or application secrets**. The script source is written to `data/tmp/` and deleted in a `finally` block |
 | **3. Runtime audit hook** | `cad/worker.py` (`sys.addaudithook`) | Blocks `subprocess.*`, `os.system`, `os.exec*`, `os.spawn*`, `os.fork`, `os.posix_spawn`, `os.kill`, `os.startfile`, `socket.*`, `urllib.*`, `http.client.*`, `ftplib`, `smtplib`, `poplib`, `imaplib`, `webbrowser`, `pty`, `telnetlib`; blocks file opens for writing and `os.remove/unlink/rename/rmdir/mkdir/chmod/truncate` outside the attempt output directory (and temp dir) |
 | **4. Restricted builtins + import whitelist** | `cad/worker.py` | The script's `__builtins__` contains only an allow-list of safe builtins plus a handful of exception types; `__import__` is replaced by a wrapper that only permits `build123d` and `math`. `build123d` is imported *before* restrictions are installed; the script itself may only use `from build123d import *` and `import math` |
 | **5. Container (Docker path)** | `backend/Dockerfile` | Backend runs as unprivileged user `aifab` (uid 10001); only `/data` is writable; no Docker socket, no privileged mode |
@@ -756,7 +793,7 @@ Vite dev server :5173 ──/api, /files──▶ Uvicorn :8000 ──HTTP──
   backend to reach an external LLM endpoint — the CAD worker relies on the
   Python-level restrictions plus this network model.
 - **Prompt length and script limits.** Prompt ≤ 4000 chars, generated script
-  ≤ 20 000 chars, execution ≤ 20 s, `steps` ≤ 12, `workpieces` ≤ 100, seed
+  ≤ 20 000 chars, execution ≤ 30 s, `steps` ≤ 12, `workpieces` ≤ 100, seed
   range validated by Pydantic.
 
 ---

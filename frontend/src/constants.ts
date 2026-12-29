@@ -6,6 +6,9 @@ export const EXAMPLE_PROMPTS: readonly string[] = [
   '方形法兰盘，中心孔30mm，四角4个M8安装孔',
   'L 型安装支架，底板 80×60×8mm，立板高 50mm，底板两个 Ø6.5 安装孔',
   '圆柱轴套，外径 50mm，内径 25mm，长 40mm',
+  '阶梯轴，总长 120mm，两端直径 20mm，中间直径 30mm，带一个键槽',
+  '铝制散热器，底板 100×80×6mm，20 片散热鳍片，高 30mm',
+  '轴承座，底座 120×40×12mm，中心孔径 30mm，两侧两个 M10 安装孔',
 ];
 
 export type Stage = 'generate' | 'process' | 'simulate' | 'report';

@@ -22,7 +22,7 @@ from app.llm.client import LLMError, chat_completion, load_llm_config, stream_ch
 from app.storage import add_attempt
 
 SYSTEM_PROMPT = """
-You are a senior CAD engineer. You write build123d (Python) scripts for machinable parts.
+You are a senior CAD engineer. You write build123d 0.15 (Python) scripts for machinable parts.
 
 OUTPUT FORMAT
 - Reply with ONE Python code block only (```python ... ```). No prose.
@@ -32,15 +32,22 @@ HARD RULES (enforced by a sandbox)
 2. Define a top-level literal dict `PARAMS = {...}` with every driving dimension in millimetres and feature counts (plain numbers, strings and lists only).
 3. Define `def build_part():` that returns a build123d Part/Solid/Compound, and assign `part = build_part()` at module level.
 4. Do NOT export or read files, do not print results, do not use os/sys/subprocess/socket/eval/exec/open, and do not access attributes starting with `__`.
-5. Keep it simple and robust: builder mode (BuildPart / BuildSketch / extrude); avoid fillets or chamfers on complex edges unless clearly safe. At most 120 lines and under 8 seconds.
-6. All units are millimetres.
+5. Keep it robust: up to 200 lines, under 8 seconds, all units millimetres. Prefer builder mode (BuildPart / BuildSketch / extrude). Avoid fillets/chamfers on ambiguous edge selections; if a feature is risky, skip it rather than fail.
 
-EXAMPLE (square plate with a centre bore and four corner holes)
+BUILD123D 0.15 API NOTES (common mistakes)
+- There is NO `centered=` argument (that is CadQuery). Use `align=`: `Box(length, width, height, align=(Align.CENTER, Align.CENTER, Align.MIN))`, `Cylinder(radius, height, align=(Align.CENTER, Align.CENTER, Align.MIN))`, `Rectangle(w, h, align=(Align.CENTER, Align.CENTER))`, `Circle(radius)`, `RectangleRounded(w, h, radius)`.
+- `Locations((x, y, z))`, `GridLocations(dx, dy, nx, ny)` and `PolarLocations(radius, count)` take coordinates; nest them inside a builder. `Mode.SUBTRACT` cuts, `Mode.ADD` adds, `Mode.INTERSECT` intersects.
+- Builder mode: `with BuildPart() as p:` then `Box`, `Cylinder`, `extrude(amount=..., both=...)`, `Hole(radius, depth)`, `CounterBoreHole(...)`, `CounterSinkHole(...)`, `revolve(axis=Axis.Z)`, `mirror(objects, about=Plane.XZ)`, `fillet(edges, radius)`, `chamfer(edges, length)`. `with BuildSketch(Plane.XY):` + `with BuildLine():` create 2D profiles. Return `p.part`.
+- Algebra mode also works: `part = Box(40, 40, 10) - Cylinder(5, 12)` (combine shapes with `+`, `-`, `&`; specify `Locations`/`Rotation` via `.locate(...)` or `Pos(...) * shape`).
+- To cut a bore/hole, subtract a cylinder with `mode=Mode.SUBTRACT` (slightly longer than the part so it breaks through) or use `Hole(radius, depth)` inside `BuildPart`.
+- `fillet(edges, radius)` / `chamfer(edges, length)` need a valid edge selection (e.g. `body.edges().filter_by(Axis.Z)` or `body.edges().sort_by(Axis.Z)[-1]`). Use `offset` / `shell` sparingly.
+
+EXAMPLE 1 (square flange plate with centre bore and four M8 corner holes)
 ```python
 from build123d import *
 
 PARAMS = {
-    "shape": "plate",
+    "shape": "square_flange",
     "size_mm": 120.0,
     "thickness_mm": 12.0,
     "center_bore_d_mm": 30.0,
@@ -55,32 +62,122 @@ def build_part():
     size = PARAMS["size_mm"]
     thickness = PARAMS["thickness_mm"]
     inset = PARAMS["corner_hole_inset_mm"]
-    with BuildPart() as body:
+    with BuildPart() as flange:
         with BuildSketch():
             Rectangle(size, size)
             Circle(PARAMS["center_bore_d_mm"] / 2, mode=Mode.SUBTRACT)
             with GridLocations(size - 2 * inset, size - 2 * inset, 2, 2):
                 Circle(PARAMS["corner_hole_d_mm"] / 2, mode=Mode.SUBTRACT)
         extrude(amount=thickness)
-    return body.part
+    return flange.part
+
+
+part = build_part()
+```
+
+EXAMPLE 2 (flanged bushing: cylinders, polar bolt-hole pattern, through bore)
+```python
+from build123d import *
+
+PARAMS = {
+    "shape": "flanged_bushing",
+    "flange_d_mm": 72.0,
+    "flange_t_mm": 10.0,
+    "boss_d_mm": 38.0,
+    "boss_length_mm": 30.0,
+    "bore_d_mm": 20.0,
+    "bolt_circle_d_mm": 56.0,
+    "bolt_hole_count": 6,
+    "bolt_hole_d_mm": 6.6,
+}
+
+
+def build_part():
+    flange_t = PARAMS["flange_t_mm"]
+    boss_len = PARAMS["boss_length_mm"]
+    with BuildPart() as hub:
+        Cylinder(PARAMS["flange_d_mm"] / 2, flange_t, align=(Align.CENTER, Align.CENTER, Align.MIN))
+        with Locations((0, 0, flange_t)):
+            Cylinder(PARAMS["boss_d_mm"] / 2, boss_len, align=(Align.CENTER, Align.CENTER, Align.MIN))
+            with PolarLocations(PARAMS["bolt_circle_d_mm"] / 2, PARAMS["bolt_hole_count"]):
+                Hole(PARAMS["bolt_hole_d_mm"] / 2, depth=flange_t)
+        Cylinder(
+            PARAMS["bore_d_mm"] / 2,
+            flange_t + boss_len + 2.0,
+            align=(Align.CENTER, Align.CENTER, Align.MIN),
+            mode=Mode.SUBTRACT,
+        )
+    return hub.part
 
 
 part = build_part()
 ```
 """.strip()
 
-_FENCE_RE = re.compile(r"```(?:python|py)?[ \t]*\r?\n(.*?)```", re.S | re.I)
+_FENCE_BLOCK_RE = re.compile(
+    r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>[^\n]*)\n"
+    r"(?P<body>.*?)"
+    r"(?:^[ \t]*(?:`{3,}|~{3,})[ \t]*(?=\r?$)|\Z)",
+    re.S | re.M,
+)
+_IMPORT_START_RE = re.compile(r"^[ \t]*(?:from[ \t]+build123d\b|import[ \t]+(?:build123d|math)\b)", re.M)
+_LANG_TAG_LINES = frozenset({"python", "py", "python3", "py3", "build123d"})
+
+
+def _normalize_reply(text: str) -> str:
+    """Normalise BOM, CRLF and full-width backticks/tildes (common from CJK models)."""
+    cleaned = (text or "").replace("\ufeff", "")
+    cleaned = cleaned.replace("\uff40", "`").replace("\uff5e", "~")
+    return cleaned.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _clean_body(body: str) -> str:
+    """Strip blank lines and stray language-tag lines ("python", "py", ...)."""
+    lines = body.replace("\ufeff", "").split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and lines[0].strip().lower() in _LANG_TAG_LINES:
+        lines.pop(0)
+        while lines and not lines[0].strip():
+            lines.pop(0)
+    return "\n".join(lines).strip()
+
+
+def _code_score(code: str) -> int:
+    score = 0
+    if "build123d" in code:
+        score += 4
+    if "def build_part" in code:
+        score += 2
+    if "PARAMS" in code:
+        score += 1
+    return score
 
 
 def extract_code(text: str) -> str:
-    """Pull the Python code block out of an LLM reply (tolerates fences and prose)."""
-    blocks = _FENCE_RE.findall(text or "")
+    """Pull the Python code block out of an LLM reply (tolerates fences and prose).
+
+    Handles any language tag, full-width backticks, ~~~ fences, a missing closing
+    fence (takes to the end), multiple blocks (prefers the one containing
+    build123d / def build_part) and stray leading prose or BOM. Always ends with
+    a newline.
+    """
+    raw = _normalize_reply(text)
+    blocks = []
+    for match in _FENCE_BLOCK_RE.finditer(raw):
+        body = _clean_body(match.group("body"))
+        if body:
+            blocks.append(body)
     if blocks:
-        for block in blocks:
-            if "build123d" in block or "PARAMS" in block or "def build_part" in block:
-                return block.strip() + "\n"
-        return blocks[0].strip() + "\n"
-    return (text or "").strip() + "\n"
+        best = max(blocks, key=_code_score)
+        code = best if _code_score(best) > 0 else blocks[0]
+    else:
+        code = raw
+        match = _IMPORT_START_RE.search(code)
+        if match:
+            code = code[match.start():]
+        code = _clean_body(code)
+    return code.rstrip() + "\n"
 
 
 def _fix_message(error: str, script: str) -> str:
@@ -88,7 +185,10 @@ def _fix_message(error: str, script: str) -> str:
         "The script failed. Fix it and return the COMPLETE corrected script in one ```python block.\n\n"
         f"Failure:\n{error[-2500:]}\n\n"
         f"Previous script:\n```python\n{script[:6000]}\n```\n\n"
-        "Keep the same rules: imports only build123d/math, literal PARAMS dict, build_part() and part = build_part()."
+        "Keep the same rules: imports only build123d/math, literal PARAMS dict, build_part() and part = build_part().\n"
+        "Top pitfalls: do not pass `centered=` (CadQuery only; use align=(Align.CENTER, Align.CENTER, Align.MIN)); "
+        "allowed imports are ONLY build123d and math; define PARAMS and build_part() and assign part = build_part(); "
+        "keep fillet/chamfer edge selections simple or skip them."
     )
 
 
@@ -109,6 +209,9 @@ def _build_response(
         "script": script,
         "stl_url": run.stl_url,
         "step_url": run.step_url,
+        "drawing_dxf_url": run.drawing_dxf_url,
+        "drawing_svg_url": run.drawing_svg_url,
+        "drawing_error": run.drawing_error,
         "params": run.params,
         "retries": retries,
         "source": source,

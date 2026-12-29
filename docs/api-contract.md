@@ -42,6 +42,9 @@ Response `200`:
   "script": "from build123d import *\nPARAMS = {...}\n...",
   "stl_url": "/files/tsk_ab12cd34ef/final/part.stl",
   "step_url": "/files/tsk_ab12cd34ef/final/part.step",
+  "drawing_dxf_url": "/files/tsk_ab12cd34ef/final/drawing.dxf",
+  "drawing_svg_url": "/files/tsk_ab12cd34ef/final/drawing.svg",
+  "drawing_error": null,
   "params": {
     "shape": "square_flange",
     "size_mm": 120.0,
@@ -80,6 +83,12 @@ Semantics:
   when no LLM is configured or `LLM_MODE=cache`, or after retries are exhausted).
 - `model`: model name used, or `null` for fallback without an LLM call.
 - `metrics.bbox_mm`: `[x, y, z]` bounding-box extents in millimetres.
+- `drawing_dxf_url` / `drawing_svg_url`: URLs of the A4 engineering drawing
+  (`/files/<task_id>/final/drawing.dxf` / `drawing.svg`), or `null` when the
+  drawing could not be produced (see §11).
+- `drawing_error`: short error message when drawing export failed; `null` on
+  success or when no drawing was attempted. A drawing failure never fails the
+  CAD generation (`source`, `stl_url`, `step_url` stay valid).
 - `attempts[]`: one entry per try, newest last (max 4 entries = 1 initial + 3
   retries); a final fallback run is appended with `source: "fallback"`.
 
@@ -98,21 +107,52 @@ Response `200`:
 
 ```json
 {
+  "family": "prismatic",
+  "family_label": "棱柱件 · 立式加工中心单元",
   "steps": [
-    { "op": "mill",    "station": "S1", "name": "Face milling",      "description": "Face and contour milling of the blank (120 x 120 x 12 mm)." },
-    { "op": "drill",   "station": "S2", "name": "Drilling",          "description": "Drill 5 holes: 1 x Ø30 mm centre bore, 4 x M8 (Ø8.4 mm) corner holes." },
-    { "op": "deburr",  "station": "S3", "name": "Deburring",         "description": "Remove burrs from edges and hole rims." },
-    { "op": "inspect", "station": "S4", "name": "Vision inspection", "description": "Vision inspection gate; NG parts are rejected at S4." }
+    { "op": "mill",    "station": "S1", "name": "Face milling",      "description": "Face the blank and mill the outer contour.",
+      "equipment": { "name": "CNC Machining Center", "model_id": "eq.cnc.mill@1.0.0" } },
+    { "op": "drill",   "station": "S2", "name": "Drilling",          "description": "Drill 5 hole(s): 1 x Ø30 mm centre bore; 4 x Ø8.4 mm M8 corner holes.",
+      "equipment": { "name": "Radial Drilling Machine", "model_id": "eq.drill.radial@1.0.0" } },
+    { "op": "deburr",  "station": "S3", "name": "Deburring",         "description": "Deburr all edges and hole rims.",
+      "equipment": { "name": "Deburring Bench", "model_id": "eq.deburr.bench@1.0.0" } },
+    { "op": "inspect", "station": "S4", "name": "Vision inspection", "description": "Vision inspection gate; NG parts are rejected at S4.",
+      "equipment": { "name": "Vision Inspection Station", "model_id": "eq.vision.inspect@1.0.0" } }
   ],
-  "summary": "Mill -> Drill -> Deburr -> Vision inspection (4 stations)",
-  "rules": ["planar blank -> mill (S1)", "hole features (5) -> drill (S2)", "edges -> deburr (S3)", "final gate -> inspect (S4)"]
+  "summary": "Face milling -> Drilling -> Deburring -> Vision inspection (4 stations)",
+  "rules": ["blank geometry -> mill (S1)", "hole features (5) -> drill (S2)", "machined edges -> deburr (S3)", "final quality gate -> inspect (S4, NG scrap rate 8%)"]
 }
 ```
 
 Rules are template-first: features in `params` map deterministically to
-operations; the LLM is never required to produce `steps`. Strings in this
-example are illustrative — the plan skips `drill` and renumbers stations
-(`S1 mill, S2 deburr, S3 inspect`) when `params` has no hole features.
+operations; the LLM is never required to produce `steps`.
+
+- `family` / `family_label`: process family derived from `params`.
+  - `"prismatic"` / `"棱柱件 · 立式加工中心单元"`: flanges, brackets, plates,
+    blocks, heat sinks, bearing blocks and anything unknown. Chain:
+    `mill` → (`drill` when holes exist) → `deburr` → `inspect`. Without holes
+    `drill` is skipped and stations are renumbered (`S1 mill, S2 deburr,
+    S3 inspect`).
+  - `"rotational"` / `"回转体 · 数控车削单元"`: shapes whose `shape` hints at a
+    turned part (`bushing`, `sleeve`, `shaft`, `ring`, `cylinder`, `disc`,
+    `disk`, `coupling`, `pin`, or 轴/套/环/柱 in the shape name, excluding
+    轴承/bearing blocks) or whose params carry rotational keys
+    (`outer_d_mm`, `outer_diameter_mm`, `od_mm`, `shaft_d_mm`, `mid_d_mm`,
+    `end_d_mm`, `diameter_mm`, ...). Chain:
+    `turn` → (`bore` when a bore/inner diameter exists, else `drill` when other
+    holes exist) → `deburr` → `inspect`.
+- `steps[].equipment`: `{ "name": <equipment_name>, "model_id": <model_id> }`
+  describing the machine/station used by that step (`turn` = CNC Lathe
+  `eq.cnc.lathe@1.5.0`, `bore` = CNC Boring Unit `eq.cnc.bore@1.0.0`; the
+  existing `mill` / `drill` / `deburr` / `inspect` model ids and cycle-time
+  distributions are unchanged).
+- Feature detection (`params` → holes) tolerates naming variants: count keys
+  such as `corner_hole_count`, `mount_hole_count`, `mounting_holes_count`,
+  `hole_num`, `num_mounting_holes`; list values under keys containing `hole`
+  (`mounting_holes: [...]`, `holes: [...]` → count = list length); diameter
+  keys containing `hole` plus `diameter` / `dia` / `_d` (e.g.
+  `mount_hole_diameter_mm`, `mounting_hole_dia`); and thread/spec keys such as
+  `mounting_thread` or `mount_hole_spec: "M10"`.
 
 ## 4. Simulate — `POST /api/simulate`
 
@@ -204,7 +244,7 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
   "task_id": "tsk_ab12cd34ef",
   "generated_at": "2026-12-28T08:00:00+00:00",
   "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
-  "part": { "stl_url": "...", "step_url": "...", "params": { }, "metrics": { } },
+  "part": { "stl_url": "...", "step_url": "...", "drawing_dxf_url": ".../final/drawing.dxf", "drawing_svg_url": ".../final/drawing.svg", "params": { }, "metrics": { } },
   "generation": { "source": "llm", "retries": 1, "model": "deepseek-chat" },
   "process": { "steps": [ ], "summary": "..." },
   "simulation": {
@@ -467,7 +507,7 @@ heartbeat, which clients must ignore:
 | `stage` | `stage: "fallback"`, `status: "done"`, `duration_ms: int`, `triangles: int\|null` | Fallback script ran successfully. |
 | `stage` | `stage: "fallback"`, `status: "error"`, `duration_ms: int`, `triangles: int\|null`, `error: str` | Fallback script failed (`error` key only present on error). |
 | `attempt` | `attempt_no: int`, `source: "fallback"`, `ok: bool`, `error: str\|null`, `duration_ms: int` | After the fallback run. |
-| `result` | same keys as the `POST /api/generate` response: `task_id`, `prompt`, `script`, `stl_url`, `step_url`, `params`, `retries`, `source`, `model`, `metrics`, `attempts` | Last frame on success. The `generate` stage has already been saved on the task (`status: "generated"`) before this frame is sent. |
+| `result` | same keys as the `POST /api/generate` response: `task_id`, `prompt`, `script`, `stl_url`, `step_url`, `drawing_dxf_url`, `drawing_svg_url`, `drawing_error`, `params`, `retries`, `source`, `model`, `metrics`, `attempts` | Last frame on success. The `generate` stage has already been saved on the task (`status: "generated"`) before this frame is sent. |
 | `error` | `detail: str` | Last frame when generation raised (e.g. fallback CAD failed). `detail` is `"CAD generation failed: <reason>"`. Nothing is saved to the task's `generate` stage. |
 
 Notes:
@@ -533,7 +573,7 @@ event: attempt
 data: {"attempt_no":1,"source":"fallback","ok":true,"error":null,"duration_ms":4118}
 
 event: result
-data: {"task_id":"tsk_ab12cd34ef","prompt":"方形法兰盘，中心孔30mm，四角4个M8安装孔","script":"from build123d import *\n...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","params":{},"retries":0,"source":"fallback","model":null,"metrics":{},"attempts":[{"attempt_no":1,"source":"fallback","ok":true,"error":null,"duration_ms":4118}]}
+data: {"task_id":"tsk_ab12cd34ef","prompt":"方形法兰盘，中心孔30mm，四角4个M8安装孔","script":"from build123d import *\n...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","drawing_dxf_url":"/files/tsk_ab12cd34ef/final/drawing.dxf","drawing_svg_url":"/files/tsk_ab12cd34ef/final/drawing.svg","drawing_error":null,"params":{},"retries":0,"source":"fallback","model":null,"metrics":{},"attempts":[{"attempt_no":1,"source":"fallback","ok":true,"error":null,"duration_ms":4118}]}
 ```
 
 LLM mode with one corrective retry (abridged):
@@ -599,3 +639,81 @@ data: {"attempt_no":2,"source":"llm","ok":true,"error":null,"duration_ms":5210}
 event: result
 data: {"task_id":"tsk_ab12cd34ef","prompt":"...","script":"...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","params":{},"retries":1,"source":"llm","model":"deepseek-chat","metrics":{},"attempts":[{"attempt_no":1,"source":"llm","ok":false,"error":"Traceback ... ZeroDivisionError ...","duration_ms":2960},{"attempt_no":2,"source":"llm","ok":true,"error":null,"duration_ms":5210}]}
 ```
+
+## 11. Engineering drawing export
+
+Every CAD run that produces STL/STEP also exports a 2D engineering drawing
+(`POST /api/generate` and `POST /api/generate/stream`; generated by the trusted
+`backend/app/cad/drawing.py` inside the CAD worker after the STL/STEP export).
+
+### Files
+
+| File | URL | Notes |
+|---|---|---|
+| `drawing.dxf` | `/files/<task_id>/final/drawing.dxf` | DXF R2010 (AC1024), model units mm (`$INSUNITS = 4`), opens in AutoCAD / LibreCAD / QCAD / FreeCAD / SolidWorks / Inkscape. |
+| `drawing.svg` | `/files/<task_id>/final/drawing.svg` | Clean vector sheet (`width="297mm" height="210mm" viewBox="0 0 297 210"`, white background), UTF-8, opens in browsers / Inkscape / Illustrator. |
+
+The raw worker output stays under `/files/<task_id>/<tag>/drawing.{dxf,svg}`
+(next to `part.stl`, `part.step`); successful runs are copied to `final/` and
+returned in the generate payload as `drawing_dxf_url` / `drawing_svg_url`.
+
+### Sheet content
+
+- **Sheet**: A4 landscape, 297 × 210 mm, model units mm. Outer trim border at a
+  5 mm margin, drawing frame at 10 mm.
+- **Views**: four orthographic/axonometric views with one uniform auto-fit
+  scale across all views (picked from a nice scale list such as `5:1`, `2:1`,
+  `1:1`, `1:2`, `1:2.5`, `1:5`, `1:10`, ...):
+  - `FRONT` — look from -Y, up +Z (placed bottom-left; overall width X and
+    height Z dimensions);
+  - `TOP` — look from +Z, up +Y, placed **above** FRONT aligned in X (overall
+    depth Y dimension);
+  - `RIGHT` — look from +X, up +Z, placed **right** of FRONT aligned in Z
+    (third-angle layout);
+  - `ISO` — isometric-style view from direction (1, -1, 0.8), top-right.
+  Each view is labelled and clipped to its own cell.
+- **Linework**: visible/outline edges solid; hidden edges dashed. Linework is
+  computed with build123d 0.15 hidden-line removal (`Shape.drawing_view`, the
+  successor of `project_to_viewport`); if HLR fails for a view, that view falls
+  back to an orthographic wireframe projection of `part.edges()`.
+- **Dimensions**: overall dimensions from the real bounding box
+  (`part.bounding_box().size`): X on FRONT (below), Z on FRONT (left), Y on TOP
+  (left). Extension lines, dimension line, filled arrow heads and text (one
+  decimal, e.g. `120.0`).
+- **Title block** (bottom-right): `VIRTUAL PATH AI-FAB · ENGINEERING DRAWING`,
+  part name (`params.shape`, fallback `part`), `PROJECTION: THIRD ANGLE`,
+  `UNITS: mm`, `SCALE: <auto>`, `SHEET: A4`, `DATE: YYYY-MM-DD`, and the note
+  `Generated by virtual-path-ai-fab`.
+- **DXF layers**: `OUTLINE` (colour 7, 0.50 mm, continuous), `HIDDEN` (colour
+  8, 0.25 mm, dashed linetype `AIFAB_DASHED`), `DIM` (colour 8, 0.18 mm),
+  `TEXT` (colour 7, 0.18 mm, style `AIFAB`), `BORDER` (colour 7, 0.50 mm).
+  Entities: `LWPOLYLINE` for linework, `LINE` for frame/dimensions, `SOLID`
+  for arrow heads, `TEXT` for labels/dimensions/title block.
+
+### Response fields
+
+- `drawing_dxf_url`: `"/files/<task_id>/final/drawing.dxf"` when the drawing
+  was produced, else `null`.
+- `drawing_svg_url`: `"/files/<task_id>/final/drawing.svg"` when produced, else
+  `null`.
+- `drawing_error`: `null` on success; a short error string when drawing export
+  failed.
+
+The report JSON exposes the same URLs under `report.part.drawing_dxf_url` /
+`report.part.drawing_svg_url`, and the HTML report renders a small
+`工程图 · Engineering drawing` DXF / SVG link line when they are present.
+
+### Failure semantics
+
+Drawing export is best-effort and never fails the CAD run:
+
+- If the drawing exporter raises (or the drawing module cannot be imported),
+  the worker still writes STL/STEP and records `drawing_error` in its result
+  JSON (partial `drawing.dxf` / `drawing.svg` files are removed).
+- The runner copies only the drawing files that exist; missing files yield
+  `drawing_dxf_url: null` / `drawing_svg_url: null` (stale drawing files from an
+  earlier run of the same task are removed) and `/api/generate` still returns
+  `200` with `source`, `stl_url`, `step_url`, `params`, `metrics`, `attempts`.
+- Drawing files are written only inside the worker's output directory, which
+  is permitted by the worker audit hook; the drawing module is trusted code
+  imported before the sandbox executes the generated script.

@@ -128,6 +128,8 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         "part": {
             "stl_url": generate.get("stl_url"),
             "step_url": generate.get("step_url"),
+            "drawing_dxf_url": generate.get("drawing_dxf_url"),
+            "drawing_svg_url": generate.get("drawing_svg_url"),
             "params": generate.get("params") or {},
             "metrics": generate.get("metrics") or {},
         },
@@ -245,6 +247,8 @@ _HTML_TEMPLATE = string.Template(
     font-size:12.5px; line-height:1.6; color: var(--ink-2); }
   ul.list li::before { content:'●'; font-size:9px; line-height:2; color: var(--blue-2); flex:0 0 auto; }
   ul.list.ok li::before { color: var(--ok); }
+  .drawing-links { padding:11px 8px 7px; border-top:1px solid var(--line); font-size:12.5px; color: var(--muted); }
+  .drawing-links a { color: var(--blue); font-weight:700; text-decoration:none; }
   .ng { display:flex; flex-wrap:wrap; gap:8px; }
   .ng .chip { font-family: var(--mono); font-weight:500; }
   .ng .chip b { color: var(--bad); }
@@ -315,6 +319,7 @@ _HTML_TEMPLATE = string.Template(
   <h2>零件参数</h2>
   <div class="card">
     <table><tbody>$param_rows</tbody></table>
+    $drawing_links
   </div>
 
   <footer>
@@ -393,6 +398,16 @@ def render_report_html(report: dict[str, Any]) -> str:
         f"<tr><td style='color:#66738a;width:46%'>{_esc(key)}</td><td class='mono'>{_esc(value)}</td></tr>"
         for key, value in params.items()
     ) or "<tr><td colspan='2'>—</td></tr>"
+    drawing_links_parts: list[str] = []
+    if report["part"].get("drawing_dxf_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(report['part']['drawing_dxf_url'])}\" download>DXF</a>")
+    if report["part"].get("drawing_svg_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(report['part']['drawing_svg_url'])}\" download>SVG</a>")
+    drawing_links = (
+        "<div class='drawing-links'>工程图 · Engineering drawing：" + " / ".join(drawing_links_parts) + "</div>"
+        if drawing_links_parts
+        else ""
+    )
 
     values = {
         "task_id": _esc(report.get("task_id")),
@@ -426,6 +441,7 @@ def render_report_html(report: dict[str, Any]) -> str:
         "suggestion_items": suggestion_items,
         "ng_block": ng_block,
         "param_rows": param_rows,
+        "drawing_links": drawing_links,
         "trace_count": _esc(report["simulation"].get("trace_event_count")),
         "run_id": _esc(meta.get("run_id") or "n/a"),
         "scenario_id": _esc(meta.get("scenario_id")),

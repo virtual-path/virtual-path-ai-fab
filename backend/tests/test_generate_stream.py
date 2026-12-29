@@ -19,7 +19,8 @@ BAD_SCRIPT = "from build123d import *\n\nPARAMS = {'shape': 'broken'}\n\npart = 
 UNSAFE_SCRIPT = "import os\n\nPARAMS = {}\n\npart = os.system('calc')\n"
 
 RESULT_KEYS = {
-    "task_id", "prompt", "script", "stl_url", "step_url", "params",
+    "task_id", "prompt", "script", "stl_url", "step_url",
+    "drawing_dxf_url", "drawing_svg_url", "drawing_error", "params",
     "retries", "source", "model", "metrics", "attempts",
 }
 
@@ -147,6 +148,13 @@ def test_stream_cache_mode_sse(client):
     assert result["params"]["center_bore_d_mm"] == 30.0
     assert result["params"]["corner_hole_count"] == 4
     assert result["metrics"]["triangles"] > 12
+    assert result["drawing_dxf_url"] == f"/files/{task_id}/final/drawing.dxf"
+    assert result["drawing_svg_url"] == f"/files/{task_id}/final/drawing.svg"
+    assert result["drawing_error"] is None
+    dxf = client.get(result["drawing_dxf_url"])
+    svg = client.get(result["drawing_svg_url"])
+    assert dxf.status_code == 200 and len(dxf.content) > 1000
+    assert svg.status_code == 200 and len(svg.content) > 1000
 
     # persisted: task has the generate stage, STL is served
     stored = client.get(f"/api/tasks/{task_id}")

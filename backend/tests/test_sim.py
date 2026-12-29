@@ -58,6 +58,97 @@ def test_scenario_matches_scenario_v1_schema():
     assert stations[0]["process"]["scrapRate"] < 0.05
 
 
+BUSHING_PARAMS = {
+    "shape": "bushing",
+    "outer_d_mm": 50.0,
+    "inner_d_mm": 25.0,
+    "length_mm": 40.0,
+}
+
+
+def test_rotational_bushing_chain_builds_valid_scenario_v1():
+    plan = generate_process(BUSHING_PARAMS)
+    assert plan["family"] == "rotational"
+    assert [step["op"] for step in plan["steps"]] == ["turn", "bore", "deburr", "inspect"]
+
+    steps = normalize_steps(plan["steps"])
+    assert [step["name"] for step in steps] == ["CNC turning", "Boring", "Deburring", "Vision inspection"]
+    scenario = build_scenario("tsk_bushing", steps, 10, seed=42)
+    jsonschema.validate(scenario, SCENARIO_SCHEMA)
+
+    stations = scenario["zones"][0]["lines"][0]["stations"]
+    assert [station["modelId"] for station in stations] == [
+        "eq.cnc.lathe@1.5.0",
+        "eq.cnc.bore@1.0.0",
+        "eq.deburr.bench@1.0.0",
+        "eq.vision.inspect@1.0.0",
+    ]
+    assert stations[0]["process"]["cycleTime"] == {"dist": "triangular", "min": 42.0, "mode": 52.0, "max": 66.0}
+    assert stations[1]["process"]["cycleTime"] == {"dist": "triangular", "min": 22.0, "mode": 28.0, "max": 36.0}
+    assert stations[0]["footprint"]["size"] == [2600.0, 1800.0]
+    assert stations[0]["footprint"]["clearance"] == 800.0
+    assert stations[0]["buffer"] == {"in": {"capacity": 4}, "out": {"capacity": 4}}
+    assert stations[0]["process"]["scrapRate"] == 0.0
+    assert stations[1]["process"]["scrapRate"] == 0.0
+    assert stations[3]["process"]["scrapRate"] == pytest.approx(0.08)
+    assert scenario["products"][0]["route"] == ["S1", "S2", "S3", "S4"]
+    assert scenario["scenarioId"] != build_scenario("tsk_bushing", _flange_steps(), 10, seed=42)["scenarioId"]
+
+    # The deterministic local fallback also runs the rotational chain end to end.
+    result = simulate_local("tsk_bushing", steps, scenario, workpieces=10, seed=42, fallback_reason="offline")
+    kpi, trace = result["kpi"], result["trace"]
+    assert kpi["throughput_units"] + kpi["scrap_units"] == 10
+    assert kpi["bottleneck"] == "S1"
+    ng = [event for event in trace if event["type"] == "job.finish" and event["data"].get("scrapped")]
+    assert len(ng) == kpi["scrap_units"]
+    assert all(event["stationId"] == "S4" for event in ng)
+
+
+def test_stepped_shaft_chain_without_holes_is_valid_scenario_v1():
+    params = {
+        "shape": "stepped_shaft",
+        "total_length_mm": 120.0,
+        "end_d_mm": 20.0,
+        "mid_d_mm": 30.0,
+        "mid_length_mm": 60.0,
+        "keyway_width_mm": 6.0,
+        "keyway_depth_mm": 3.0,
+        "keyway_length_mm": 36.0,
+    }
+    plan = generate_process(params)
+    assert [step["op"] for step in plan["steps"]] == ["turn", "deburr", "inspect"]
+    steps = normalize_steps(plan["steps"])
+    scenario = build_scenario("tsk_shaft", steps, 5, seed=7)
+    jsonschema.validate(scenario, SCENARIO_SCHEMA)
+    stations = scenario["zones"][0]["lines"][0]["stations"]
+    assert [station["modelId"] for station in stations] == [
+        "eq.cnc.lathe@1.5.0", "eq.deburr.bench@1.0.0", "eq.vision.inspect@1.0.0",
+    ]
+    assert [connection["from"] for connection in scenario["connections"]] == ["S1", "S2"]
+
+
+def test_station_spacing_respects_footprint_clearance_for_large_equipment():
+    # Rotational chain adds wider 2600 mm stations (turn / bore): the adapter must widen the
+    # spacing instead of emitting a scenario that fails sim rule LAYOUT_CLEARANCE_VIOLATION.
+    params = {"shape": "bushing", "outer_d_mm": 50.0, "inner_d_mm": 25.0, "length_mm": 40.0}
+    steps = normalize_steps(generate_process(params)["steps"])
+    assert [s["op"] for s in steps] == ["turn", "bore", "deburr", "inspect"]
+    scenario = build_scenario("tsk_rot", steps, 6, seed=42)
+    jsonschema.validate(scenario, SCENARIO_SCHEMA)
+    station_list = scenario["zones"][0]["lines"][0]["stations"]
+    for prev, cur in zip(station_list, station_list[1:]):
+        gap = abs(cur["transform"]["pos"][0] - prev["transform"]["pos"][0])
+        need = (
+            (prev["footprint"]["size"][0] + cur["footprint"]["size"][0]) / 2.0
+            + max(prev["footprint"]["clearance"], cur["footprint"]["clearance"])
+        )
+        assert gap >= need, f"{prev['id']} -> {cur['id']} gap {gap} < required {need}"
+    # Existing 2400 mm-wide prismatic stations keep the original 3200 mm pitch (no KPI drift).
+    flange = build_scenario("tsk_flange", _flange_steps(), 10, seed=42)
+    xs = [s["transform"]["pos"][0] for s in flange["zones"][0]["lines"][0]["stations"]]
+    assert xs == [0.0, 3200.0, 6400.0, 9600.0]
+
+
 def test_station_ids_are_sanitized_and_unique():
     steps = normalize_steps([
         {"op": "mill", "station": "bad id!"},

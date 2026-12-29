@@ -23,6 +23,7 @@ import type {
   ReportResponse,
   SimulateResponse,
 } from '../types';
+import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
 import {
   IconAlert,
   IconCheck,
@@ -30,6 +31,7 @@ import {
   IconClock,
   IconCopy,
   IconCube,
+  IconDrawing,
   IconRefresh,
   IconX,
 } from './icons';
@@ -282,6 +284,11 @@ function GenResult({
   const m = gen.metrics;
   const bbox = Array.isArray(m?.bbox_mm) && m.bbox_mm.length === 3 ? m.bbox_mm : null;
   const sourceText = gen.source === 'llm' ? 'LLM' : '兜底缓存';
+  const [drawingOpen, setDrawingOpen] = useState(false);
+  const { dxfUrl, svgUrl } = pickDrawingUrls(gen);
+  const hasDrawing = !!(dxfUrl || svgUrl);
+  const drawingError =
+    typeof gen.drawing_error === 'string' && gen.drawing_error.trim() ? gen.drawing_error.trim() : '';
 
   return (
     <>
@@ -317,6 +324,57 @@ function GenResult({
       <ParamsSummary params={gen.params} />
       <ScriptDetails script={gen.script ?? ''} />
 
+      {hasDrawing ? (
+        <div className="chat-drawing" aria-label="工程图文件">
+          <div className="chat-drawing-head">
+            <span className="chat-drawing-k">
+              <IconDrawing size={12} /> 工程图
+            </span>
+            <span className="chat-drawing-sub">A4 · 第三角投影</span>
+          </div>
+          <div className="chat-drawing-row">
+            <button
+              type="button"
+              className="chat-drawing-view"
+              onClick={() => setDrawingOpen(true)}
+              aria-haspopup="dialog"
+              title="在应用内预览工程图"
+            >
+              <IconDrawing size={13} /> 查看工程图
+            </button>
+            {dxfUrl ? (
+              <a
+                className="chat-drawing-link"
+                href={dxfUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 DXF 工程图文件"
+              >
+                下载 DXF ↗
+              </a>
+            ) : null}
+            {svgUrl ? (
+              <a
+                className="chat-drawing-link"
+                href={svgUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 SVG 工程图文件"
+              >
+                下载 SVG ↗
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {!hasDrawing && drawingError ? (
+        <div className="chat-drawing-note" title={drawingError}>
+          工程图未生成
+        </div>
+      ) : null}
+
       <div className="chat-actions">
         {!hasProc ? (
           <button
@@ -338,6 +396,15 @@ function GenResult({
           <IconCube size={12} /> 查看模型
         </button>
       </div>
+
+      {drawingOpen ? (
+        <DrawingPreviewModal
+          svgUrl={svgUrl}
+          dxfUrl={dxfUrl}
+          taskId={gen.task_id}
+          onClose={() => setDrawingOpen(false)}
+        />
+      ) : null}
     </>
   );
 }
@@ -353,19 +420,59 @@ function ProcessResult({
   hasProc: boolean;
   actions: ChatActions;
 }) {
+  const familyLabel = typeof proc.family_label === 'string' ? proc.family_label.trim() : '';
+  const hasEquip = proc.steps.some(
+    (step) => typeof step.equipment?.name === 'string' && step.equipment.name.trim().length > 0,
+  );
   return (
     <>
-      <div className="chat-stations">
+      {familyLabel ? (
+        <div className="chat-family-row">
+          <span
+            className="family-pill"
+            title={proc.family ? `工艺族：${proc.family}` : '工艺族'}
+          >
+            {familyLabel}
+          </span>
+        </div>
+      ) : null}
+      <div className={`chat-stations${hasEquip ? ' has-equip' : ''}`}>
         {proc.steps.map((step, i) => {
           const meta = opMeta(step.op);
+          const stationId = step.station || `S${i + 1}`;
+          const equipName =
+            typeof step.equipment?.name === 'string' ? step.equipment.name.trim() : '';
+          const equipModel =
+            typeof step.equipment?.model_id === 'string' ? step.equipment.model_id.trim() : '';
+          const equipTitle = equipName
+            ? equipModel && equipModel !== equipName
+              ? `${equipName} · ${equipModel}`
+              : equipName
+            : '';
+          const title = [
+            `${stationId} ${meta.label}`,
+            equipTitle,
+            step.description || step.name,
+          ]
+            .filter(Boolean)
+            .join(' · ');
           return (
             <div
-              className="chat-station"
+              className={`chat-station${equipName ? ' has-equip' : ''}`}
               key={`${step.station}-${i}`}
-              title={step.description || step.name}
+              title={title}
             >
-              <span className="chat-station-id mono">{step.station || `S${i + 1}`}</span>
+              <span className="chat-station-id mono">{stationId}</span>{' '}
               <span className="chat-station-op">{meta.label}</span>
+              {equipName ? (
+                <>
+                  {' '}
+                  <span className="chat-station-sep" aria-hidden="true">
+                    ·
+                  </span>{' '}
+                  <span className="chat-station-equip">{equipName}</span>
+                </>
+              ) : null}
             </div>
           );
         })}

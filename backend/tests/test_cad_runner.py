@@ -28,7 +28,17 @@ def test_static_check_rejects_unsafe_scripts(bad_script):
         check_script(bad_script)
 
 
-@pytest.mark.parametrize("script", [fallbacks.FLANGE_SCRIPT, fallbacks.BRACKET_SCRIPT, fallbacks.BUSHING_SCRIPT])
+@pytest.mark.parametrize(
+    "script",
+    [
+        fallbacks.FLANGE_SCRIPT,
+        fallbacks.BRACKET_SCRIPT,
+        fallbacks.BUSHING_SCRIPT,
+        fallbacks.STEPPED_SHAFT_SCRIPT,
+        fallbacks.HEAT_SINK_SCRIPT,
+        fallbacks.BEARING_BLOCK_SCRIPT,
+    ],
+)
 def test_static_check_allows_fallback_scripts(script):
     check_script(script)
 
@@ -123,4 +133,52 @@ def test_match_fallback_keywords():
     assert fallbacks.match_fallback("方形法兰盘，中心孔30mm，四角4个M8安装孔").id == "square_flange"
     assert fallbacks.match_fallback("L 型安装支架，底板 80×60×8mm").id == "l_bracket"
     assert fallbacks.match_fallback("圆柱轴套，外径 50mm，内径 25mm，长 40mm").id == "bushing"
+    assert fallbacks.match_fallback("阶梯轴，总长 120mm，两端直径 20mm，中间直径 30mm，带一个键槽").id == "stepped_shaft"
+    assert fallbacks.match_fallback("铝制散热器，底板 100×80×6mm，20 片散热鳍片，高 30mm").id == "heat_sink"
+    assert fallbacks.match_fallback("轴承座，底座 120×40×12mm，中心孔径 30mm，两侧两个 M10 安装孔").id == "bearing_block"
     assert fallbacks.match_fallback("something entirely unknown").id == "square_flange"
+
+
+@pytest.mark.parametrize(
+    "script, shape, bbox, dim_texts, volume",
+    [
+        (fallbacks.STEPPED_SHAFT_SCRIPT, "stepped_shaft", [30.0, 30.0, 120.0], ("120.0", "30.0"), 60635.0),
+        (fallbacks.HEAT_SINK_SCRIPT, "heat_sink", [100.0, 80.0, 36.0], ("100.0", "80.0", "36.0"), 144000.0),
+        (fallbacks.BEARING_BLOCK_SCRIPT, "bearing_block", [120.0, 44.0, 66.0], ("120.0", "44.0", "66.0"), 142941.0),
+    ],
+)
+def test_new_fallback_scripts_run_and_export_drawing(settings, script, shape, bbox, dim_texts, volume):
+    import ezdxf
+    from dataclasses import replace
+
+    # The worker runs a cold build123d + STEP export per script; allow ample headroom.
+    result = run_cad_script(script, f"tsk_new_{shape}", "fb", replace(settings, cad_timeout_s=60))
+    assert result.ok, result.error
+    assert result.params["shape"] == shape
+    for actual, expected in zip(result.metrics["bbox_mm"], bbox):
+        assert actual == pytest.approx(expected, abs=1e-3)
+    # Single fused solid: volume matches cylinders/box sums (heat sink fins fully fused).
+    assert result.metrics["volume_mm3"] == pytest.approx(volume, abs=300.0)
+    assert result.metrics["triangles"] > 12
+    assert result.metrics["stl_bytes"] > 0 and result.metrics["step_bytes"] > 0
+
+    # Drawing outputs are published next to STL/STEP.
+    assert result.drawing_error is None
+    assert result.drawing_dxf_url == f"/files/tsk_new_{shape}/final/drawing.dxf"
+    assert result.drawing_svg_url == f"/files/tsk_new_{shape}/final/drawing.svg"
+    final_dir = settings.files_dir / f"tsk_new_{shape}" / "final"
+    dxf_path = final_dir / "drawing.dxf"
+    svg_path = final_dir / "drawing.svg"
+    assert dxf_path.is_file() and dxf_path.stat().st_size > 1000
+    assert svg_path.is_file() and svg_path.stat().st_size > 1000
+
+    doc = ezdxf.readfile(dxf_path)
+    msp = doc.modelspace()
+    assert len(msp) > 40
+    dxf_texts = " ".join(e.dxf.text for e in msp if e.dxftype() == "TEXT")
+    for needle in ("VIRTUAL PATH AI-FAB", "THIRD ANGLE", shape, "FRONT", "TOP", "RIGHT", "ISO", *dim_texts):
+        assert needle in dxf_texts, needle
+    svg = svg_path.read_text(encoding="utf-8")
+    assert "<svg" in svg and "viewBox" in svg
+    for needle in (shape, "THIRD ANGLE", *dim_texts):
+        assert needle in svg, needle

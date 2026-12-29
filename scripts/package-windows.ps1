@@ -191,9 +191,9 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 
 【怎么用】
 1. 把整个 VirtualPath-AIFab 文件夹解压到任意位置（不要在压缩包里直接双击）。
-2. 双击「Virtual Path AI-Fab.exe」——直接打开桌面应用窗口；不需要浏览器，也不需要点任何“启动”按钮。
+2. 双击「Virtual Path AI-Fab.exe」——先弹出一个小型加载弹窗（类似设计软件的启动画面：品牌标、引擎状态、进度条），不需要浏览器，也不需要点任何“启动”按钮。
    若 Windows 提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
-3. 应用会自动在后台启动仿真引擎和后端（约 5–15 秒，启动画面显示进度），随后界面直接出现在同一个窗口里。
+3. 加载弹窗会自动在后台启动仿真引擎、后端并预热 CAD 引擎（约 5–15 秒）；就绪后弹窗关闭，主窗口自动弹出。
 4. 在底部输入框里确认零件描述，点击「一键演示」，约 8–25 秒完成：生成模型 → 工艺路线 → 产线仿真回放 → 可行性报告。
    也可以单步点：生成模型 / 生成工序 / 运行仿真 / 生成报告；时间轴可暂停、拖拽、调倍速。
 5. 关闭应用窗口即停止所有本地服务并退出。
@@ -205,6 +205,9 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 - 中间：3D 视口（零件预览 / 产线回放）与底部回放时间轴。
 - 右侧：对话 / KPI / 工序 / 记录 四个标签页。「对话」像聊天一样实时显示 AI 的生成过程：思考 → 大模型流式写脚本 → 静态检查 → 沙箱执行导出 → （失败自动重试）→ 结果卡片；随后继续显示工序、仿真与可行性结论。
 - 生成过程中，3D 视口会播放「GENERATING PART」动画（等距 CAD 线框逐线绘制、极细扫描弧、实时滚动的代码、五段进度与计时），生成完成后自动切换到 STL 预览。
+- 示例菜单包含 6 种零件：方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座；支持复杂多特征零件，并自动按零件类型选择不同工艺与设备（回转体走「数控车削单元」：CNC Lathe / CNC Boring Unit；棱柱体走「立式加工中心单元」：CNC Machining Center / Radial Drilling Machine / Deburring Bench / Vision Inspection Station）。
+- 工程图：在对话的建模结果卡片或「记录」页点击「查看工程图」，可预览 A4 · 第三角投影工程图（FRONT / TOP / RIGHT / ISO 四视图 + 尺寸 + 标题栏），并可下载 DXF（AutoCAD / LibreCAD / QCAD / FreeCAD / SolidWorks 等可打开）与 SVG。
+- 产线回放为写实工业场景：不同工序对应不同机床模型（加工中心、数控车床、摇臂钻、镗床、去毛刺台、视觉检测门架等）、输送线、安全围栏、原料区 / 成品区、三色堆叠灯与真实零件网格。
 - 设置（左下角）：通用（默认工件数量、仿真种子）、模型（LLM 模式 / Base URL / 模型 / API Key）、关于。
 - 「打开 HTML 报告」会在系统默认浏览器里打开可打印的报告页；「下载 JSON」保存到系统“下载”文件夹。
 - 不要删除窗口目录里的 runtime、sim、backend 文件夹；data 目录是运行数据（SQLite、生成的 STL/STEP、日志），可随时删除重置。
@@ -220,10 +223,10 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 方式 A：点击左下角「设置 → 模型」，填 Base URL / 模型名称 / API Key 并保存（只存在本机 data 目录的 SQLite，不会回显）。
 方式 B：把 config.env.example 复制为 config.env，填 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL 后重启本程序。
 支持任意 OpenAI 兼容端点：智谱 GLM、DeepSeek、OpenAI、Moonshot、通义千问、Ollama、vLLM 等。
-LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（10–15 秒超时）；失败最多重试 3 次，仍失败回退缓存脚本。
+LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（后台默认 30 秒超时，桌面版 45 秒，含工程图导出）；失败最多重试 3 次，仍失败回退缓存脚本。
 
 【常见问题】
-- 窗口一直停在启动画面：查看 data\logs\backend.log 或 launcher.log；点「重试」；首次运行杀毒软件扫描可能多等几秒。
+- 加载弹窗一直停留：查看 data\logs\backend.log 或 launcher.log；点「重试」；首次运行杀毒软件扫描可能多等几秒。
 - 提示“内嵌界面初始化失败”：精简版 Windows 可能缺少 WebView2 运行时，应用会自动回退到系统浏览器打开同一界面；安装 Microsoft Edge WebView2 Runtime 后点「重试」即可恢复窗口内显示。
 - 启动失败：查看 data\logs\backend.log 或 launcher.log；点「重试」重新启动服务。
 - 杀毒软件误报：应用是未签名的自编译桌面包（.NET WinForms + WebView2）；选择允许即可，或用备用 start-cli.bat。

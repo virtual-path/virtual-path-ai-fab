@@ -168,6 +168,13 @@ def main() -> int:
     except Exception as exc:  # pragma: no cover - environment problem
         _write_result(result_path, {"ok": False, "error": f"build123d import failed: {exc}"})
         return 0
+    try:
+        from drawing import export_engineering_drawing
+    except Exception as exc:  # pragma: no cover - environment problem
+        export_engineering_drawing = None  # type: ignore[assignment]
+        drawing_import_error: str | None = f"drawing module import failed: {exc}"
+    else:
+        drawing_import_error = None
 
     _install_restrictions(out_dir)
     safe_builtins = _restricted_builtins()
@@ -212,7 +219,26 @@ def main() -> int:
             "stl_bytes": os.path.getsize(stl_path),
             "step_bytes": os.path.getsize(step_path),
         }
-        _write_result(result_path, {"ok": True, "params": params, "metrics": metrics})
+        # Engineering drawing (DXF + SVG) is best-effort: a drawing failure must
+        # never fail the CAD run.
+        drawing_info = None
+        drawing_error = drawing_import_error
+        if export_engineering_drawing is not None:
+            try:
+                drawing_info = export_engineering_drawing(part, out_dir, part_name=params.get("shape") or "part")
+            except Exception as exc:  # noqa: BLE001 - drawing is optional
+                drawing_error = f"{type(exc).__name__}: {exc}"[:300]
+                for name in ("drawing.dxf", "drawing.svg"):
+                    try:
+                        os.remove(os.path.join(out_dir, name))
+                    except OSError:
+                        pass
+        payload = {"ok": True, "params": params, "metrics": metrics}
+        if drawing_info is not None:
+            payload["drawing"] = drawing_info
+        if drawing_error:
+            payload["drawing_error"] = drawing_error
+        _write_result(result_path, payload)
         return 0
     except BaseException:  # noqa: BLE001 - convert every failure into a JSON traceback
         _write_result(result_path, {"ok": False, "error": _clean_error(traceback.format_exc(), out_dir, script_path)})

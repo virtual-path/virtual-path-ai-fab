@@ -25,6 +25,9 @@ class CadRunResult:
     metrics: dict[str, Any] = field(default_factory=dict)
     stl_url: str | None = None
     step_url: str | None = None
+    drawing_dxf_url: str | None = None
+    drawing_svg_url: str | None = None
+    drawing_error: str | None = None
     duration_ms: int = 0
 
 
@@ -148,6 +151,22 @@ def run_cad_script(script: str, task_id: str, tag: str, settings: Settings) -> C
     shutil.copyfile(stl_src, final_dir / "part.stl")
     shutil.copyfile(step_src, final_dir / "part.step")
 
+    # Engineering drawing (DXF + SVG) is optional: publish whichever files the
+    # worker produced and carry any drawing error without failing the CAD run.
+    drawing = payload.get("drawing") if isinstance(payload.get("drawing"), dict) else None
+    drawing_error = payload.get("drawing_error") if isinstance(payload.get("drawing_error"), str) else None
+    produced: dict[str, str | None] = {"dxf": None, "svg": None}
+    for kind, filename in (("dxf", "drawing.dxf"), ("svg", "drawing.svg")):
+        src = out_dir / filename
+        dst = final_dir / filename
+        if src.is_file() and src.stat().st_size > 0:
+            shutil.copyfile(src, dst)
+            produced[kind] = f"/files/{task_id}/final/{filename}"
+        else:
+            dst.unlink(missing_ok=True)  # drop a stale drawing from an earlier run of this task
+    if drawing is not None and not (produced["dxf"] and produced["svg"]) and not drawing_error:
+        drawing_error = "drawing files were not produced"
+
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
     return CadRunResult(
@@ -156,5 +175,8 @@ def run_cad_script(script: str, task_id: str, tag: str, settings: Settings) -> C
         metrics=metrics,
         stl_url=f"/files/{task_id}/final/part.stl",
         step_url=f"/files/{task_id}/final/part.step",
+        drawing_dxf_url=produced["dxf"],
+        drawing_svg_url=produced["svg"],
+        drawing_error=drawing_error,
         duration_ms=_elapsed_ms(),
     )

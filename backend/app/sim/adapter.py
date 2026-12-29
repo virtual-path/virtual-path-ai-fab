@@ -94,15 +94,25 @@ def build_scenario(
 ) -> dict[str, Any]:
     """Build a Scenario v1 document for `normalized_steps` (see `normalize_steps`)."""
     horizon = estimate_horizon(normalized_steps, workpieces)
+    templates = [
+        template_for(step["op"], ng_rate=ng_rate if step["op"] == "inspect" else None)
+        for step in normalized_steps
+    ]
     stations: list[dict[str, Any]] = []
+    x = 0.0
     for index, step in enumerate(normalized_steps):
-        is_inspect = step["op"] == "inspect"
-        template = template_for(step["op"], ng_rate=ng_rate if is_inspect else None)
+        template = templates[index]
+        if index > 0:
+            prev = templates[index - 1]
+            # Keep consecutive footprints apart by at least max(clearanceA, clearanceB) so larger
+            # equipment (e.g. CNC lathe / boring station, 2600 mm wide) still passes sim rule LAYOUT.
+            gap = (prev["footprint"][0] + template["footprint"][0]) / 2.0 + max(prev["clearance"], template["clearance"])
+            x += max(STATION_SPACING_MM, gap)
         stations.append({
             "id": step["station"],
             "name": f"{step['station']} {step['name']}"[:200],
             "modelId": template["model_id"],
-            "transform": {"pos": [index * STATION_SPACING_MM, 0, 0], "rotY": 0},
+            "transform": {"pos": [x, 0, 0], "rotY": 0},
             "footprint": {"size": list(template["footprint"]), "clearance": template["clearance"]},
             "process": {"cycleTime": template["cycle_time"], "scrapRate": template["scrap_rate"]},
             "buffer": {"in": {"capacity": template["buffer_in"]}, "out": {"capacity": template["buffer_out"]}},

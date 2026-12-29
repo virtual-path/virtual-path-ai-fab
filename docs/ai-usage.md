@@ -79,7 +79,7 @@ in the sandbox described below.
    `remove`, `environ`, …); dunder attributes/names banned; script ≤ 20 KB.
 2. Isolated child process — `python -I`, rebuilt environment with no secrets
    (temp/home directories point inside the per-attempt output directory),
-   timeout `CAD_TIMEOUT_S` (default 10 s).
+   timeout `CAD_TIMEOUT_S` (default 30 s; the desktop launcher passes 45 s).
 3. CPython audit hook — blocks subprocess/network events and writes outside
    the output directory.
 4. Restricted builtins plus an import whitelist that only allows

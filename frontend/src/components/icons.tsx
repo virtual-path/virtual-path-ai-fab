@@ -178,6 +178,55 @@ export const IconDrill = makeIcon(
   </>,
 );
 
+// Lathe / turning: stepped workpiece between centers with a cutting tool.
+export const IconLathe = makeIcon(
+  <>
+    <path d="M2.5 12h2.5M19 12h2.5" />
+    <rect x="5" y="8.5" width="4.4" height="7" rx="1" />
+    <rect x="9.4" y="9.5" width="4.6" height="5" rx="1" />
+    <path d="M14 12h5" />
+    <path d="m13.2 16 4.4-2.3 1.5 2.3-4.4 2.3Z" />
+  </>,
+);
+
+// Boring: outer bore wall, inner bore and crosshair ticks.
+export const IconBore = makeIcon(
+  <>
+    <circle cx="12" cy="12" r="7.8" />
+    <circle cx="12" cy="12" r="3.1" />
+    <path d="M12 2v2.2M12 19.8V22M2 12h2.2M19.8 12H22" />
+  </>,
+);
+
+// Sawing: toothed blade.
+export const IconSaw = makeIcon(
+  <>
+    <circle cx="12" cy="12" r="4" />
+    <circle cx="12" cy="12" r="1.2" />
+    <path d="M12 3v2.4M12 18.6V21M3 12h2.4M18.6 12H21M5.6 5.6 7.3 7.3M16.7 16.7l1.7 1.7M18.4 5.6 16.7 7.3M7.3 16.7l-1.7 1.7" />
+  </>,
+);
+
+// Machine tool (enclosure + spindle) used for equipment chips.
+export const IconMachine = makeIcon(
+  <>
+    <path d="M3 20h18" />
+    <rect x="4" y="11" width="16" height="6.2" rx="1.4" />
+    <path d="M7.5 11V6.2A1.7 1.7 0 0 1 9.2 4.5h5.6a1.7 1.7 0 0 1 1.7 1.7V11" />
+    <path d="M12 7.2V10" />
+    <path d="M6 20v-2.8M18 20v-2.8" />
+  </>,
+);
+
+// Engineering drawing sheet: views + title block lines.
+export const IconDrawing = makeIcon(
+  <>
+    <rect x="3" y="3.5" width="18" height="17" rx="2.2" />
+    <circle cx="9.6" cy="10.2" r="2.8" />
+    <path d="M14.5 8h3.5M14.5 12.2h3.5M6.5 17h11" />
+  </>,
+);
+
 export const IconEye = makeIcon(
   <>
     <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" />

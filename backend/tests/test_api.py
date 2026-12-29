@@ -31,6 +31,14 @@ def test_full_offline_pipeline(client):
     assert stl.status_code == 200 and len(stl.content) > 100
     step = client.get(gen["step_url"])
     assert step.status_code == 200 and len(step.content) > 100
+    # engineering drawing (DXF + SVG) is exported and served next to STL/STEP
+    assert gen["drawing_dxf_url"] == f"/files/{task_id}/final/drawing.dxf"
+    assert gen["drawing_svg_url"] == f"/files/{task_id}/final/drawing.svg"
+    assert gen["drawing_error"] is None
+    dxf = client.get(gen["drawing_dxf_url"])
+    assert dxf.status_code == 200 and len(dxf.content) > 1000 and "SECTION" in dxf.text
+    svg = client.get(gen["drawing_svg_url"])
+    assert svg.status_code == 200 and "<svg" in svg.text and "viewBox" in svg.text
 
     # report before simulation -> 409
     assert client.get(f"/api/report/{task_id}").status_code == 409
@@ -39,8 +47,11 @@ def test_full_offline_pipeline(client):
     response = client.post("/api/process", json={"params": gen["params"], "task_id": task_id})
     assert response.status_code == 200
     plan = response.json()
+    assert plan["family"] == "prismatic"
+    assert plan["family_label"] == "棱柱件 · 立式加工中心单元"
     assert [s["op"] for s in plan["steps"]] == ["mill", "drill", "deburr", "inspect"]
     assert [s["station"] for s in plan["steps"]] == ["S1", "S2", "S3", "S4"]
+    assert all(s["equipment"]["name"] and s["equipment"]["model_id"] for s in plan["steps"])
 
     # 3) simulate: sim is unreachable in tests -> local fallback
     response = client.post(
@@ -69,11 +80,47 @@ def test_full_offline_pipeline(client):
     assert report["simulation"]["trace_event_count"] == len(sim["trace"])
     assert len(report["simulation"]["ng_events"]) == report["simulation"]["kpi"]["scrap_units"]
     assert report["findings"] and report["suggestions"]
+    assert report["part"]["drawing_dxf_url"] == gen["drawing_dxf_url"]
+    assert report["part"]["drawing_svg_url"] == gen["drawing_svg_url"]
 
     html = client.get(f"/api/report/{task_id}?format=html")
     assert html.status_code == 200
     assert "text/html" in html.headers["content-type"]
     assert "可行性报告" in html.text and task_id in html.text
+    assert gen["drawing_dxf_url"] in html.text and gen["drawing_svg_url"] in html.text
+    assert "工程图" in html.text
+
+
+def test_bushing_cache_pipeline_uses_rotational_lathe_cell(client):
+    gen = client.post("/api/generate", json={"prompt": "圆柱轴套，外径 50mm，内径 25mm，长 40mm"}).json()
+    assert gen["source"] == "fallback"
+    assert gen["params"]["shape"] == "bushing"
+    assert gen["drawing_dxf_url"] == f"/files/{gen['task_id']}/final/drawing.dxf"
+    assert gen["drawing_svg_url"] == f"/files/{gen['task_id']}/final/drawing.svg"
+    assert gen["drawing_error"] is None
+    task_id = gen["task_id"]
+
+    plan = client.post("/api/process", json={"params": gen["params"], "task_id": task_id}).json()
+    assert plan["family"] == "rotational"
+    assert plan["family_label"] == "回转体 · 数控车削单元"
+    assert [s["op"] for s in plan["steps"]] == ["turn", "bore", "deburr", "inspect"]
+    assert [s["equipment"]["model_id"] for s in plan["steps"]] == [
+        "eq.cnc.lathe@1.5.0", "eq.cnc.bore@1.0.0", "eq.deburr.bench@1.0.0", "eq.vision.inspect@1.0.0",
+    ]
+    assert "CNC turning" in plan["summary"] and "Boring" in plan["summary"]
+
+    sim = client.post(
+        "/api/simulate",
+        json={"steps": plan["steps"], "workpieces": 6, "task_id": task_id, "seed": 42},
+    ).json()
+    assert sim["meta"]["source"] == "local-fallback"
+    assert [s["op"] for s in sim["steps"]] == ["turn", "bore", "deburr", "inspect"]
+    assert sim["kpi"]["throughput_units"] + sim["kpi"]["scrap_units"] == 6
+    assert sim["kpi"]["bottleneck"] == "S1"
+
+    report = client.get(f"/api/report/{task_id}").json()
+    assert report["part"]["drawing_dxf_url"] == gen["drawing_dxf_url"]
+    assert report["part"]["drawing_svg_url"] == gen["drawing_svg_url"]
 
 
 def test_unknown_task_ids_return_404(client):

@@ -85,3 +85,26 @@ def test_html_report_escapes_prompt_injection():
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     assert "可行性报告" in html
     assert "可行" in html
+
+
+def test_report_part_includes_drawing_urls_and_html_links():
+    task = _task(ng_rate=0.0, throughput=10, scrap=0)
+    task["generate"]["drawing_dxf_url"] = "/files/tsk_report01/final/drawing.dxf"
+    task["generate"]["drawing_svg_url"] = "/files/tsk_report01/final/drawing.svg"
+    report = build_report(task)
+    assert report["part"]["drawing_dxf_url"] == "/files/tsk_report01/final/drawing.dxf"
+    assert report["part"]["drawing_svg_url"] == "/files/tsk_report01/final/drawing.svg"
+    assert report["part"]["stl_url"] == "/files/tsk_report01/final/part.stl"
+    html = render_report_html(report)
+    assert "工程图" in html
+    assert 'href="/files/tsk_report01/final/drawing.dxf"' in html
+    assert 'href="/files/tsk_report01/final/drawing.svg"' in html
+
+
+def test_report_part_drawing_urls_are_null_when_missing():
+    report = build_report(_task(ng_rate=0.0, throughput=10, scrap=0))
+    assert report["part"]["drawing_dxf_url"] is None
+    assert report["part"]["drawing_svg_url"] is None
+    html = render_report_html(report)
+    assert "Engineering drawing" not in html
+    assert "drawing.dxf" not in html

@@ -3,11 +3,14 @@
 import { useMemo, useState } from 'react';
 import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
 import type { GenerateAttempt, GenerateResponse } from '../types';
+import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
 import {
   IconCheck,
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconDownload,
+  IconDrawing,
 } from './icons';
 
 function AttemptRow({ attempt }: { attempt: GenerateAttempt }) {
@@ -52,12 +55,17 @@ function AttemptRow({ attempt }: { attempt: GenerateAttempt }) {
 export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
   const [copiedScript, setCopiedScript] = useState(false);
   const [copiedTask, setCopiedTask] = useState(false);
+  const [drawingOpen, setDrawingOpen] = useState(false);
 
   const isLlm = gen.source === 'llm';
   const scriptLines = useMemo(() => (gen.script ? gen.script.split('\n').length : 0), [gen.script]);
   const metrics = gen.metrics;
   const bbox = Array.isArray(metrics?.bbox_mm) && metrics.bbox_mm.length === 3 ? metrics.bbox_mm : null;
   const paramEntries = useMemo(() => Object.entries(gen.params ?? {}), [gen.params]);
+  const { dxfUrl, svgUrl } = pickDrawingUrls(gen);
+  const hasDrawing = !!(dxfUrl || svgUrl);
+  const drawingError =
+    typeof gen.drawing_error === 'string' && gen.drawing_error.trim() ? gen.drawing_error.trim() : '';
 
   const onCopyScript = async () => {
     const ok = await copyText(gen.script ?? '');
@@ -133,6 +141,51 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         </div>
       </div>
 
+      {hasDrawing ? (
+        <div className="gen-drawing">
+          <div className="sub-label">工程图</div>
+          <div className="gen-drawing-row">
+            <button
+              type="button"
+              className="drawing-btn primary"
+              onClick={() => setDrawingOpen(true)}
+              aria-haspopup="dialog"
+              title="在应用内预览工程图"
+            >
+              <IconDrawing size={13} /> 预览工程图
+            </button>
+            {dxfUrl ? (
+              <a
+                className="drawing-btn"
+                href={dxfUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 DXF 工程图文件"
+              >
+                <IconDownload size={12} /> 下载 DXF
+              </a>
+            ) : null}
+            {svgUrl ? (
+              <a
+                className="drawing-btn"
+                href={svgUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 SVG 工程图文件"
+              >
+                <IconDownload size={12} /> 下载 SVG
+              </a>
+            ) : null}
+          </div>
+        </div>
+      ) : drawingError ? (
+        <div className="gen-drawing-note" title={drawingError}>
+          工程图未生成
+        </div>
+      ) : null}
+
       {gen.attempts && gen.attempts.length > 0 ? (
         <div className="attempts">
           <div className="sub-label">生成尝试（{gen.attempts.length}）</div>
@@ -181,6 +234,15 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
           <pre className="code-block script-pre">{gen.script || '# (空脚本)'}</pre>
         </div>
       </details>
+
+      {drawingOpen ? (
+        <DrawingPreviewModal
+          svgUrl={svgUrl}
+          dxfUrl={dxfUrl}
+          taskId={gen.task_id}
+          onClose={() => setDrawingOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

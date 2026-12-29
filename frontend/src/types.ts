@@ -54,15 +54,26 @@ export interface GenerateResponse {
   model: string | null;
   metrics: GenerateMetrics;
   attempts: GenerateAttempt[];
+  /** Engineering drawing files served from /files/... (optional, newer backends). */
+  drawing_dxf_url?: string | null;
+  drawing_svg_url?: string | null;
+  /** Set when drawing export failed; the CAD artefacts above are still valid. */
+  drawing_error?: string | null;
 }
 
 // --- Process plan -----------------------------------------------------------
+
+export interface ProcessEquipment {
+  name?: string;
+  model_id?: string;
+}
 
 export interface ProcessStep {
   op: string;
   station: string;
   name: string;
   description: string;
+  equipment?: ProcessEquipment | null;
 }
 
 export interface ProcessRequest {
@@ -74,6 +85,10 @@ export interface ProcessResponse {
   steps: ProcessStep[];
   summary: string;
   rules: string[];
+  /** Part family driving the route, e.g. "rotational" | "prismatic". */
+  family?: string;
+  /** Human label, e.g. "回转体 · 数控车削单元". */
+  family_label?: string;
 }
 
 // --- Simulate ---------------------------------------------------------------
