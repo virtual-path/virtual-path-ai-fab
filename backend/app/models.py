@@ -30,6 +30,20 @@ class GenerateRequest(BaseModel):
         return value or None
 
 
+class EditRequest(BaseModel):
+    """POST /api/tasks/{task_id}/edit — transactional CAD / drawing edit request."""
+
+    kind: Literal["cad", "drawing"]
+    # kind="cad": partial patch of top-level PARAMS keys (JSON primitives) and/or a full
+    # script replacement and/or a material change.
+    params: dict[str, Any] | None = None
+    material: str | None = Field(default=None, max_length=64)
+    script: str | None = None
+    # kind="drawing": engineering drawing overrides (title_block / tech_requirements /
+    # general_notes / roughness / gdt) applied to the MBD model before re-export.
+    drawing: dict[str, Any] | None = None
+
+
 class ProcessRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     task_id: str | None = Field(default=None, max_length=64)

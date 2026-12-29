@@ -136,9 +136,22 @@ __all__ = [
     "validate_mbd",
     "normalize_date",
     "parse_tolerance",
+    "apply_drawing_overrides",
+    "ROUGHNESS_VALUES",
 ]
 
 MBD_VERSION = "1.0"
+
+ROUGHNESS_VALUES: tuple[str, ...] = ("Ra0.4", "Ra0.8", "Ra1.6", "Ra3.2", "Ra6.3", "Ra12.5", "Ra25")
+_GD_TOL_RE = re.compile(r"^(Ø)?([0-9]+(?:\.[0-9]+)?)$")
+_GD_LABELS_CN = {
+    "flatness": "平面度",
+    "parallelism": "平行度",
+    "perpendicularity": "垂直度",
+    "position": "位置度",
+    "runout": "圆跳动",
+    "concentricity": "同轴度",
+}
 
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -986,7 +999,7 @@ def _build_gdt(
 
 
 def _build_notes(features: dict[str, Any], family: str, material: dict[str, Any] | None,
-                 datums: list[dict[str, Any]]) -> list[str]:
+                 datums: list[dict[str, Any]], mass_kg: float | None = None) -> list[str]:
     surface = ""
     if isinstance(material, dict) and isinstance(material.get("name"), str) and material["name"].strip():
         name = material["name"].strip()
@@ -999,7 +1012,7 @@ def _build_notes(features: dict[str, Any], family: str, material: dict[str, Any]
             parts.append(heat)
         if hardness and hardness not in ("—", "-", "无") and "不热处理" not in heat:
             parts.append(f"硬度 {hardness}")
-        note1 = "材料：" + "；".join(parts)
+        note1 = "材料：" + "；".join(parts) + "。"
     else:
         note1 = "材料：45钢（GB/T 699），调质 220–250 HBW"
 
@@ -1027,7 +1040,10 @@ def _build_notes(features: dict[str, Any], family: str, material: dict[str, Any]
         note5 = f"各轴颈及内孔对{ref} 的圆跳动、同轴度应符合图样要求。"
     else:
         note5 = "以基准 A 面为装夹基准加工，未注垂直度、平行度按 GB/T 1184-K 执行。"
-    note6 = "零件加工后应清洗干净并防锈包装。"
+    if isinstance(mass_kg, (int, float)) and not isinstance(mass_kg, bool) and math.isfinite(float(mass_kg)) and mass_kg > 0:
+        note6 = f"零件加工后应清洗干净，防锈包装；重量约 {float(mass_kg):.2f} kg。"
+    else:
+        note6 = "零件加工后应清洗干净，防锈包装。"
     return [note1, note2, note3, note4, note5, note6]
 
 
@@ -1175,7 +1191,10 @@ def build_mbd(
     dimensions = _build_dimensions(features, family, params, face_by_id, cyl_by_id, hole_by_id, group_by_id)
     roughness = _build_roughness(features, family, datums, face_by_id, hole_by_id)
     gdt = _build_gdt(features, family, datums, face_by_id, cyl_by_id, hole_by_id)
-    notes = _build_notes(features, family, material_clean, datums)
+    notes = _build_notes(
+        features, family, material_clean, datums,
+        mass_kg=round(mass, 3) if mass is not None else None,
+    )
 
     assumptions: list[str] = []
     raw_assumptions = params.get("assumptions")
@@ -1197,6 +1216,11 @@ def build_mbd(
         "mass_kg": round(mass, 3) if mass is not None else None,
         "volume_mm3": volume_val,
         "bbox_mm": bbox_mm,
+        # Editable title-block identity (drawing overrides may replace these).
+        "designer": "Virtual Path AI-Fab",
+        "reviewer": "—",
+        "approver": "—",
+        "quantity": 1,
     }
 
     return {
@@ -1263,6 +1287,13 @@ def validate_mbd(mbd: Any) -> list[str]:
         sha = tr.get("geometry_sha256")
         if sha is not None and (not isinstance(sha, str) or not _HEX64.match(sha)):
             errors.append("traceability.geometry_sha256 必须为 64 位十六进制或 null")
+        if "quantity" in tr:
+            qty = tr.get("quantity")
+            if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1:
+                errors.append("traceability.quantity 必须为正整数")
+        for key in ("designer", "reviewer", "approver"):
+            if key in tr and (not isinstance(tr[key], str) or not tr[key].strip()):
+                errors.append(f"traceability.{key} 必须为非空字符串")
         sb = tr.get("step_bytes")
         if sb is not None and (isinstance(sb, bool) or not isinstance(sb, int) or sb <= 0):
             errors.append("traceability.step_bytes 必须为正整数或 null")
@@ -1479,3 +1510,138 @@ def validate_mbd(mbd: Any) -> list[str]:
         errors.append("pmi.assumptions 必须为字符串列表")
 
     return errors
+
+
+# --------------------------------------------------------------------------- drawing overrides
+
+
+def _valid_iso_date(value: Any) -> str | None:
+    """Return normalised YYYY-MM-DD when real, non-placeholder and not in the future."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not _DATE_RE.match(text):
+        return None
+    try:
+        parsed = date.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.year < 2000 or parsed > date.today():
+        return None
+    return parsed.isoformat()
+
+
+def _normalize_tolerance_text(value: Any, characteristic: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("tolerance_text 必须为字符串")
+    text = value.strip()
+    for symbol in ("⌀", "∅", "Φ", "φ", "ϕ", "ø"):
+        text = text.replace(symbol, "Ø")
+    match = _GD_TOL_RE.match(text)
+    if not match:
+        raise ValueError(f"形位公差公差值格式非法: {value!r}")
+    try:
+        number = float(match.group(2))
+    except ValueError:
+        raise ValueError(f"形位公差公差值格式非法: {value!r}") from None
+    if not math.isfinite(number) or number < 0.001:
+        raise ValueError(f"形位公差公差值必须为 ≥ 0.001 的正数: {value!r}")
+    if match.group(1) and characteristic not in ("position", "concentricity"):
+        raise ValueError(f"形位公差特征 {characteristic!r} 不支持 Ø 前缀")
+    return ("Ø" if match.group(1) else "") + match.group(2)
+
+
+def apply_drawing_overrides(mbd: dict[str, Any], overrides: Any) -> dict[str, Any]:
+    """Apply validated drawing overrides onto an MBD model in place (before validate/drawing).
+
+    Raises ValueError when an override is malformed (server-side validation normally
+    catches these first; the worker re-checks so a hand-written edit_overrides.json can
+    never produce a silently inconsistent sheet).
+    """
+    if not isinstance(mbd, dict) or not isinstance(overrides, dict) or not overrides:
+        return mbd
+    tr = mbd.get("traceability")
+    if not isinstance(tr, dict):
+        tr = {}
+        mbd["traceability"] = tr
+    pmi = mbd.get("pmi")
+    if not isinstance(pmi, dict):
+        pmi = {}
+        mbd["pmi"] = pmi
+
+    tb = overrides.get("title_block")
+    if isinstance(tb, dict):
+        pn = tb.get("part_name")
+        if isinstance(pn, str) and pn.strip():
+            tr["part_name"] = " ".join(pn.split())
+        for key in ("designer", "reviewer", "approver"):
+            if key in tb:
+                value = tb[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"title_block.{key} 必须为非空字符串")
+                tr[key] = " ".join(value.split())
+        if "quantity" in tb:
+            qty = tb["quantity"]
+            if isinstance(qty, bool) or not isinstance(qty, int) or qty < 1 or qty > 999:
+                raise ValueError(f"title_block.quantity 非法: {qty!r}")
+            tr["quantity"] = qty
+        if "date" in tb:
+            normalized = _valid_iso_date(tb["date"])
+            if normalized is None:
+                raise ValueError(f"title_block.date 非法: {tb.get('date')!r}")
+            tr["generated_at"] = normalized
+
+    tech = overrides.get("tech_requirements")
+    if tech is not None:
+        if not isinstance(tech, list):
+            raise ValueError("tech_requirements 必须为列表")
+        notes = [" ".join(item.split()) for item in tech if isinstance(item, str) and item.strip()]
+        if not notes:
+            raise ValueError("tech_requirements 不能为空")
+        pmi["notes"] = notes
+
+    gn = overrides.get("general_notes")
+    if isinstance(gn, dict):
+        target = pmi.get("general_notes")
+        if not isinstance(target, dict):
+            target = {}
+            pmi["general_notes"] = target
+        for key in ("roughness", "linear_tolerance", "geometric_tolerance"):
+            if key in gn:
+                value = gn[key]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"general_notes.{key} 必须为非空字符串")
+                target[key] = " ".join(value.split())
+
+    rough_ov = overrides.get("roughness")
+    if isinstance(rough_ov, list) and rough_ov:
+        rough = pmi.get("roughness") if isinstance(pmi.get("roughness"), list) else []
+        by_id = {r.get("id"): r for r in rough if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        for item in rough_ov:
+            if not isinstance(item, dict):
+                continue
+            rid, value = item.get("id"), item.get("value")
+            if not isinstance(rid, str) or rid not in by_id:
+                continue
+            if not isinstance(value, str) or value.strip() not in ROUGHNESS_VALUES:
+                raise ValueError(f"roughness[{rid}] 值非法: {value!r}")
+            by_id[rid]["value"] = value.strip()
+
+    gdt_ov = overrides.get("gdt")
+    if isinstance(gdt_ov, list) and gdt_ov:
+        gdt = pmi.get("gdt") if isinstance(pmi.get("gdt"), list) else []
+        by_id = {t.get("id"): t for t in gdt if isinstance(t, dict) and isinstance(t.get("id"), str)}
+        for item in gdt_ov:
+            if not isinstance(item, dict):
+                continue
+            tid, text = item.get("id"), item.get("tolerance_text")
+            if not isinstance(tid, str) or tid not in by_id:
+                continue
+            entry = by_id[tid]
+            characteristic = str(entry.get("characteristic") or "")
+            normalized = _normalize_tolerance_text(text, characteristic)
+            entry["tolerance"] = normalized
+            cn = _GD_LABELS_CN.get(characteristic)
+            if cn:
+                entry["label"] = f"{cn} {normalized}"
+    return mbd

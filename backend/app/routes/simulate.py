@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import Settings, get_settings
+from app.edits import drawing_gate_block_reason
 from app.models import SimulateRequest
 from app.sim.adapter import simulate
 from app.storage import create_task, get_task, init_db, save_task_stage
@@ -19,8 +20,13 @@ def run_simulation(req: SimulateRequest, settings: Settings = Depends(get_settin
     init_db(settings.db_path)
 
     if req.task_id:
-        if get_task(settings.db_path, req.task_id) is None:
+        task = get_task(settings.db_path, req.task_id)
+        if task is None:
             raise HTTPException(status_code=404, detail=f"task not found: {req.task_id}")
+        # Line playback simulation requires the task's CAD + engineering drawing to pass QA.
+        blocked = drawing_gate_block_reason(task)
+        if blocked:
+            raise HTTPException(status_code=409, detail=blocked)
         task_id = req.task_id
     else:
         task_id = create_task(settings.db_path, "")["id"]

@@ -170,6 +170,30 @@ chunks/multi-line data, and automatically escalates the token budget
 (`max_tokens` → `min(8192, max(4096, budget×2))`) for the next attempt when an
 attempt failed with reasoning-only/empty content.
 
+### Revision, edit and drawing-view fields (round 3, additive)
+
+Normal generate / SSE `result` / saved task payloads also include:
+
+- `"revision": "A"` — drawing revision letter (Excel-style bump on each
+  successful edit: `A → B → … → Z → AA → AB …`).
+- `"edit_history": []` — one entry per successful edit:
+  `{"revision": "B", "kind": "cad"|"drawing", "at": "<ISO-8601 UTC>", "changes": {...}}`.
+- `"edit": null` (or the latest history entry).
+- `"drawing_views": [{"id": "main", "label": "主视图", "cell": [x0, y0, x1, y1]}, ...]`
+  — the truthful view cells on the A4 sheet in mm (origin bottom-left, 297×210)
+  from the drawing manifest (`main`, `section` = `A—A 剖视图`, `left` = `左视图`,
+  `iso` = `轴测图`); `[]` when the drawing was blocked/not produced. Used by the
+  UI to render per-view crops of the SVG.
+- `"drawing_edit": {` compact editable drawing model built from the drawn sheet
+  + MBD — `title_block` (`part_name`, `drawing_number`, `revision`, `material`,
+  `scale`, `quantity`, `mass_kg`, `date`, `projection: "first_angle"`,
+  `unit: "mm"`, `designer`, `reviewer`, `approver`), `tech_requirements`
+  (actually drawn lines), `general_notes` (`roughness`, `linear_tolerance`,
+  `geometric_tolerance`), `roughness` (`[{id: "R-01", value: "Ra1.6", target, label?}]`),
+  `gdt` (`[{id: "T-01", characteristic, tolerance_text, datums}]`), `views`
+  (same as `drawing_views`) `}` or `null` when no drawing. The UI editors read
+  and patch these fields through §13.
+
 ## 3. Process plan — `POST /api/process`
 
 Request:
@@ -179,7 +203,11 @@ Request:
   "task_id": "tsk_ab12cd34ef" }
 ```
 
-`task_id` is optional; when present the plan is stored on the task.
+`task_id` is optional; when present the plan is stored on the task and the
+request is **gated by the CAD + drawing QA requirement**: the task must have
+a generate payload with no `drawing_error` and `drawing_qa.publishable == true`.
+Otherwise the endpoint returns `409 {"detail": "CAD 与工程图尚未通过 QA 门禁，请先完成建模/工程图修正并通过 QA，再确认是否验证产线回放"}`.
+Stateless calls without `task_id` are not gated.
 
 Response `200`:
 
@@ -243,6 +271,10 @@ Request:
 
 `task_id` is optional (a new task is created if omitted so a report can still
 be requested). `seed` defaults to `42`. `workpieces` is 1..100 (default 10).
+When `task_id` is present, the same CAD + drawing QA gate as `/api/process`
+applies: a task whose generate payload is missing `drawing_qa`, has
+`publishable != true`, or has a non-empty `drawing_error` returns `409` with
+the same detail string. Stateless calls without `task_id` stay allowed.
 
 Response `200`:
 
@@ -327,6 +359,8 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
     "drawing_dxf_url": ".../final/drawing.dxf", "drawing_svg_url": ".../final/drawing.svg",
     "drawing_pdf_url": ".../final/drawing.pdf", "drawing_qa_url": ".../final/drawing_qa.json",
     "mbd_url": ".../final/mbd.json",
+    "revision": "A",
+    "edit_history_count": 0,
     "material": { "id": "45", "name": "45钢", "standard": "GB/T 699-2015", "source": "default" },
     "mass_kg": 0.969,
     "assumptions": [],
@@ -353,6 +387,9 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
 }
 ```
 
+- `part.revision` / `part.edit_history_count` were added in round 3 (latest
+  drawing revision and number of successful edits); HTML shows `版本 X` /
+  `已编辑 N 次` chips and adds a finding when the part was edited.
 - `part.material` / `part.mass_kg` / `part.assumptions` were added in round 2;
   legacy payloads default to 45钢 and derive mass from `volume_mm3`.
 - `part.drawing_pdf_url`, `part.drawing_qa_url`, `part.mbd_url` and
@@ -994,3 +1031,111 @@ attempts reconstructed from the DB `attempts` table + saved generate payload,
 `raw_reply`/`messages` are `null`, and the Markdown report notes that the
 original stream/replies were not recorded. Regenerating an existing task
 starts a fresh trace for the latest generation.
+
+## 13. CAD / drawing editing, revisions and the line-validation gate
+
+### `POST /api/tasks/{task_id}/edit`
+
+Request (`EditRequest`, all fields except `kind` optional):
+
+```json
+// kind="cad": parametric PARAMS patch and/or material and/or full script replacement
+{ "kind": "cad", "params": { "size_mm": 160.0 }, "material": "6061" }
+{ "kind": "cad", "script": "from build123d import *\nPARAMS = {...}\n..." }
+
+// kind="drawing": annotation/title-block overrides only (geometry unchanged)
+{ "kind": "drawing", "drawing": {
+    "title_block": { "part_name": "电机安装底板", "designer": "张工", "reviewer": "李工",
+                     "approver": "王工", "quantity": 2, "date": "2026-12-30" },
+    "tech_requirements": ["材料：6061-T6 铝合金（GB/T 3191-2019）；…", "…", "…", "…"],
+    "general_notes": { "roughness": "其余 Ra6.3", "linear_tolerance": "GB/T 1804-m",
+                       "geometric_tolerance": "GB/T 1184-K" },
+    "roughness": [ { "id": "R-01", "value": "Ra1.6" } ],
+    "gdt": [ { "id": "T-01", "tolerance_text": "0.02" } ]
+} }
+```
+
+Response `200`: a complete updated generate payload (all §2 / §11 fields,
+`drawing_dxf_url`, `drawing_svg_url`, `drawing_pdf_url`, `drawing_qa_url`,
+`mbd_url`, compact `drawing_qa`, `material`, `assumptions`, `metrics`,
+`attempts`, plus `revision`, `edit`, `edit_history`, `drawing_views`,
+`drawing_edit`) and an appended attempt `{"source": "edit", "ok": true, ...}`.
+`source` / `model` / `retries` stay those of the underlying script.
+
+#### `kind="cad"`
+
+- **`params`**: partial patch of *existing top-level keys* of the script's
+  literal `PARAMS = {...}` dict. The server rewrites only that dict literal via
+  AST source surgery (UTF-8 byte offsets, Python literals incl. `True/False/None`,
+  rest of the script preserved); unknown keys, `shape` edits, non-JSON values
+  (`NaN`/`Inf`), nested params+script or empty changes → `422`. If `PARAMS` is
+  not a literal dict → `422` (`请使用脚本编辑`).
+- **`material`**: material id/name/alias (`45`, `6061`, …); empty string
+  re-detects from the prompt. Resolution: `material` field → `params.material`
+  → prompt; the resolved name is written into `PARAMS["material"]` and used for
+  MBD/drawing/QA/mass. Source of material in the response is resolved again
+  (`selected`/`detected`/`default`).
+- **`script`**: full replacement build123d script (advanced code edit); runs the
+  static AST whitelist first and then the sandbox; `params`/`material`/`shape`
+  from the new script drive MBD/drawing/QA.
+- Each CAD edit re-runs the full sandbox pipeline (STL/STEP + MBD/PMI + GB
+  drawing + PDF + DFM + QA gate) and bumps the revision. CAD edits regenerate
+  drawing customizations from defaults (custom title/tech/annotations are not
+  carried across geometry edits).
+- `edit.changes` summary: `{"params_changed": {"size_mm": [120.0, 160.0]}, "material": ["45钢", "6061-T6 铝合金"], "script_edited": false}`.
+
+#### `kind="drawing"`
+
+- Geometry, material, STL/STEP bytes, geometry SHA-256 and drawing number stay
+  identical; only drawing metadata/annotations change and the drawing, PDF, MBD
+  and QA report are re-exported from the same part.
+- Override schema (validated against the task's current `drawing_edit`):
+  - `title_block`: only `part_name`, `designer`, `reviewer`, `approver`
+    (non-empty strings ≤ 60), `quantity` (int 1..999), `date` (`YYYY-MM-DD`,
+    real date ≥ 2000 and ≤ today; also updates MBD `traceability.generated_at`).
+    `drawing_number`, `material`, `scale`, `mass`, `revision`, `projection`,
+    `unit` are read-only.
+  - `tech_requirements`: 1..10 non-empty lines ≤ 300 chars replacing
+    `mbd.pmi.notes`. The QA check requires ≥ 4 lines including the material
+    name, `GB/T 1804`, `GB/T 1184`, and `去毛刺` or `不得有划伤`; otherwise the
+    edit is rejected by the QA gate.
+  - `general_notes`: keys `roughness` (`其余 Ra…`), `linear_tolerance`,
+    `geometric_tolerance` (non-empty ≤ 60).
+  - `roughness`: `[{id, value}]` matched to `drawing_edit.roughness` ids
+    (`R-01…`); values limited to `Ra0.4, Ra0.8, Ra1.6, Ra3.2, Ra6.3, Ra12.5, Ra25`.
+  - `gdt`: `[{id, tolerance_text}]` matched to `drawing_edit.gdt` ids (`T-01…`);
+    format positive number ≥ 0.001 (`0.05`) or `Ø<positive>` for
+    `position`/`concentricity` (`Ø0.2`).
+- The request patch is merged onto the current drawing overrides, so repeated
+  drawing edits accumulate. A new revision is assigned and `edit.changes`
+  lists only actual differences (`{"title_block": {"designer": ["Virtual Path AI-Fab", "张工"]}, "tech_requirements_changed": true, "general_notes": {...}, "roughness": {"R-01": ["Ra3.2", "Ra1.6"]}, "gdt": {...}}`).
+
+#### Transactional semantics & errors
+
+- Every edit runs into a fresh attempt directory (`files/<task>/e<n>/`) with
+  `publish=False`; only when the worker succeeds, the QA gate is `publishable`
+  and all artifacts exist are they copied into `final/` and the task's generate
+  payload updated (revision/history bumped, prompt unchanged, `process` and
+  `simulate` stages cleared). Any failure removes the attempt dir and leaves
+  the previous `final/` artifacts, task payload and revision untouched.
+- Errors: `404 {"detail": "task not found"}`; `409 {"detail": "任务还没有可编辑的 CAD 结果"}` when
+  the task has no generate payload/script; `422 {"detail": "<Chinese message>"}`
+  for validation/static rejects/CAD errors/QA gate failures (e.g.
+  `工程图 QA 门禁未通过，编辑未生效：HOLE-CALLOUTS…`, or
+  `脚本校验未通过（ScriptRejected）：…`); Pydantic request shape errors use
+  FastAPI's standard 422 `detail` list.
+- After an edit, old `process`/`simulate` results are cleared and the line
+  validation gate must be passed again (re-confirm line playback).
+
+### Line-validation gate (CAD + drawing must satisfy requirements)
+
+- `POST /api/process` and `POST /api/simulate` with a `task_id` require the
+  task's generate payload to have `drawing_error` empty/null and
+  `drawing_qa.publishable == true` (all 14 QA checks + DFM severity/media
+  artifacts passed). Otherwise → `409 {"detail": "CAD 与工程图尚未通过 QA 门禁，请先完成建模/工程图修正并通过 QA，再确认是否验证产线回放"}`.
+  Tasks without a generate payload or without `drawing_qa` (legacy) also 409.
+- The user explicitly confirms “是否验证产线回放” in the UI after generation:
+  `一键演示` stops after CAD + drawing QA; the choice card (“验证产线回放” /
+  “暂不验证” / “编辑参数” / “编辑图纸”) drives whether `/api/process` →
+  `/api/simulate` → report and line playback run. Stateless API calls without
+  `task_id` remain allowed.

@@ -95,6 +95,72 @@ export interface DrawingQA {
   publishable?: boolean;
 }
 
+/** One named view region on the A4 landscape sheet (sheet mm, origin bottom-left). */
+export interface DrawingViewInfo {
+  id: string;
+  label: string;
+  /** [x0, y0, x1, y1] in sheet mm with origin at the bottom-left (sheet 297 × 210). */
+  cell: [number, number, number, number];
+}
+
+/** Editable title block fields of the engineering drawing. */
+export interface DrawingTitleBlock {
+  part_name?: string;
+  drawing_number?: string;
+  revision?: string;
+  material?: string;
+  scale?: string;
+  quantity?: number;
+  mass_kg?: number | null;
+  date?: string;
+  projection?: string;
+  unit?: string;
+  designer?: string;
+  reviewer?: string;
+  approver?: string;
+}
+
+/** Structured editable drawing model returned by newer backends (`drawing_edit`). */
+export interface DrawingEditModel {
+  title_block: DrawingTitleBlock;
+  tech_requirements: string[];
+  general_notes: {
+    roughness?: string;
+    linear_tolerance?: string;
+    geometric_tolerance?: string;
+  };
+  roughness: { id: string; value: string; target?: string; label?: string }[];
+  gdt: { id: string; characteristic?: string; tolerance_text?: string; datums?: string[] }[];
+  views: DrawingViewInfo[];
+}
+
+/** One entry of the revision history maintained by the backend edit endpoint. */
+export interface EditHistoryEntry {
+  revision: string;
+  kind: 'cad' | 'drawing' | string;
+  at: string;
+  changes?: Record<string, unknown>;
+}
+
+/** POST /api/tasks/{task_id}/edit request body. */
+export interface EditRequest {
+  kind: 'cad' | 'drawing';
+  /** kind = "cad": partial PARAMS overrides (rejects shape changes). */
+  params?: Record<string, unknown>;
+  /** kind = "cad": material id / name override. */
+  material?: string;
+  /** kind = "cad": full build123d script override (advanced). */
+  script?: string;
+  /** kind = "drawing": partial drawing edits; omitted sections stay unchanged. */
+  drawing?: {
+    title_block?: Partial<DrawingTitleBlock>;
+    tech_requirements?: string[];
+    general_notes?: Record<string, string>;
+    roughness?: { id: string; value: string }[];
+    gdt?: { id: string; tolerance_text: string }[];
+  };
+}
+
 export interface GenerateResponse {
   task_id: string;
   prompt: string;
@@ -124,6 +190,16 @@ export interface GenerateResponse {
   material?: MaterialInfo | null;
   /** Short Chinese notes on missing / ambiguous / contradictory specs (empty for fallback runs). */
   assumptions?: string[];
+  /** Drawing revision letter ("A", "B", …) bumped by every successful edit (optional; legacy = A). */
+  revision?: string;
+  /** Revision history recorded by the edit endpoint (optional). */
+  edit_history?: EditHistoryEntry[];
+  /** Most recent edit entry, or null for the initial revision (optional). */
+  edit?: EditHistoryEntry | null;
+  /** Named view regions on the drawing sheet (optional; legacy tasks only get 整图). */
+  drawing_views?: DrawingViewInfo[];
+  /** Structured editable drawing model (optional; legacy tasks cannot edit drawings). */
+  drawing_edit?: DrawingEditModel | null;
 }
 
 // --- Process plan -----------------------------------------------------------

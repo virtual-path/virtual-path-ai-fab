@@ -1,11 +1,11 @@
 // Light frosted-glass sidebar: brand, new task, minimal task history, project
 // files (.aifab.json) and settings / service status footer. Collapses to an
 // icon rail (276 ↔ 68 px); labels fall back to `.sr-only` in collapsed mode.
-import { useRef, type ChangeEvent } from 'react';
-import { formatDateTime, formatShortTime } from '../format';
-import type { TaskSummary } from '../types';
+import { useRef, type ChangeEvent } from 'react'
+import { formatDateTime, formatShortTime } from '../format'
+import type { TaskSummary } from '../types'
 import {
-  IconBolt,
+  BrandMark,
   IconDownload,
   IconFolder,
   IconHistory,
@@ -13,47 +13,47 @@ import {
   IconSettings,
   IconTrash,
   IconUpload,
-} from './icons';
+} from './icons'
 
-type DotTone = 'ok' | 'warn' | 'blue' | 'slate';
+type DotTone = 'ok' | 'warn' | 'blue' | 'slate'
 
 interface TaskStatus {
-  label: string;
-  tone: DotTone;
+  label: string
+  tone: DotTone
 }
 
 /** Compact status for the 6px row dot (label only appears in the tooltip). */
 function taskStatus(t: TaskSummary): TaskStatus {
-  if (t.verdict === 'FEASIBLE') return { label: t.verdict_label || '可行', tone: 'ok' };
-  if (t.verdict === 'CONDITIONAL') return { label: t.verdict_label || '有条件可行', tone: 'warn' };
-  if (t.verdict_label) return { label: t.verdict_label, tone: 'warn' };
+  if (t.verdict === 'FEASIBLE') return { label: t.verdict_label || '可行', tone: 'ok' }
+  if (t.verdict === 'CONDITIONAL') return { label: t.verdict_label || '有条件可行', tone: 'warn' }
+  if (t.verdict_label) return { label: t.verdict_label, tone: 'warn' }
   if (t.has_simulate || t.status === 'simulated' || t.sim_source) {
-    return { label: '已仿真', tone: 'blue' };
+    return { label: '已仿真', tone: 'blue' }
   }
-  if (t.has_process || t.status === 'processed') return { label: '已生成工序', tone: 'blue' };
-  if (t.has_generate || t.status === 'generated') return { label: '已生成', tone: 'slate' };
-  return { label: '草稿', tone: 'slate' };
+  if (t.has_process || t.status === 'processed') return { label: '已生成工序', tone: 'blue' }
+  if (t.has_generate || t.status === 'generated') return { label: '已生成', tone: 'slate' }
+  return { label: '草稿', tone: 'slate' }
 }
 
 function taskTitle(t: TaskSummary, statusLabel: string): string {
-  const when = formatDateTime(t.updated_at || t.created_at);
-  return `${t.prompt || '（无描述）'}\n${when} · ${statusLabel}`;
+  const when = formatDateTime(t.updated_at || t.created_at)
+  return `${t.prompt || '（无描述）'}\n${when} · ${statusLabel}`
 }
 
 export interface SidebarProps {
-  collapsed: boolean;
-  tasks: TaskSummary[];
-  activeTaskId: string | null;
-  onNewTask: () => void;
-  onOpenTask: (id: string) => void;
-  onDeleteTask: (id: string) => void;
-  onImportFile: (file: File) => void;
-  onExport: () => void;
-  canExport: boolean;
-  onOpenSettings: () => void;
-  online: boolean;
-  llmText: string;
-  llmTone: 'ok' | 'warn' | 'idle';
+  collapsed: boolean
+  tasks: TaskSummary[]
+  activeTaskId: string | null
+  onNewTask: () => void
+  onOpenTask: (id: string) => void
+  onDeleteTask: (id: string) => void
+  onImportFile: (file: File) => void
+  onExport: () => void
+  canExport: boolean
+  onOpenSettings: () => void
+  online: boolean
+  llmText: string
+  llmTone: 'ok' | 'warn' | 'idle'
 }
 
 export default function Sidebar({
@@ -71,22 +71,22 @@ export default function Sidebar({
   llmText,
   llmTone,
 }: SidebarProps) {
-  const fileRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null)
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files && e.target.files[0];
+    const file = e.target.files && e.target.files[0]
     // Reset so picking the same file again still fires onChange.
-    e.target.value = '';
-    if (file) onImportFile(file);
-  };
+    e.target.value = ''
+    if (file) onImportFile(file)
+  }
 
-  const statusTitle = `${online ? '服务在线' : '后端未连接'} · ${llmText}`;
+  const statusTitle = `${online ? '服务在线' : '后端未连接'} · ${llmText}`
 
   return (
     <aside className="sidebar" id="app-sidebar" aria-label="任务与工程">
       <div className="sb-brand" title="Virtual Path AI-Fab">
-        <div className="sb-mark" aria-hidden="true">
-          <IconBolt size={18} />
+        <div className="sb-mark" aria-hidden="true" style={{ background: '#0A0B0D' }}>
+          <BrandMark size={24} />
         </div>
         {!collapsed ? (
           <div className="sb-brand-text">
@@ -95,12 +95,7 @@ export default function Sidebar({
         ) : null}
       </div>
 
-      <button
-        type="button"
-        className="sb-new"
-        onClick={onNewTask}
-        title="新任务：清空当前工作区"
-      >
+      <button type="button" className="sb-new" onClick={onNewTask} title="新任务：清空当前工作区">
         <IconPlus size={16} />
         <span className={collapsed ? 'sr-only' : undefined}>新任务</span>
       </button>
@@ -127,9 +122,9 @@ export default function Sidebar({
             )
           ) : collapsed ? (
             <ul className="hist-mini-list">
-              {tasks.map((t) => {
-                const status = taskStatus(t);
-                const active = t.id === activeTaskId;
+              {tasks.map(t => {
+                const status = taskStatus(t)
+                const active = t.id === activeTaskId
                 return (
                   <li key={t.id}>
                     <button
@@ -143,15 +138,15 @@ export default function Sidebar({
                       <i className={`hm-dot tone-${status.tone}`} title={status.label} />
                     </button>
                   </li>
-                );
+                )
               })}
             </ul>
           ) : (
             <ul className="hist-list">
-              {tasks.map((t) => {
-                const status = taskStatus(t);
-                const active = t.id === activeTaskId;
-                const label = (t.prompt || '（无描述）').trim() || '（无描述）';
+              {tasks.map(t => {
+                const status = taskStatus(t)
+                const active = t.id === activeTaskId
+                const label = (t.prompt || '（无描述）').trim() || '（无描述）'
                 return (
                   <li key={t.id} className={`hist-item ${active ? 'active' : ''}`}>
                     <button
@@ -176,9 +171,9 @@ export default function Sidebar({
                     <button
                       type="button"
                       className="hist-del"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteTask(t.id);
+                      onClick={e => {
+                        e.stopPropagation()
+                        onDeleteTask(t.id)
                       }}
                       title="删除记录"
                       aria-label={`删除记录：${label}`}
@@ -186,7 +181,7 @@ export default function Sidebar({
                       <IconTrash size={13} />
                     </button>
                   </li>
-                );
+                )
               })}
             </ul>
           )}
@@ -233,12 +228,7 @@ export default function Sidebar({
       </div>
 
       <div className="sb-foot">
-        <button
-          type="button"
-          className="sb-settings"
-          onClick={onOpenSettings}
-          title="设置"
-        >
+        <button type="button" className="sb-settings" onClick={onOpenSettings} title="设置">
           <IconSettings size={16} />
           <span className={collapsed ? 'sr-only' : undefined}>设置</span>
         </button>
@@ -258,5 +248,5 @@ export default function Sidebar({
         </div>
       </div>
     </aside>
-  );
+  )
 }

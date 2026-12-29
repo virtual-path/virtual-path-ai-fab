@@ -321,3 +321,28 @@ Versions are pinned in `backend/requirements.txt` and
   live Doubao generation with reasoning-only recovery). The honest limits of
   the sandbox and of the MBD/DXF/PDF outputs are unchanged and documented in
   `docs/architecture.md` §15.8.
+
+---
+
+## Round-3 additions (2026-12-30)
+
+- **Editable CAD & drawings**: `POST /api/tasks/{task_id}/edit` (CAD PARAMS AST
+  patch / material / script replacement; drawing title-block, technical
+  requirements, general notes, roughness and GD&T overrides). All edits rerun
+  the trusted worker/MBD/drawing/PDF/QA pipeline transactionally, bump the
+  revision (A→B→…), append `edit_history`, and leave the previous revision
+  untouched on 422/QA failure. No LLM is involved in edits — the rule engine
+  and QA gate remain authoritative.
+- **View metadata**: `drawing_views` (truthful manifest cells) and
+  `drawing_edit` (editable drawing model) are exposed in generate/edit
+  responses.
+- **Line-validation gate**: `/api/process` and `/api/simulate` with `task_id`
+  reject tasks whose CAD + drawing QA is not `publishable`; the UI's 一键演示
+  pauses after CAD + drawing QA with a `是否验证产线回放` choice card; line
+  playback/report only run after explicit confirmation.
+- **Tests**: `backend/tests/test_edit.py` (9 tests); full backend suite `493
+  passed, 1 skipped`; frontend `npm run build` clean; integrated browser E2E
+  55/55 on the real backend; packaged desktop E2E 23/23 with 0 console errors.
+- **Brand assets** (`docs/brand/`, `frontend/public/favicon.*`, launcher
+  emblem) were added in the shared tree and are included unchanged.
+

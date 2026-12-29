@@ -33,6 +33,9 @@ export interface RightRailProps {
   onOpenSettings: () => void;
   /** Props forwarded to the chat tab panel. */
   chat: ChatPanelProps;
+  /** Generation record (记录 tab) edit entry points. */
+  onEditCad?: (gen: GenerateResponse) => void;
+  onEditDrawing?: (gen: GenerateResponse) => void;
 }
 
 export default function RightRail({
@@ -45,6 +48,8 @@ export default function RightRail({
   health,
   onOpenSettings,
   chat,
+  onEditCad,
+  onEditDrawing,
 }: RightRailProps) {
   const llm = health?.llm ?? null;
 
@@ -106,7 +111,11 @@ export default function RightRail({
               <div className="rail-head">
                 <h2 className="rail-title">生成记录</h2>
               </div>
-              {gen ? <GenerationLog gen={gen} /> : <div className="placeholder-card">尚未生成模型</div>}
+              {gen ? (
+                <GenerationLog gen={gen} onEditCad={onEditCad} onEditDrawing={onEditDrawing} />
+              ) : (
+                <div className="placeholder-card">尚未生成模型</div>
+              )}
 
               <div className="llm-row" aria-label="LLM 引擎">
                 <div className="llm-row-main">

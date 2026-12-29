@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.config import Settings, get_settings
+from app.edits import drawing_gate_block_reason
 from app.models import ProcessRequest
 from app.process.generator import generate_process
 from app.storage import clear_task_stages, get_task, init_db, save_task_stage
@@ -18,8 +19,14 @@ def create_process(req: ProcessRequest, settings: Settings = Depends(get_setting
     settings.ensure_dirs()
     init_db(settings.db_path)
 
-    if req.task_id and get_task(settings.db_path, req.task_id) is None:
-        raise HTTPException(status_code=404, detail=f"task not found: {req.task_id}")
+    if req.task_id:
+        task = get_task(settings.db_path, req.task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail=f"task not found: {req.task_id}")
+        # Line validation / playback requires a CAD model whose engineering drawing passed QA.
+        blocked = drawing_gate_block_reason(task)
+        if blocked:
+            raise HTTPException(status_code=409, detail=blocked)
 
     payload = generate_process(req.params)
     if req.task_id:

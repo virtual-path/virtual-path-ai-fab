@@ -211,6 +211,16 @@ namespace VirtualPathAiFab
             return path;
         }
 
+        private static void DrawEmblemPoly(Graphics g, float ox, float oy, float scale, float[,] points, Color color)
+        {
+            int count = points.GetLength(0);
+            PointF[] poly = new PointF[count];
+            for (int i = 0; i < count; i++)
+                poly[i] = new PointF(ox + points[i, 0] * scale, oy + points[i, 1] * scale);
+            using (SolidBrush brush = new SolidBrush(color))
+                g.FillPolygon(brush, poly);
+        }
+
         private void DrawDot(Graphics g, float cx, float cy, float r, Color color)
         {
             using (SolidBrush glow = new SolidBrush(Color.FromArgb(46, color)))
@@ -246,25 +256,22 @@ namespace VirtualPathAiFab
                     g.DrawPath(border, cardPath);
             }
 
-            // Brand tile with bolt glyph
+            // Brand tile: isometric billet, AI spark and Virtual Path V band
             float tx = 30 * k, ty = 30 * k, ts = 46 * k;
             using (GraphicsPath tile = RoundRect(new RectangleF(tx, ty, ts, ts), 13 * k))
+            using (SolidBrush tb = new SolidBrush(Color.FromArgb(10, 11, 13)))
             {
-                using (LinearGradientBrush tb = new LinearGradientBrush(new PointF(tx, ty), new PointF(tx + ts, ty + ts), Color.FromArgb(37, 99, 235), Color.FromArgb(26, 82, 161)))
-                    g.FillPath(tb, tile);
-                PointF[] bolt = new PointF[]
-                {
-                    new PointF(tx + ts * 0.56f, ty + ts * 0.15f),
-                    new PointF(tx + ts * 0.28f, ty + ts * 0.55f),
-                    new PointF(tx + ts * 0.46f, ty + ts * 0.55f),
-                    new PointF(tx + ts * 0.41f, ty + ts * 0.85f),
-                    new PointF(tx + ts * 0.73f, ty + ts * 0.43f),
-                    new PointF(tx + ts * 0.54f, ty + ts * 0.43f),
-                    new PointF(tx + ts * 0.60f, ty + ts * 0.15f),
-                };
-                using (SolidBrush bb = new SolidBrush(CAccent))
-                    g.FillPolygon(bb, bolt);
+                g.FillPath(tb, tile);
             }
+            float es = (ts - 10 * k) / 444f;
+            float eox = tx + ts / 2f - 256f * es, eoy = ty + ts / 2f - 300f * es;
+            DrawEmblemPoly(g, eox, eoy, es, new float[,] { { 256, 78 }, { 448.25f, 189 }, { 256, 300 }, { 63.75f, 189 } }, Color.FromArgb(214, 208, 195));
+            DrawEmblemPoly(g, eox, eoy, es, new float[,] { { 63.75f, 189 }, { 256, 300 }, { 256, 522 }, { 63.75f, 411 } }, Color.FromArgb(242, 240, 233));
+            DrawEmblemPoly(g, eox, eoy, es, new float[,] { { 448.25f, 189 }, { 448.25f, 411 }, { 256, 522 }, { 256, 300 } }, Color.FromArgb(161, 155, 143));
+            DrawEmblemPoly(g, eox, eoy, es, new float[,] { { 256, 112 }, { 271, 178 }, { 337, 193 }, { 271, 208 }, { 256, 274 }, { 241, 208 }, { 175, 193 }, { 241, 178 } }, Color.FromArgb(10, 11, 13));
+            using (SolidBrush nb = new SolidBrush(Color.FromArgb(10, 132, 255)))
+                g.FillRectangle(nb, eox + 246.4f * es, eoy + 183.4f * es, 19.2f * es, 19.2f * es);
+            DrawEmblemPoly(g, eox, eoy, es, new float[,] { { 96, 336 }, { 256, 462 }, { 416, 336 }, { 416, 378 }, { 256, 504 }, { 96, 378 } }, Color.FromArgb(10, 132, 255));
 
             // Title + subtitle
             using (SolidBrush tb = new SolidBrush(CText))

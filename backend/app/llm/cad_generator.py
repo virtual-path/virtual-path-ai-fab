@@ -455,14 +455,29 @@ def _build_response(
     model: str | None,
     attempts: list[dict[str, Any]],
     material: dict[str, Any],
+    revision: str = "A",
+    edit_history: list[dict[str, Any]] | None = None,
+    edit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     params = dict(run.params) if isinstance(run.params, dict) else {}
     if not isinstance(params.get("material"), str) or not params.get("material", "").strip():
         params["material"] = material.get("name")
-    assumptions = _clean_assumptions(params.get("assumptions")) if source != "fallback" else []
+    # Assumptions come from PARAMS (LLM scripts, user script edits); cached fallback scripts
+    # carry no assumptions key, so they stay [] unless the user adds one explicitly.
+    assumptions = _clean_assumptions(params.get("assumptions"))
     metrics = dict(run.metrics) if isinstance(run.metrics, dict) else {}
     # Same formula/rounding as the worker (round(volume * density / 1e6, 3)): one consistent mass.
     metrics["mass_kg"] = estimate_mass_kg(metrics.get("volume_mm3"), material.get("density_g_cm3"))
+    raw_views = getattr(run, "drawing_views", None)
+    drawing_views = [dict(view) for view in raw_views if isinstance(view, dict)] if isinstance(raw_views, list) else []
+    raw_drawing_edit = getattr(run, "drawing_edit", None)
+    drawing_edit = raw_drawing_edit if isinstance(raw_drawing_edit, dict) else None
+    history = [dict(item) for item in edit_history if isinstance(item, dict)] if isinstance(edit_history, list) else []
+    run_revision = getattr(run, "revision", None)
+    resolved_revision = (
+        revision if isinstance(revision, str) and revision.strip()
+        else (run_revision.strip() if isinstance(run_revision, str) and run_revision.strip() else "A")
+    )
     return {
         "task_id": task_id,
         "prompt": prompt,
@@ -476,6 +491,11 @@ def _build_response(
         "mbd_url": getattr(run, "mbd_url", None),
         "drawing_error": run.drawing_error,
         "drawing_qa": _compact_qa(getattr(run, "drawing_qa", None)),
+        "drawing_views": drawing_views,
+        "drawing_edit": drawing_edit,
+        "revision": resolved_revision,
+        "edit_history": history,
+        "edit": edit if isinstance(edit, dict) else None,
         "params": params,
         "retries": retries,
         "source": source,
@@ -565,6 +585,7 @@ def _cad_run_fields(
     known = {
         "ok", "error", "params", "metrics", "stl_url", "step_url", "drawing_dxf_url",
         "drawing_svg_url", "drawing_error", "duration_ms", "stdout", "stderr", "worker_exit_code",
+        "revision", "drawing_views", "drawing_edit",
     }
     try:
         if is_dataclass(run):

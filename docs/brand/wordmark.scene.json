@@ -1,0 +1,3009 @@
+{
+  "version": 1,
+  "title": "wordmark",
+  "size": 1024,
+  "width": 1024,
+  "height": 1024,
+  "palette": null,
+  "font": "archivo-expanded-black",
+  "background": null,
+  "textCase": "upper",
+  "elements": [
+    {
+      "id": "element-1",
+      "name": "App tile",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 64,
+      "y": 412,
+      "width": 200,
+      "height": 200,
+      "rx": 0
+    },
+    {
+      "id": "element-2",
+      "name": "Cube silhouette",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          432
+        ],
+        [
+          233.28,
+          472
+        ],
+        [
+          233.28,
+          552
+        ],
+        [
+          164,
+          592
+        ],
+        [
+          94.72,
+          552
+        ],
+        [
+          94.72,
+          472
+        ]
+      ]
+    },
+    {
+      "id": "element-3",
+      "name": "AI panel",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          98.87,
+          479.2
+        ],
+        [
+          159.84,
+          514.4
+        ],
+        [
+          159.84,
+          584.8
+        ],
+        [
+          98.87,
+          549.6
+        ]
+      ]
+    },
+    {
+      "id": "element-4",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 98.87,
+      "y1": 496.8,
+      "x2": 159.84,
+      "y2": 532
+    },
+    {
+      "id": "element-5",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 114.12,
+      "y1": 488,
+      "x2": 114.12,
+      "y2": 558.4
+    },
+    {
+      "id": "element-6",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 98.87,
+      "y1": 514.4,
+      "x2": 159.84,
+      "y2": 549.6
+    },
+    {
+      "id": "element-7",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 496.8,
+      "x2": 129.36,
+      "y2": 567.2
+    },
+    {
+      "id": "element-8",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 98.87,
+      "y1": 532,
+      "x2": 159.84,
+      "y2": 567.2
+    },
+    {
+      "id": "element-9",
+      "name": "AI panel grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#DDD8CB",
+      "strokeWidth": 0.6,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 144.6,
+      "y1": 505.6,
+      "x2": 144.6,
+      "y2": 576
+    },
+    {
+      "id": "element-10",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#EDEAE2",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          107.41,
+          496.8
+        ],
+        [
+          129.36,
+          505.25
+        ],
+        [
+          129.36,
+          530.59
+        ]
+      ]
+    },
+    {
+      "id": "element-11",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#D6D0C3",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          107.41,
+          496.8
+        ],
+        [
+          129.36,
+          530.59
+        ],
+        [
+          104.97,
+          517.92
+        ]
+      ]
+    },
+    {
+      "id": "element-12",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          129.36,
+          505.25
+        ],
+        [
+          151.31,
+          522.14
+        ],
+        [
+          153.75,
+          546.08
+        ]
+      ]
+    },
+    {
+      "id": "element-13",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#CFC9BC",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          129.36,
+          505.25
+        ],
+        [
+          153.75,
+          546.08
+        ],
+        [
+          129.36,
+          530.59
+        ]
+      ]
+    },
+    {
+      "id": "element-14",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#EDEAE2",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          104.97,
+          517.92
+        ],
+        [
+          129.36,
+          530.59
+        ],
+        [
+          129.36,
+          557.34
+        ]
+      ]
+    },
+    {
+      "id": "element-15",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#D6D0C3",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          104.97,
+          517.92
+        ],
+        [
+          129.36,
+          557.34
+        ],
+        [
+          107.41,
+          543.26
+        ]
+      ]
+    },
+    {
+      "id": "element-16",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          129.36,
+          530.59
+        ],
+        [
+          153.75,
+          546.08
+        ],
+        [
+          151.31,
+          568.61
+        ]
+      ]
+    },
+    {
+      "id": "element-17",
+      "name": "AI mesh facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#CFC9BC",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          129.36,
+          530.59
+        ],
+        [
+          151.31,
+          568.61
+        ],
+        [
+          129.36,
+          557.34
+        ]
+      ]
+    },
+    {
+      "id": "element-18",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 107.41,
+      "y1": 496.8,
+      "x2": 129.36,
+      "y2": 505.25
+    },
+    {
+      "id": "element-19",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 107.41,
+      "y1": 496.8,
+      "x2": 104.97,
+      "y2": 517.92
+    },
+    {
+      "id": "element-20",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 505.25,
+      "x2": 151.31,
+      "y2": 522.14
+    },
+    {
+      "id": "element-21",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 505.25,
+      "x2": 129.36,
+      "y2": 530.59
+    },
+    {
+      "id": "element-22",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 151.31,
+      "y1": 522.14,
+      "x2": 153.75,
+      "y2": 546.08
+    },
+    {
+      "id": "element-23",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 104.97,
+      "y1": 517.92,
+      "x2": 129.36,
+      "y2": 530.59
+    },
+    {
+      "id": "element-24",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 104.97,
+      "y1": 517.92,
+      "x2": 107.41,
+      "y2": 543.26
+    },
+    {
+      "id": "element-25",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 530.59,
+      "x2": 153.75,
+      "y2": 546.08
+    },
+    {
+      "id": "element-26",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 530.59,
+      "x2": 129.36,
+      "y2": 557.34
+    },
+    {
+      "id": "element-27",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 153.75,
+      "y1": 546.08,
+      "x2": 151.31,
+      "y2": 568.61
+    },
+    {
+      "id": "element-28",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 107.41,
+      "y1": 543.26,
+      "x2": 129.36,
+      "y2": 557.34
+    },
+    {
+      "id": "element-29",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 557.34,
+      "x2": 151.31,
+      "y2": 568.61
+    },
+    {
+      "id": "element-30",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 107.41,
+      "y1": 496.8,
+      "x2": 129.36,
+      "y2": 530.59
+    },
+    {
+      "id": "element-31",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 505.25,
+      "x2": 153.75,
+      "y2": 546.08
+    },
+    {
+      "id": "element-32",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 104.97,
+      "y1": 517.92,
+      "x2": 129.36,
+      "y2": 557.34
+    },
+    {
+      "id": "element-33",
+      "name": "AI mesh edge",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 530.59,
+      "x2": 151.31,
+      "y2": 568.61
+    },
+    {
+      "id": "element-34",
+      "name": "Generative path",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 107.41,
+      "y1": 543.26,
+      "x2": 104.97,
+      "y2": 517.92
+    },
+    {
+      "id": "element-35",
+      "name": "Generative path",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 104.97,
+      "y1": 517.92,
+      "x2": 129.36,
+      "y2": 530.59
+    },
+    {
+      "id": "element-36",
+      "name": "Generative path",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 129.36,
+      "y1": 530.59,
+      "x2": 129.36,
+      "y2": 505.25
+    },
+    {
+      "id": "element-37",
+      "name": "Generative path arrow",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          129.36,
+          505.25
+        ],
+        [
+          132.36,
+          511.65
+        ],
+        [
+          126.36,
+          511.65
+        ]
+      ]
+    },
+    {
+      "id": "element-38",
+      "name": "Mesh node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 105.01,
+      "y": 494.4,
+      "width": 4.8,
+      "height": 4.8,
+      "rx": 0
+    },
+    {
+      "id": "element-39",
+      "name": "Mesh node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 148.91,
+      "y": 519.74,
+      "width": 4.8,
+      "height": 4.8,
+      "rx": 0
+    },
+    {
+      "id": "element-40",
+      "name": "Mesh node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 148.91,
+      "y": 566.21,
+      "width": 4.8,
+      "height": 4.8,
+      "rx": 0
+    },
+    {
+      "id": "element-41",
+      "name": "Path node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "circle",
+      "cx": 107.41,
+      "cy": 543.26,
+      "r": 2.8
+    },
+    {
+      "id": "element-42",
+      "name": "Path node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "circle",
+      "cx": 104.97,
+      "cy": 517.92,
+      "r": 2.8
+    },
+    {
+      "id": "element-43",
+      "name": "Path node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "circle",
+      "cx": 129.36,
+      "cy": 530.59,
+      "r": 2.8
+    },
+    {
+      "id": "element-44",
+      "name": "Path node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "circle",
+      "cx": 129.36,
+      "cy": 505.25,
+      "r": 2.8
+    },
+    {
+      "id": "element-45",
+      "name": "Core ring",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.25,
+      "type": "circle",
+      "cx": 129.36,
+      "cy": 530.59,
+      "r": 5.2
+    },
+    {
+      "id": "element-46",
+      "name": "Core node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "circle",
+      "cx": 129.36,
+      "cy": 530.59,
+      "r": 2.4
+    },
+    {
+      "id": "element-47",
+      "name": "CAD panel",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#D6D0C3",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          436.8
+        ],
+        [
+          224.97,
+          472
+        ],
+        [
+          164,
+          507.2
+        ],
+        [
+          103.03,
+          472
+        ]
+      ]
+    },
+    {
+      "id": "element-48",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 151.81,
+      "y1": 443.84,
+      "x2": 212.77,
+      "y2": 479.04
+    },
+    {
+      "id": "element-49",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 176.19,
+      "y1": 443.84,
+      "x2": 115.23,
+      "y2": 479.04
+    },
+    {
+      "id": "element-50",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 139.61,
+      "y1": 450.88,
+      "x2": 200.58,
+      "y2": 486.08
+    },
+    {
+      "id": "element-51",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 188.39,
+      "y1": 450.88,
+      "x2": 127.42,
+      "y2": 486.08
+    },
+    {
+      "id": "element-52",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 127.42,
+      "y1": 457.92,
+      "x2": 188.39,
+      "y2": 493.12
+    },
+    {
+      "id": "element-53",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 200.58,
+      "y1": 457.92,
+      "x2": 139.61,
+      "y2": 493.12
+    },
+    {
+      "id": "element-54",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 115.23,
+      "y1": 464.96,
+      "x2": 176.19,
+      "y2": 500.16
+    },
+    {
+      "id": "element-55",
+      "name": "CAD grid",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#BDB7AA",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 212.77,
+      "y1": 464.96,
+      "x2": 151.81,
+      "y2": 500.16
+    },
+    {
+      "id": "element-56",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#4E5258",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          170.92,
+          486.91
+        ],
+        [
+          145.1,
+          482.91
+        ],
+        [
+          153.33,
+          476.4
+        ],
+        [
+          168.74,
+          478.78
+        ]
+      ]
+    },
+    {
+      "id": "element-57",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#6E6E70",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          145.1,
+          482.91
+        ],
+        [
+          138.18,
+          468.01
+        ],
+        [
+          149.2,
+          467.5
+        ],
+        [
+          153.33,
+          476.4
+        ]
+      ]
+    },
+    {
+      "id": "element-58",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          138.18,
+          468.01
+        ],
+        [
+          157.08,
+          457.09
+        ],
+        [
+          160.48,
+          460.99
+        ],
+        [
+          149.2,
+          467.5
+        ]
+      ]
+    },
+    {
+      "id": "element-59",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#181A1D",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          157.08,
+          457.09
+        ],
+        [
+          182.9,
+          461.09
+        ],
+        [
+          175.89,
+          463.38
+        ],
+        [
+          160.48,
+          460.99
+        ]
+      ]
+    },
+    {
+      "id": "element-60",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          182.9,
+          461.09
+        ],
+        [
+          189.82,
+          475.99
+        ],
+        [
+          180.02,
+          472.27
+        ],
+        [
+          175.89,
+          463.38
+        ]
+      ]
+    },
+    {
+      "id": "element-61",
+      "name": "Solid side facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          189.82,
+          475.99
+        ],
+        [
+          170.92,
+          486.91
+        ],
+        [
+          168.74,
+          478.78
+        ],
+        [
+          180.02,
+          472.27
+        ]
+      ]
+    },
+    {
+      "id": "element-62",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          168.74,
+          478.78
+        ],
+        [
+          153.33,
+          476.4
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-63",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#9A9EA6",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          153.33,
+          476.4
+        ],
+        [
+          149.2,
+          467.5
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-64",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#6E6E70",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          149.2,
+          467.5
+        ],
+        [
+          160.48,
+          460.99
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-65",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          160.48,
+          460.99
+        ],
+        [
+          175.89,
+          463.38
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-66",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#4E5258",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          175.89,
+          463.38
+        ],
+        [
+          180.02,
+          472.27
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-67",
+      "name": "Solid top facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#D6D0C3",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinejoin": "miter",
+      "type": "polygon",
+      "points": [
+        [
+          180.02,
+          472.27
+        ],
+        [
+          168.74,
+          478.78
+        ],
+        [
+          164.61,
+          467.78
+        ]
+      ]
+    },
+    {
+      "id": "element-68",
+      "name": "Solid core",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          165.39,
+          469.46
+        ],
+        [
+          162.48,
+          469.01
+        ],
+        [
+          161.69,
+          467.33
+        ],
+        [
+          163.83,
+          466.09
+        ],
+        [
+          166.74,
+          466.54
+        ],
+        [
+          167.52,
+          468.23
+        ]
+      ]
+    },
+    {
+      "id": "element-69",
+      "name": "CAD datum ring",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#6E6E70",
+      "strokeWidth": 0.8,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "dash": [
+        8,
+        6
+      ],
+      "type": "polygon",
+      "points": [
+        [
+          186.56,
+          485.02
+        ],
+        [
+          182.3,
+          487.09
+        ],
+        [
+          177.48,
+          488.69
+        ],
+        [
+          172.26,
+          489.79
+        ],
+        [
+          166.78,
+          490.35
+        ],
+        [
+          161.22,
+          490.35
+        ],
+        [
+          155.74,
+          489.79
+        ],
+        [
+          150.52,
+          488.69
+        ],
+        [
+          145.7,
+          487.09
+        ],
+        [
+          141.44,
+          485.02
+        ],
+        [
+          137.87,
+          482.56
+        ],
+        [
+          135.09,
+          479.78
+        ],
+        [
+          133.18,
+          476.77
+        ],
+        [
+          132.22,
+          473.61
+        ],
+        [
+          132.22,
+          470.39
+        ],
+        [
+          133.18,
+          467.23
+        ],
+        [
+          135.09,
+          464.22
+        ],
+        [
+          137.87,
+          461.44
+        ],
+        [
+          141.44,
+          458.98
+        ],
+        [
+          145.7,
+          456.91
+        ],
+        [
+          150.52,
+          455.31
+        ],
+        [
+          155.74,
+          454.21
+        ],
+        [
+          161.22,
+          453.65
+        ],
+        [
+          166.78,
+          453.65
+        ],
+        [
+          172.26,
+          454.21
+        ],
+        [
+          177.48,
+          455.31
+        ],
+        [
+          182.3,
+          456.91
+        ],
+        [
+          186.56,
+          458.98
+        ],
+        [
+          190.13,
+          461.44
+        ],
+        [
+          192.91,
+          464.22
+        ],
+        [
+          194.82,
+          467.23
+        ],
+        [
+          195.78,
+          470.39
+        ],
+        [
+          195.78,
+          473.61
+        ],
+        [
+          194.82,
+          476.77
+        ],
+        [
+          192.91,
+          479.78
+        ],
+        [
+          190.13,
+          482.56
+        ]
+      ]
+    },
+    {
+      "id": "element-70",
+      "name": "Drawing panel",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#A19B8F",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          229.13,
+          479.2
+        ],
+        [
+          229.13,
+          549.6
+        ],
+        [
+          168.16,
+          584.8
+        ],
+        [
+          168.16,
+          514.4
+        ]
+      ]
+    },
+    {
+      "id": "element-71",
+      "name": "Drawing border",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#4E5258",
+      "strokeWidth": 0.8,
+      "type": "polygon",
+      "points": [
+        [
+          224.86,
+          486.59
+        ],
+        [
+          224.86,
+          547.14
+        ],
+        [
+          172.42,
+          577.41
+        ],
+        [
+          172.42,
+          516.86
+        ]
+      ]
+    },
+    {
+      "id": "element-72",
+      "name": "Drawing border",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#8D857B",
+      "stroke": "#4E5258",
+      "strokeWidth": 0.7,
+      "type": "polygon",
+      "points": [
+        [
+          222.42,
+          490.11
+        ],
+        [
+          222.42,
+          546.43
+        ],
+        [
+          209.62,
+          553.82
+        ],
+        [
+          209.62,
+          497.5
+        ]
+      ]
+    },
+    {
+      "id": "element-73",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 213.27,
+      "y1": 495.39,
+      "x2": 209.62,
+      "y2": 501.73
+    },
+    {
+      "id": "element-74",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 218.46,
+      "y1": 492.4,
+      "x2": 209.62,
+      "y2": 507.71
+    },
+    {
+      "id": "element-75",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 491.52,
+      "x2": 209.62,
+      "y2": 513.7
+    },
+    {
+      "id": "element-76",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 497.5,
+      "x2": 209.62,
+      "y2": 519.68
+    },
+    {
+      "id": "element-77",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 503.49,
+      "x2": 209.62,
+      "y2": 525.66
+    },
+    {
+      "id": "element-78",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 509.47,
+      "x2": 209.62,
+      "y2": 531.65
+    },
+    {
+      "id": "element-79",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 515.46,
+      "x2": 209.62,
+      "y2": 537.63
+    },
+    {
+      "id": "element-80",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 521.44,
+      "x2": 209.62,
+      "y2": 543.62
+    },
+    {
+      "id": "element-81",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 527.42,
+      "x2": 209.62,
+      "y2": 549.6
+    },
+    {
+      "id": "element-82",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 533.41,
+      "x2": 211.14,
+      "y2": 552.94
+    },
+    {
+      "id": "element-83",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 539.39,
+      "x2": 216.32,
+      "y2": 549.95
+    },
+    {
+      "id": "element-84",
+      "name": "Section hatch",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.75,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 222.42,
+      "y1": 545.38,
+      "x2": 221.5,
+      "y2": 546.96
+    },
+    {
+      "id": "element-85",
+      "name": "Outer ring",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.4,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "type": "polygon",
+      "points": [
+        [
+          191.93,
+          551.36
+        ],
+        [
+          189.61,
+          552.47
+        ],
+        [
+          187.35,
+          553.07
+        ],
+        [
+          185.23,
+          553.16
+        ],
+        [
+          183.31,
+          552.71
+        ],
+        [
+          181.66,
+          551.76
+        ],
+        [
+          180.32,
+          550.32
+        ],
+        [
+          179.33,
+          548.45
+        ],
+        [
+          178.73,
+          546.19
+        ],
+        [
+          178.52,
+          543.62
+        ],
+        [
+          178.73,
+          540.81
+        ],
+        [
+          179.33,
+          537.85
+        ],
+        [
+          180.32,
+          534.83
+        ],
+        [
+          181.66,
+          531.85
+        ],
+        [
+          183.31,
+          528.99
+        ],
+        [
+          185.23,
+          526.33
+        ],
+        [
+          187.35,
+          523.97
+        ],
+        [
+          189.61,
+          521.96
+        ],
+        [
+          191.93,
+          520.38
+        ],
+        [
+          194.26,
+          519.27
+        ],
+        [
+          196.52,
+          518.67
+        ],
+        [
+          198.64,
+          518.59
+        ],
+        [
+          200.56,
+          519.03
+        ],
+        [
+          202.21,
+          519.98
+        ],
+        [
+          203.55,
+          521.42
+        ],
+        [
+          204.54,
+          523.3
+        ],
+        [
+          205.14,
+          525.56
+        ],
+        [
+          205.35,
+          528.13
+        ],
+        [
+          205.14,
+          530.94
+        ],
+        [
+          204.54,
+          533.89
+        ],
+        [
+          203.55,
+          536.91
+        ],
+        [
+          202.21,
+          539.9
+        ],
+        [
+          200.56,
+          542.76
+        ],
+        [
+          198.64,
+          545.41
+        ],
+        [
+          196.52,
+          547.78
+        ],
+        [
+          194.26,
+          549.78
+        ]
+      ]
+    },
+    {
+      "id": "element-86",
+      "name": "Inner ring",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 1.2,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "type": "polygon",
+      "points": [
+        [
+          191.93,
+          544.32
+        ],
+        [
+          190.66,
+          544.93
+        ],
+        [
+          189.43,
+          545.26
+        ],
+        [
+          188.28,
+          545.3
+        ],
+        [
+          187.23,
+          545.06
+        ],
+        [
+          186.33,
+          544.54
+        ],
+        [
+          185.6,
+          543.75
+        ],
+        [
+          185.06,
+          542.73
+        ],
+        [
+          184.73,
+          541.5
+        ],
+        [
+          184.62,
+          540.1
+        ],
+        [
+          184.73,
+          538.56
+        ],
+        [
+          185.06,
+          536.95
+        ],
+        [
+          185.6,
+          535.31
+        ],
+        [
+          186.33,
+          533.68
+        ],
+        [
+          187.23,
+          532.12
+        ],
+        [
+          188.28,
+          530.67
+        ],
+        [
+          189.43,
+          529.38
+        ],
+        [
+          190.66,
+          528.29
+        ],
+        [
+          191.93,
+          527.42
+        ],
+        [
+          193.2,
+          526.82
+        ],
+        [
+          194.44,
+          526.49
+        ],
+        [
+          195.59,
+          526.44
+        ],
+        [
+          196.64,
+          526.69
+        ],
+        [
+          197.54,
+          527.21
+        ],
+        [
+          198.27,
+          527.99
+        ],
+        [
+          198.81,
+          529.01
+        ],
+        [
+          199.14,
+          530.25
+        ],
+        [
+          199.25,
+          531.65
+        ],
+        [
+          199.14,
+          533.18
+        ],
+        [
+          198.81,
+          534.79
+        ],
+        [
+          198.27,
+          536.44
+        ],
+        [
+          197.54,
+          538.07
+        ],
+        [
+          196.64,
+          539.63
+        ],
+        [
+          195.59,
+          541.08
+        ],
+        [
+          194.44,
+          542.37
+        ],
+        [
+          193.2,
+          543.46
+        ]
+      ]
+    },
+    {
+      "id": "element-87",
+      "name": "Bore ring",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "strokeLinejoin": "round",
+      "type": "polygon",
+      "points": [
+        [
+          191.93,
+          539.04
+        ],
+        [
+          191.46,
+          539.27
+        ],
+        [
+          191,
+          539.39
+        ],
+        [
+          190.56,
+          539.41
+        ],
+        [
+          190.17,
+          539.32
+        ],
+        [
+          189.83,
+          539.12
+        ],
+        [
+          189.56,
+          538.83
+        ],
+        [
+          189.36,
+          538.44
+        ],
+        [
+          189.23,
+          537.98
+        ],
+        [
+          189.19,
+          537.46
+        ],
+        [
+          189.23,
+          536.88
+        ],
+        [
+          189.36,
+          536.28
+        ],
+        [
+          189.56,
+          535.66
+        ],
+        [
+          189.83,
+          535.05
+        ],
+        [
+          190.17,
+          534.46
+        ],
+        [
+          190.56,
+          533.92
+        ],
+        [
+          191,
+          533.44
+        ],
+        [
+          191.46,
+          533.03
+        ],
+        [
+          191.93,
+          532.7
+        ],
+        [
+          192.41,
+          532.48
+        ],
+        [
+          192.87,
+          532.35
+        ],
+        [
+          193.31,
+          532.34
+        ],
+        [
+          193.7,
+          532.43
+        ],
+        [
+          194.04,
+          532.62
+        ],
+        [
+          194.31,
+          532.92
+        ],
+        [
+          194.51,
+          533.3
+        ],
+        [
+          194.64,
+          533.76
+        ],
+        [
+          194.68,
+          534.29
+        ],
+        [
+          194.64,
+          534.86
+        ],
+        [
+          194.51,
+          535.47
+        ],
+        [
+          194.31,
+          536.08
+        ],
+        [
+          194.04,
+          536.69
+        ],
+        [
+          193.7,
+          537.28
+        ],
+        [
+          193.31,
+          537.82
+        ],
+        [
+          192.87,
+          538.31
+        ],
+        [
+          192.41,
+          538.72
+        ]
+      ]
+    },
+    {
+      "id": "element-88",
+      "name": "Centreline",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.8,
+      "strokeLinecap": "round",
+      "dash": [
+        12,
+        5,
+        3,
+        5
+      ],
+      "type": "line",
+      "x1": 191.93,
+      "y1": 507.71,
+      "x2": 191.93,
+      "y2": 564.03
+    },
+    {
+      "id": "element-89",
+      "name": "Centreline",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#34373D",
+      "strokeWidth": 0.8,
+      "strokeLinecap": "round",
+      "dash": [
+        12,
+        5,
+        3,
+        5
+      ],
+      "type": "line",
+      "x1": 207.18,
+      "y1": 527.07,
+      "x2": 174.25,
+      "y2": 546.08
+    },
+    {
+      "id": "element-90",
+      "name": "Dimension extension",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#4E5258",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 207.79,
+      "y1": 511.23,
+      "x2": 173.64,
+      "y2": 530.94
+    },
+    {
+      "id": "element-91",
+      "name": "Dimension extension",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#4E5258",
+      "strokeWidth": 0.7,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 207.79,
+      "y1": 542.21,
+      "x2": 173.64,
+      "y2": 561.92
+    },
+    {
+      "id": "element-92",
+      "name": "Dimension line",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "none",
+      "stroke": "#0A0B0D",
+      "strokeWidth": 1.1,
+      "strokeLinecap": "round",
+      "type": "line",
+      "x1": 176.69,
+      "y1": 526.37,
+      "x2": 176.69,
+      "y2": 562.98
+    },
+    {
+      "id": "element-93",
+      "name": "Dimension arrow",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          176.69,
+          529.18
+        ],
+        [
+          174.57,
+          527.08
+        ],
+        [
+          178.81,
+          522.84
+        ]
+      ]
+    },
+    {
+      "id": "element-94",
+      "name": "Dimension arrow",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          176.69,
+          560.16
+        ],
+        [
+          174.28,
+          566.17
+        ],
+        [
+          179.1,
+          562.59
+        ]
+      ]
+    },
+    {
+      "id": "element-95",
+      "name": "Datum node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 183.23,
+      "y": 513.81,
+      "width": 4,
+      "height": 4,
+      "rx": 0
+    },
+    {
+      "id": "element-96",
+      "name": "Datum node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#F2F0E9",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 205.18,
+      "y": 549.01,
+      "width": 4,
+      "height": 4,
+      "rx": 0
+    },
+    {
+      "id": "element-97",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#4E5258",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          432
+        ],
+        [
+          233.28,
+          472
+        ],
+        [
+          224.97,
+          472
+        ],
+        [
+          164,
+          436.8
+        ]
+      ]
+    },
+    {
+      "id": "element-98",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#6E6E70",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          94.72,
+          472
+        ],
+        [
+          164,
+          432
+        ],
+        [
+          164,
+          436.8
+        ],
+        [
+          103.03,
+          472
+        ]
+      ]
+    },
+    {
+      "id": "element-99",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          233.28,
+          472
+        ],
+        [
+          233.28,
+          552
+        ],
+        [
+          229.13,
+          549.6
+        ],
+        [
+          229.13,
+          479.2
+        ]
+      ]
+    },
+    {
+      "id": "element-100",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#181A1D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          233.28,
+          552
+        ],
+        [
+          164,
+          592
+        ],
+        [
+          168.16,
+          584.8
+        ],
+        [
+          229.13,
+          549.6
+        ]
+      ]
+    },
+    {
+      "id": "element-101",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          592
+        ],
+        [
+          94.72,
+          552
+        ],
+        [
+          98.87,
+          549.6
+        ],
+        [
+          159.84,
+          584.8
+        ]
+      ]
+    },
+    {
+      "id": "element-102",
+      "name": "Chamfer facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          94.72,
+          552
+        ],
+        [
+          94.72,
+          472
+        ],
+        [
+          98.87,
+          479.2
+        ],
+        [
+          98.87,
+          549.6
+        ]
+      ]
+    },
+    {
+      "id": "element-103",
+      "name": "Inner chamfer",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#6E6E70",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          224.97,
+          472
+        ],
+        [
+          164,
+          507.2
+        ],
+        [
+          168.16,
+          514.4
+        ],
+        [
+          229.13,
+          479.2
+        ]
+      ]
+    },
+    {
+      "id": "element-104",
+      "name": "Inner chamfer",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          507.2
+        ],
+        [
+          103.03,
+          472
+        ],
+        [
+          98.87,
+          479.2
+        ],
+        [
+          159.84,
+          514.4
+        ]
+      ]
+    },
+    {
+      "id": "element-105",
+      "name": "Inner chamfer",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          159.84,
+          514.4
+        ],
+        [
+          159.84,
+          584.8
+        ],
+        [
+          168.16,
+          584.8
+        ],
+        [
+          168.16,
+          514.4
+        ]
+      ]
+    },
+    {
+      "id": "element-106",
+      "name": "Corner facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          233.28,
+          472
+        ],
+        [
+          224.97,
+          472
+        ],
+        [
+          229.13,
+          479.2
+        ]
+      ]
+    },
+    {
+      "id": "element-107",
+      "name": "Corner facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#4E5258",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          94.72,
+          472
+        ],
+        [
+          103.03,
+          472
+        ],
+        [
+          98.87,
+          479.2
+        ]
+      ]
+    },
+    {
+      "id": "element-108",
+      "name": "Corner facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          592
+        ],
+        [
+          159.84,
+          584.8
+        ],
+        [
+          168.16,
+          584.8
+        ]
+      ]
+    },
+    {
+      "id": "element-109",
+      "name": "Centre facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#6E6E70",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          512
+        ],
+        [
+          164,
+          507.2
+        ],
+        [
+          159.84,
+          514.4
+        ]
+      ]
+    },
+    {
+      "id": "element-110",
+      "name": "Centre facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#34373D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          512
+        ],
+        [
+          159.84,
+          514.4
+        ],
+        [
+          168.16,
+          514.4
+        ]
+      ]
+    },
+    {
+      "id": "element-111",
+      "name": "Centre facet",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#181A1D",
+      "strokeWidth": 2,
+      "type": "polygon",
+      "points": [
+        [
+          164,
+          512
+        ],
+        [
+          168.16,
+          514.4
+        ],
+        [
+          164,
+          507.2
+        ]
+      ]
+    },
+    {
+      "id": "element-112",
+      "name": "Brand name",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "text",
+      "text": "VIRTUAL PATH",
+      "font": "archivo-expanded-black",
+      "x": 320,
+      "y": 420,
+      "width": 644,
+      "height": 96,
+      "textCase": "upper",
+      "tracking": -0.01
+    },
+    {
+      "id": "element-113",
+      "name": "Accent node",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#9A9EA6",
+      "strokeWidth": 2,
+      "type": "rect",
+      "x": 322,
+      "y": 556,
+      "width": 12,
+      "height": 12,
+      "rx": 0
+    },
+    {
+      "id": "element-114",
+      "name": "Brand descriptor",
+      "hidden": false,
+      "rotate": 0,
+      "scale": 1,
+      "opacity": 1,
+      "fill": "#0A0B0D",
+      "strokeWidth": 2,
+      "type": "text",
+      "text": "AI-FAB",
+      "font": "inter-semibold",
+      "x": 342,
+      "y": 544,
+      "width": 250,
+      "height": 34,
+      "textCase": "upper",
+      "tracking": 0.36
+    }
+  ]
+}

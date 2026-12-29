@@ -154,6 +154,13 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         else []
     )
     drawing_qa = _drawing_qa_summary(generate)
+    raw_revision = generate.get("revision")
+    revision = raw_revision.strip() if isinstance(raw_revision, str) and raw_revision.strip() else None
+    raw_history = generate.get("edit_history")
+    edit_history_count = (
+        len([item for item in raw_history if isinstance(item, dict)])
+        if isinstance(raw_history, list) else 0
+    )
 
     findings: list[str] = [
         f"Throughput {throughput}/{workpieces} good units with {scrap} scrapped part(s); "
@@ -208,6 +215,10 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
             f"{qa_counts['warn']} warning(s) / {qa_counts['fail']} failed checks; DFM {qa_dfm['error']} error / "
             f"{qa_dfm['warn']} warn / {qa_dfm['info']} info."
         )
+    if edit_history_count:
+        findings.append(
+            f"CAD/drawing edited {edit_history_count} time(s); current revision {revision or 'A'}."
+        )
 
     suggestions: list[str] = []
     if bottleneck and bottleneck != "—":
@@ -247,6 +258,8 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
             "drawing_qa_url": generate.get("drawing_qa_url"),
             "mbd_url": generate.get("mbd_url"),
             "drawing_qa": drawing_qa,
+            "revision": revision,
+            "edit_history_count": edit_history_count,
             "params": params,
             "metrics": metrics,
             "material": part_material,
@@ -541,6 +554,12 @@ def render_report_html(report: dict[str, Any]) -> str:
         summary_bits.append(f"<span class='chip'>材料 {material_text} · {source_text}</span>")
     if isinstance(part.get("mass_kg"), (int, float)):
         summary_bits.append(f"<span class='chip mono'>重量约 {float(part['mass_kg']):.3f} kg</span>")
+    part_revision = part.get("revision")
+    if isinstance(part_revision, str) and part_revision and part_revision != "A":
+        summary_bits.append(f"<span class='chip mono'>版本 {_esc(part_revision)}</span>")
+    part_edit_count = part.get("edit_history_count")
+    if isinstance(part_edit_count, int) and part_edit_count > 0:
+        summary_bits.append(f"<span class='chip'>已编辑 {part_edit_count} 次</span>")
     part_summary = f"<div class='part-summary'>{''.join(summary_bits)}</div>" if summary_bits else ""
     assumptions = part.get("assumptions") or []
     if assumptions:

@@ -2,7 +2,7 @@
 // stage hosting the Three.js canvas and HTML overlays (empty / loading / error,
 // legend, hint). Three.js objects never enter React state — they live inside
 // the FabScene controller; `hostRef` is the stage element used for sizing.
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { fileUrl } from '../api/client';
 import { fmtInt } from '../format';
 import { useElapsedSeconds } from '../hooks';
@@ -14,7 +14,10 @@ import {
   type PlaybackPlan,
 } from '../three/playback';
 import { FabScene, type ViewMode } from '../three/scene';
-import { IconAlert, IconCube, IconFactory, IconRefresh } from './icons';
+import { IconAlert, IconCube, IconDrawing, IconFactory, IconRefresh } from './icons';
+
+/** Center workbench modes: 3D part preview, engineering drawing, line playback. */
+export type StageMode = 'part' | 'drawing' | 'line';
 
 interface PartInfo {
   triangles: number;
@@ -54,6 +57,21 @@ export interface Viewport3DProps {
   lineCounts: PlaybackCounts | null;
   /** Active AI generation overlay state, or null when idle. */
   genAnim: GenAnimState | null;
+  /** Optional 3-mode header (零件预览 / 工程图 / 产线回放); legacy 2-mode toggle when omitted. */
+  stageMode?: StageMode;
+  onStageModeChange?: (mode: StageMode) => void;
+  /** Tooltip for the 产线回放 mode button (gate explanation). */
+  lineGateTitle?: string;
+  /** Gate state of the 产线回放 mode button: ok = viewable, confirm/blocked = guarded. */
+  lineGateState?: 'ok' | 'confirm' | 'blocked';
+  /** Compact workflow stepper rendered above the header. */
+  stepper?: ReactNode;
+  /** Revision label shown in the header chip while in drawing mode. */
+  drawingLabel?: string;
+  /** Drawing stage body rendered inside the stage while stageMode === 'drawing'. */
+  drawingBody?: ReactNode;
+  /** Pending text shown in line mode before simulate data exists. */
+  linePendingText?: string;
 }
 
 const PART_STATUS_SWATCHES: { label: string; color: string }[] = [
@@ -396,6 +414,14 @@ function Viewport3D({
   getTime,
   lineCounts,
   genAnim,
+  stageMode,
+  onStageModeChange,
+  lineGateTitle,
+  lineGateState = 'ok',
+  stepper,
+  drawingLabel,
+  drawingBody,
+  linePendingText,
 }: Viewport3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -473,12 +499,16 @@ function Viewport3D({
 
   const hasPlanContent = !!plan && plan.stations.length > 0 && plan.jobs.length > 0;
   const genActive = !!genAnim && genAnim.active;
+  const threeMode = !!stageMode && !!onStageModeChange;
+  const mode3: StageMode = stageMode ?? (mode === 'line' ? 'line' : 'part');
+  const showDrawing = threeMode && mode3 === 'drawing';
 
   return (
     <div className="viewport-card">
+      {stepper}
       <div className="viewport-head">
         <div className="vp-head-left">
-          {mode === 'part' ? (
+          {mode3 === 'part' ? (
             <div className="vp-chip">
               <IconCube size={14} />
               {resolvedStlUrl && partInfo && !loading && !partError ? (
@@ -490,6 +520,19 @@ function Viewport3D({
               ) : (
                 <span>零件预览</span>
               )}
+            </div>
+          ) : mode3 === 'drawing' ? (
+            <div className="vp-chip vp-chip-drawing">
+              <IconDrawing size={14} />
+              <span>
+                工程图
+                {drawingLabel ? (
+                  <>
+                    <span className="vp-chip-sep">·</span>
+                    {drawingLabel}
+                  </>
+                ) : null}
+              </span>
             </div>
           ) : (
             <div className="vp-chip">
@@ -514,36 +557,81 @@ function Viewport3D({
           )}
         </div>
 
-        <div className="mode-toggle" role="tablist" aria-label="视图模式">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'part'}
-            className={mode === 'part' ? 'active' : ''}
-            onClick={() => onModeChange('part')}
-          >
-            <IconCube size={14} /> 零件预览
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'line'}
-            className={mode === 'line' ? 'active' : ''}
-            onClick={() => onModeChange('line')}
-            disabled={!canShowLine}
-            title={canShowLine ? '查看产线数字孪生回放' : '运行仿真后可查看产线回放'}
-          >
-            <IconFactory size={14} /> 产线回放
-          </button>
-        </div>
+        {threeMode ? (
+          <div className="mode-toggle stage-mode-toggle" role="tablist" aria-label="视图模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode3 === 'part'}
+              className={`stage-mode-btn${mode3 === 'part' ? ' active' : ''}`}
+              data-mode="part"
+              onClick={() => onStageModeChange?.('part')}
+              title="三维零件预览"
+            >
+              <IconCube size={14} /> 零件预览
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode3 === 'drawing'}
+              className={`stage-mode-btn${mode3 === 'drawing' ? ' active' : ''}`}
+              data-mode="drawing"
+              onClick={() => onStageModeChange?.('drawing')}
+              title="工程图（整图 / 主视图 / A—A 剖视 / 左视图 / 轴测图）"
+            >
+              <IconDrawing size={14} /> 工程图
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode3 === 'line'}
+              aria-disabled={lineGateState !== 'ok'}
+              data-mode="line"
+              data-gate={lineGateState}
+              className={`stage-mode-btn${mode3 === 'line' ? ' active' : ''}${lineGateState !== 'ok' ? ' is-gated' : ''}`}
+              onClick={() => onStageModeChange?.('line')}
+              title={
+                lineGateTitle ??
+                (canShowLine ? '查看产线数字孪生回放' : '需先通过 CAD 与工程图 QA 并确认验证产线回放')
+              }
+            >
+              <IconFactory size={14} /> 产线回放
+            </button>
+          </div>
+        ) : (
+          <div className="mode-toggle" role="tablist" aria-label="视图模式">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'part'}
+              className={mode === 'part' ? 'active' : ''}
+              onClick={() => onModeChange('part')}
+            >
+              <IconCube size={14} /> 零件预览
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'line'}
+              className={mode === 'line' ? 'active' : ''}
+              onClick={() => onModeChange('line')}
+              disabled={!canShowLine}
+              title={canShowLine ? '查看产线数字孪生回放' : '运行仿真后可查看产线回放'}
+            >
+              <IconFactory size={14} /> 产线回放
+            </button>
+          </div>
+        )}
       </div>
 
-      <div className="viewport" ref={hostRef}>
+      <div className={`viewport${showDrawing ? ' is-drawing' : ''}`} ref={hostRef}>
         <canvas ref={canvasRef} className="viewport-canvas" aria-label="三维视图" />
 
-        {genActive && genAnim ? <ViewportAiOverlay anim={genAnim} /> : null}
+        {!showDrawing && genActive && genAnim ? <ViewportAiOverlay anim={genAnim} /> : null}
 
-        {webglError ? (
+        {showDrawing ? (
+          drawingBody
+        ) : webglError ? (
           <div className="vp-overlay">
             <div className="vp-overlay-card">
               <div className="vp-icon-bad">
@@ -559,6 +647,21 @@ function Viewport3D({
           </div>
         ) : (
           <>
+            {mode3 === 'line' && threeMode && !plan && !genActive && (
+              <div className="vp-overlay line-pending-overlay">
+                <div className="vp-empty">
+                  <div className="vp-empty-icon">
+                    <IconFactory size={28} />
+                  </div>
+                  <div className="vp-empty-title">正在准备产线回放</div>
+                  <div className="vp-empty-text">
+                    {linePendingText ||
+                      '确认验证后，将依次生成工序并运行仿真，完成后自动开始产线回放。'}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {mode === 'part' && !resolvedStlUrl && !genActive && (
               <div className="vp-overlay">
                 <div className="vp-empty">

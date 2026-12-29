@@ -21,7 +21,8 @@ UNSAFE_SCRIPT = "import os\n\nPARAMS = {}\n\npart = os.system('calc')\n"
 RESULT_KEYS = {
     "task_id", "prompt", "script", "stl_url", "step_url",
     "drawing_dxf_url", "drawing_svg_url", "drawing_pdf_url", "drawing_qa_url", "mbd_url",
-    "drawing_error", "drawing_qa", "params",
+    "drawing_error", "drawing_qa", "drawing_views", "drawing_edit",
+    "revision", "edit_history", "edit", "params",
     "retries", "source", "model", "metrics", "attempts",
     "material", "assumptions",
 }

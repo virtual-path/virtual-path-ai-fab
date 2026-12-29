@@ -1,5 +1,6 @@
 // Typed fetch wrappers for every endpoint in docs/api-contract.md.
 import type {
+  EditRequest,
   GenerateRequest,
   GenerateResponse,
   HealthResponse,
@@ -56,6 +57,42 @@ export function fileUrl(path: string | null | undefined): string {
 export function reportUrl(taskId: string, format: 'json' | 'html' = 'json'): string {
   const base = apiUrl(`/api/report/${encodeURIComponent(taskId)}`);
   return format === 'html' ? `${base}?format=html` : base;
+}
+
+/** Append a query parameter to an absolute/relative URL (keeps existing query strings). */
+export function withQuery(url: string, query: string): string {
+  if (!url) return '';
+  return `${url}${url.includes('?') ? '&' : '?'}${query}`;
+}
+
+/** Drawing revision letter; legacy payloads without `revision` are revision "A". */
+export function drawingRevisionOf(src: { revision?: unknown } | null | undefined): string {
+  return typeof src?.revision === 'string' && src.revision.trim() ? src.revision.trim() : 'A';
+}
+
+/**
+ * Cache-busted SVG preview URL for a generation: `/files/.../drawing.svg?rev=B&_=<edit.at>`.
+ * Edits rewrite the same drawing.svg path, so the revision + edit timestamp keep
+ * inline viewers from showing a stale cached sheet. Returns "" when no SVG exists.
+ */
+export function drawingSvgUrl(
+  src:
+    | {
+        drawing_svg_url?: unknown;
+        revision?: unknown;
+        edit?: { at?: unknown } | null;
+      }
+    | null
+    | undefined,
+): string {
+  const raw = typeof src?.drawing_svg_url === 'string' ? src.drawing_svg_url.trim() : '';
+  if (!raw) return '';
+  const rev = drawingRevisionOf(src);
+  const at = typeof src?.edit?.at === 'string' ? src.edit.at.trim() : '';
+  return withQuery(
+    apiUrl(raw),
+    `rev=${encodeURIComponent(rev)}&_=${encodeURIComponent(at)}`,
+  );
 }
 
 export interface DiagnosticsUrls {
@@ -346,6 +383,19 @@ export const api = {
 
   /** POST /api/generate/stream — SSE variant of `generate` (progress events + result). */
   generateStream: (req: GenerateRequest, opts: GenerateStreamOptions) => generateStream(req, opts),
+
+  /**
+   * POST /api/tasks/{task_id}/edit — transactional CAD / drawing edit. Returns a
+   * complete refreshed GenerateResponse (new revision, drawing URLs, QA, edit
+   * history, …). Validation / CAD / QA failures return 422 and keep the previous
+   * revision intact; gate conflicts return 409.
+   */
+  editTask: (taskId: string, req: EditRequest, timeoutMs = 200000) =>
+    request<GenerateResponse>(`/api/tasks/${encodeURIComponent(taskId)}/edit`, {
+      method: 'POST',
+      body: req,
+      timeoutMs,
+    }),
 
   /** POST /api/process — template-first, fast. */
   process: (req: ProcessRequest) =>

@@ -3,14 +3,19 @@
 // history, project import/export and layout (sidebar + workspace + composer).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
+import CadEditor from './components/CadEditor';
 import type { ChatActions, ChatPanelProps } from './components/ChatPanel';
 import Composer from './components/Composer';
+import DrawingEditor from './components/DrawingEditor';
+import DrawingPreviewModal, { pickDrawingUrls } from './components/DrawingPreview';
+import DrawingStage from './components/DrawingStage';
 import ReportPanel from './components/ReportPanel';
 import RightRail, { type RailTab } from './components/RightRail';
 import SettingsModal, { type SettingsTab } from './components/SettingsModal';
 import Sidebar from './components/Sidebar';
 import Timeline from './components/Timeline';
-import Viewport3D, { type GenAnimState } from './components/Viewport3D';
+import Viewport3D, { type GenAnimState, type StageMode } from './components/Viewport3D';
+import WorkflowStepper, { deriveWorkflowSteps } from './components/WorkflowStepper';
 import {
   GEN_STAGE_KEYS,
   PROCESS_STEPS,
@@ -19,11 +24,13 @@ import {
   applyGenerateStageEvent,
   buildRestoredChat,
   errorDetailOf,
+  errorStatusOf,
   finalizeStages,
   initialGenStages,
   lastCodeLines,
   miniStages,
   shortError,
+  sumAttemptMs,
   timedCall,
   upsertStage,
   type ChatAssistantItem,
@@ -57,11 +64,20 @@ import {
   type StageErrors,
   type StageStates,
 } from './constants';
+import {
+  LINE_GATE_TITLE,
+  canEditCad,
+  drawingRevision,
+  gateBlockedMessage,
+  hasDrawingEntry,
+  hasDrawingSvg,
+  lineGateOf,
+  qaPassed,
+} from './drawing';
 import { clampWorkpieces, errorMessage } from './format';
 import { loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
 import { buildProjectFile, downloadProjectFile, parseProjectFile } from './project';
 import { countsAt, buildPlaybackPlan, type PlaybackCounts } from './three/playback';
-import type { ViewMode } from './three/scene';
 import type {
   GenerateRequest,
   GenerateResponse,
@@ -227,13 +243,33 @@ export default function App() {
 
   const anyBusy = STAGE_ORDER.some((s) => stageState[s] === 'running');
 
+  // --- Workbench stage mode, editors & line-verification gate ----------------
+  /** Center workbench mode: 3D part preview / engineering drawing / line playback. */
+  const [stageMode, setStageMode] = useState<StageMode>('part');
+  /** True only after the user explicitly chose 验证产线回放 for the current generation. */
+  const [lineConfirmed, setLineConfirmed] = useState(false);
+  /** True while the 验证产线回放 / 暂不验证 choice card is waiting in the chat. */
+  const [awaitingLineChoice, setAwaitingLineChoice] = useState(false);
+  const [cadEditorOpen, setCadEditorOpen] = useState(false);
+  const [drawingEditorOpen, setDrawingEditorOpen] = useState(false);
+  const [stagePreviewOpen, setStagePreviewOpen] = useState(false);
+
+  // --- AI chat transcript -----------------------------------------------------
+  const [chat, setChat] = useState<ChatItem[]>([]);
+  const [railTab, setRailTab] = useState<RailTab>('chat');
+
   // --- Playback clock -------------------------------------------------------
-  const [viewMode, setViewMode] = useState<ViewMode>('part');
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(4);
   const [uiTime, setUiTime] = useState(0);
   const clockRef = useRef({ t: 0 });
   const speedRef = useRef(4);
+
+  /** QA gate of the current generation: passed only when publishable + sheet present. */
+  const gate = useMemo(() => lineGateOf(gen), [gen]);
+  const gatePassed = gate.passed;
+  /** Line playback / verification stages are unlocked only after explicit confirmation. */
+  const lineGateOpen = gatePassed && lineConfirmed;
 
   useEffect(() => {
     speedRef.current = speed;
@@ -283,7 +319,16 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (!plan || duration <= 0) return;
-    if (viewMode !== 'line') setViewMode('line');
+    if (!lineGateOpen) {
+      notify(
+        'error',
+        gatePassed ? '请先确认是否验证产线回放，再查看产线回放' : gateBlockedMessage(gen, gate),
+      );
+      setRailTab('chat');
+      if (gatePassed) setAwaitingLineChoice(true);
+      return;
+    }
+    if (stageMode !== 'line') setStageMode('line');
     if (playing) {
       setPlaying(false);
       return;
@@ -293,7 +338,7 @@ export default function App() {
       setUiTime(0);
     }
     setPlaying(true);
-  }, [plan, duration, playing, viewMode]);
+  }, [plan, duration, playing, stageMode, lineGateOpen, gatePassed, gen, gate, notify]);
 
   const handleSeek = useCallback(
     (t: number) => {
@@ -309,20 +354,31 @@ export default function App() {
     setSpeed(next);
   }, []);
 
-  const handleModeChange = useCallback(
-    (mode: ViewMode) => {
-      if (mode === 'line' && !plan) {
-        notify('info', '请先运行仿真，再查看产线回放');
+  /**
+   * Mode switcher guard: 产线回放 requires a passed QA gate AND an explicit
+   * 验证产线回放 confirmation. Blocked clicks explain why (toast + chat card).
+   */
+  const handleStageModeChange = useCallback(
+    (mode: StageMode) => {
+      if (mode === 'line') {
+        if (!gatePassed) {
+          notify('error', gateBlockedMessage(gen, gate));
+          setRailTab('chat');
+          return;
+        }
+        if (!lineConfirmed) {
+          setRailTab('chat');
+          setAwaitingLineChoice(true);
+          notify('info', '需先确认验证产线回放：请在对话中选择「验证产线回放」或「暂不验证」');
+          return;
+        }
+        setStageMode('line');
         return;
       }
-      setViewMode(mode);
+      setStageMode(mode);
     },
-    [plan, notify],
+    [gen, gate, gatePassed, lineConfirmed, notify],
   );
-
-  // --- AI chat transcript -----------------------------------------------------
-  const [chat, setChat] = useState<ChatItem[]>([]);
-  const [railTab, setRailTab] = useState<RailTab>('chat');
 
   const msgSeq = useRef(0);
   const nextMsgId = useCallback(
@@ -414,8 +470,170 @@ export default function App() {
     clockRef.current.t = 0;
     setUiTime(0);
     setPlaying(false);
-    setViewMode('part');
+    setStagePreviewOpen(false);
+    // Gated flow: every fresh generation resets the line-verification choice;
+    // a passed QA gate opens the explicit 验证 / 暂不验证 choice card.
+    setLineConfirmed(false);
+    setAwaitingLineChoice(qaPassed(res));
+    // Show the engineering drawing stage right away (views + QA badge, or the blocked placeholder).
+    setStageMode('drawing');
   }, []);
+
+  /** Refresh the latest generate result card in the chat transcript after an edit. */
+  const applyEditedToChat = useCallback((newGen: GenerateResponse) => {
+    setChat((prev) => {
+      let lastGenIdx = -1;
+      prev.forEach((it, i) => {
+        if (it.role === 'assistant' && it.kind === 'generate' && it.gen && !it.live) lastGenIdx = i;
+      });
+      const next: ChatItem[] = [];
+      prev.forEach((it, i) => {
+        if (it.role !== 'assistant') {
+          next.push(it);
+          return;
+        }
+        if (i === lastGenIdx) {
+          next.push({
+            ...it,
+            gen: newGen,
+            taskId: newGen.task_id || it.taskId || null,
+            elapsedMs: sumAttemptMs(newGen) || it.elapsedMs,
+            error: null,
+            errorDetail: null,
+          });
+          return;
+        }
+        // A successful edit clears the backend's process / simulate / report stages.
+        if (
+          lastGenIdx >= 0 &&
+          i > lastGenIdx &&
+          (it.kind === 'process' || it.kind === 'simulate' || it.kind === 'report')
+        ) {
+          return;
+        }
+        next.push(it);
+      });
+      return next;
+    });
+  }, []);
+
+  /**
+   * Apply a successful /edit response (CAD or drawing): refresh the generation,
+   * clear process / simulate / report artefacts, re-evaluate the QA gate and
+   * return to the drawing stage. Blocks / report drawer are closed.
+   */
+  const handleEdited = useCallback(
+    (newGen: GenerateResponse, kind: 'cad' | 'drawing') => {
+      setGen(newGen);
+      setPartRevision((r) => r + 1);
+      if (newGen.task_id) {
+        setTaskId(newGen.task_id);
+        setLastTaskId(newGen.task_id);
+      }
+      setProc(null);
+      setSim(null);
+      setReport(null);
+      setReportOpen(false);
+      clockRef.current.t = 0;
+      setUiTime(0);
+      setPlaying(false);
+      setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
+      setStageErrors({});
+      setDemo(IDLE_DEMO);
+      const passed = qaPassed(newGen);
+      setLineConfirmed(false);
+      setAwaitingLineChoice(passed);
+      setStageMode('drawing');
+      setCadEditorOpen(false);
+      setDrawingEditorOpen(false);
+      setStagePreviewOpen(false);
+      applyEditedToChat(newGen);
+      const rev = drawingRevision(newGen);
+      const nextGate = lineGateOf(newGen);
+      const qaLabel = nextGate.qa?.label || '';
+      notify(
+        passed ? 'ok' : 'info',
+        passed
+          ? `已应用${kind === 'cad' ? '参数/脚本' : '图纸'}修改 · 版本 ${rev}${qaLabel ? ` · ${qaLabel}` : ''} · 请确认是否验证产线回放`
+          : `已应用${kind === 'cad' ? '参数/脚本' : '图纸'}修改 · 版本 ${rev} · 工程图仍需修正 QA 问题`,
+      );
+      void refreshTasks();
+    },
+    [applyEditedToChat, notify, refreshTasks],
+  );
+
+  /** Open the CAD editor for the current generation (guarded by script availability). */
+  const openCadEditor = useCallback(
+    (target?: GenerateResponse | null) => {
+      const g = target ?? gen;
+      if (!g) {
+        notify('info', '请先生成模型，再编辑 CAD 参数');
+        return;
+      }
+      if (!canEditCad(g)) {
+        notify('info', '当前模型没有可编辑的 CAD 脚本，请重新生成模型后再编辑');
+        return;
+      }
+      setStagePreviewOpen(false);
+      setDrawingEditorOpen(false);
+      setCadEditorOpen(true);
+    },
+    [gen, notify],
+  );
+
+  /** Open the drawing editor modal for the current generation. */
+  const openDrawingEditor = useCallback(
+    (target?: GenerateResponse | null) => {
+      const g = target ?? gen;
+      if (!g) {
+        notify('info', '请先生成模型，再编辑图纸');
+        return;
+      }
+      setStagePreviewOpen(false);
+      setCadEditorOpen(false);
+      setDrawingEditorOpen(true);
+    },
+    [gen, notify],
+  );
+
+  /**
+   * Backend rejected process/simulate with 409 (QA gate): resync the task from
+   * the server so the UI reflects its gate state, drop the line confirmation
+   * and leave the line stage.
+   */
+  const resyncAfterGateReject = useCallback(
+    async (tid: string | null) => {
+      const id = tid || gen?.task_id || null;
+      setLineConfirmed(false);
+      setAwaitingLineChoice(false);
+      setStageMode((prev) => (prev === 'line' ? 'drawing' : prev));
+      if (!id) return;
+      try {
+        const detail = await api.getTask(id);
+        if (!detail.generate) {
+          void refreshTasks();
+          return;
+        }
+        const fresh = detail.generate;
+        setGen(fresh);
+        applyEditedToChat(fresh);
+        setProc(detail.process ?? null);
+        setSim(detail.simulate ?? null);
+        setReport(detail.report ?? null);
+        setStageState({
+          generate: 'done',
+          process: detail.process ? 'done' : 'idle',
+          simulate: detail.simulate ? 'done' : 'idle',
+          report: detail.report ? 'done' : 'idle',
+        });
+        setStageMode(hasDrawingSvg(fresh) ? 'drawing' : 'part');
+        void refreshTasks();
+      } catch {
+        // Keep the current artefacts; the 409 message is already surfaced by the failed stage card.
+      }
+    },
+    [applyEditedToChat, gen, refreshTasks],
+  );
 
   // --- Pipeline flows (append live AI messages to the chat) --------------------
 
@@ -755,7 +973,7 @@ export default function App() {
         errorDetail: errorDetailOf(outcome.error),
         stages: finalizeStages(it.stages, false),
       }));
-      return { res: null, errorMsg: msg, stale: false };
+      return { res: null, errorMsg: msg, stale: false, errorStatus: errorStatusOf(outcome.error) };
     },
     [nextMsgId, patchChatItem, playMiniStages],
   );
@@ -815,6 +1033,27 @@ export default function App() {
   );
 
   // --- Pipeline actions -------------------------------------------------------
+  /**
+   * Composer / chat stage buttons while the generation is not confirmed:
+   * re-open the 验证产线回放 choice card (no API call), or explain the QA block.
+   */
+  const promptLineChoice = useCallback(
+    (message = '请先确认是否验证产线回放') => {
+      setRailTab('chat');
+      if (!gen) {
+        notify('info', '请先生成模型');
+        return;
+      }
+      if (!qaPassed(gen)) {
+        notify('error', gateBlockedMessage(gen, gate));
+        return;
+      }
+      setAwaitingLineChoice(true);
+      notify('info', message);
+    },
+    [gen, gate, notify],
+  );
+
   const handleGenerate = useCallback(async () => {
     const text = prompt.trim();
     if (!text) {
@@ -827,6 +1066,11 @@ export default function App() {
     const reuseTask = taskId;
     setRailTab('chat');
     setDemo(IDLE_DEMO);
+    setAwaitingLineChoice(false);
+    setLineConfirmed(false);
+    setCadEditorOpen(false);
+    setDrawingEditorOpen(false);
+    setStagePreviewOpen(false);
     clearStageError('generate');
     setStageState((prev) => ({ ...prev, generate: 'running' }));
     appendUserMessage(text, workpieces, seed);
@@ -840,9 +1084,16 @@ export default function App() {
       });
       if (outcome.stale) return;
       if (outcome.res) {
+        const passed = qaPassed(outcome.res);
         setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
         setStageErrors({});
-        notify('ok', `模型已生成（${outcome.res.source === 'llm' ? 'LLM 生成' : '兜底缓存'}）`);
+        const srcLabel = outcome.res.source === 'llm' ? 'LLM 生成' : '兜底缓存';
+        notify(
+          passed ? 'ok' : 'error',
+          passed
+            ? `模型与工程图已生成（${srcLabel}）· QA 通过，请确认是否验证产线回放`
+            : `模型已生成（${srcLabel}），但工程图未通过 QA 门禁，产线回放已阻止`,
+        );
         void refreshTasks();
       } else {
         const msg = outcome.errorMsg ?? '生成失败';
@@ -870,6 +1121,16 @@ export default function App() {
   const handleProcess = useCallback(async () => {
     if (!gen) return;
     if (busyRef.current) return;
+    // Gate: QA must pass and the user must have confirmed 验证产线回放.
+    if (!qaPassed(gen)) {
+      notify('error', gateBlockedMessage(gen, gate));
+      setRailTab('chat');
+      return;
+    }
+    if (!lineConfirmed) {
+      promptLineChoice();
+      return;
+    }
     busyRef.current = true;
     const opId = ++opSeqRef.current;
     const reuseTask = taskId;
@@ -886,7 +1147,7 @@ export default function App() {
         clockRef.current.t = 0;
         setUiTime(0);
         setPlaying(false);
-        setViewMode('part');
+        setStageMode('line');
       });
       if (outcome.stale) return;
       if (outcome.res) {
@@ -899,15 +1160,40 @@ export default function App() {
         setStageState((prev) => ({ ...prev, process: 'error' }));
         setStageErrors((prev) => ({ ...prev, process: msg }));
         notify('error', `生成工序失败：${msg}`);
+        if (outcome.errorStatus === 409) void resyncAfterGateReject(reuseTask);
       }
     } finally {
       if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [gen, taskId, notify, clearStageError, refreshTasks, runProcessFlow]);
+  }, [
+    gen,
+    gate,
+    lineConfirmed,
+    taskId,
+    notify,
+    promptLineChoice,
+    clearStageError,
+    refreshTasks,
+    runProcessFlow,
+    resyncAfterGateReject,
+  ]);
 
   const handleSimulate = useCallback(async () => {
-    if (!proc) return;
+    if (!gen) return;
     if (busyRef.current) return;
+    if (!qaPassed(gen)) {
+      notify('error', gateBlockedMessage(gen, gate));
+      setRailTab('chat');
+      return;
+    }
+    if (!lineConfirmed) {
+      promptLineChoice();
+      return;
+    }
+    if (!proc) {
+      notify('info', '请先生成工序，再运行仿真');
+      return;
+    }
     busyRef.current = true;
     const opId = ++opSeqRef.current;
     const reuseTask = taskId;
@@ -930,7 +1216,7 @@ export default function App() {
         setUiTime(0);
         speedRef.current = 4;
         setSpeed(4);
-        setViewMode('line');
+        setStageMode('line');
         setPlaying(true);
       });
       if (outcome.stale) return;
@@ -948,25 +1234,38 @@ export default function App() {
         setStageState((prev) => ({ ...prev, simulate: 'error' }));
         setStageErrors((prev) => ({ ...prev, simulate: msg }));
         notify('error', `运行仿真失败：${msg}`);
+        if (outcome.errorStatus === 409) void resyncAfterGateReject(reuseTask);
       }
     } finally {
       if (opSeqRef.current === opId) busyRef.current = false;
     }
   }, [
+    gen,
+    gate,
+    lineConfirmed,
     proc,
     taskId,
     workpiecesText,
     seed,
     notify,
+    promptLineChoice,
     clearStageError,
     refreshTasks,
     runSimulateFlow,
+    resyncAfterGateReject,
   ]);
 
   const handleReport = useCallback(async () => {
     const tid = sim?.task_id || taskId;
     if (!sim || !tid) {
       notify('info', '请先运行仿真，再生成报告');
+      return;
+    }
+    if (!lineGateOpen) {
+      notify(
+        'error',
+        gatePassed ? '请先确认是否验证产线回放，再生成报告' : gateBlockedMessage(gen, gate),
+      );
       return;
     }
     if (busyRef.current) return;
@@ -995,8 +1294,208 @@ export default function App() {
     } finally {
       if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [sim, taskId, notify, clearStageError, refreshTasks, runReportFlow]);
+  }, [
+    sim,
+    taskId,
+    notify,
+    lineGateOpen,
+    gatePassed,
+    gen,
+    gate,
+    clearStageError,
+    refreshTasks,
+    runReportFlow,
+  ]);
 
+  /**
+   * Line-verification chain (生成工序 → 运行仿真 → 生成报告) executed only after
+   * the user confirmed 验证产线回放. Stages whose artefacts already exist are
+   * skipped. The caller owns busyRef + opId.
+   */
+  const runLineStages = useCallback(
+    async (
+      opId: number,
+      g: GenerateResponse,
+      startProc: ProcessResponse | null,
+      startSim: SimulateResponse | null,
+      startReport: ReportResponse | null,
+    ): Promise<'done' | 'error' | 'stale'> => {
+      const tid = g.task_id || taskId;
+      const units = clampWorkpieces(workpiecesText);
+      const seedVal = seed;
+      const isCurrent = () => opSeqRef.current === opId;
+
+      const fail = (stage: Stage, msg: string, status?: number) => {
+        setStageState((prev) => ({ ...prev, [stage]: 'error' }));
+        setStageErrors((prev) => ({ ...prev, [stage]: msg }));
+        setDemo({
+          active: false,
+          stage: null,
+          done: false,
+          error: `${STAGE_LABELS[stage]}失败：${msg}`,
+        });
+        notify('error', `产线验证中断：${STAGE_LABELS[stage]}失败`);
+        void refreshTasks();
+        // 409 from the backend QA gate: resync the task and drop the confirmation.
+        if (status === 409) void resyncAfterGateReject(tid);
+      };
+
+      let currentProc = startProc;
+      let currentSim = startSim;
+      let currentReport = startReport;
+      setRailTab('chat');
+      setStageMode('line');
+      setReportOpen(false);
+
+      // 1) Process plan ---------------------------------------------------------
+      if (!currentProc) {
+        clearStageError('process');
+        setDemo({ active: true, stage: 'process', done: false, error: null });
+        setStageState({
+          generate: 'done',
+          process: 'running',
+          simulate: 'idle',
+          report: 'idle',
+        });
+        const pOutcome = await runProcessFlow(g.params, tid, opId, (res) => {
+          setProc(res);
+          setSim(null);
+          setReport(null);
+          clockRef.current.t = 0;
+          setUiTime(0);
+          setPlaying(false);
+        });
+        if (pOutcome.stale || !isCurrent()) return 'stale';
+        if (!pOutcome.res) {
+          fail('process', pOutcome.errorMsg ?? '生成工序失败', pOutcome.errorStatus);
+          return 'error';
+        }
+        currentProc = pOutcome.res;
+        currentSim = null;
+        currentReport = null;
+        setStageState({ generate: 'done', process: 'done', simulate: 'idle', report: 'idle' });
+        setStageErrors({});
+      }
+
+      // 2) Simulate -------------------------------------------------------------
+      if (!currentSim) {
+        clearStageError('simulate');
+        setDemo({ active: true, stage: 'simulate', done: false, error: null });
+        setStageState({
+          generate: 'done',
+          process: 'done',
+          simulate: 'running',
+          report: 'idle',
+        });
+        const sOutcome = await runSimulateFlow(currentProc.steps, units, tid, seedVal, opId, (res) => {
+          setSim(res);
+          if (res.task_id) {
+            setTaskId(res.task_id);
+            setLastTaskId(res.task_id);
+          }
+          setReport(null);
+          setReportOpen(false);
+          clockRef.current.t = 0;
+          setUiTime(0);
+          speedRef.current = 4;
+          setSpeed(4);
+          setStageMode('line');
+          setPlaying(true);
+        });
+        if (sOutcome.stale || !isCurrent()) return 'stale';
+        if (!sOutcome.res) {
+          fail('simulate', sOutcome.errorMsg ?? '运行仿真失败', sOutcome.errorStatus);
+          return 'error';
+        }
+        currentSim = sOutcome.res;
+        currentReport = null;
+        setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'idle' });
+        setStageErrors({});
+        const realSim = sOutcome.res.meta?.source === 'sim';
+        notify(
+          realSim ? 'ok' : 'info',
+          realSim ? '仿真完成 · 数据来自真实 sim' : '仿真完成 · 使用本地兜底轨迹',
+        );
+        void refreshTasks();
+      }
+
+      // 3) Report ---------------------------------------------------------------
+      if (!currentReport) {
+        clearStageError('report');
+        setDemo({ active: true, stage: 'report', done: false, error: null });
+        setStageState({
+          generate: 'done',
+          process: 'done',
+          simulate: 'done',
+          report: 'running',
+        });
+        const reportTid = currentSim.task_id || g.task_id || taskId || '';
+        const rOutcome = await runReportFlow(reportTid, opId, (res) => {
+          setReport(res);
+          setReportOpen(true);
+        });
+        if (rOutcome.stale || !isCurrent()) return 'stale';
+        if (!rOutcome.res) {
+          fail('report', rOutcome.errorMsg ?? '生成报告失败');
+          return 'error';
+        }
+        currentReport = rOutcome.res;
+      }
+
+      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'done' });
+      setDemo({ active: false, stage: null, done: true, error: null });
+      notify('ok', `一键演示完成：${currentReport.verdict_label || currentReport.verdict}`);
+      void refreshTasks();
+      return 'done';
+    },
+    [
+      taskId,
+      workpiecesText,
+      seed,
+      notify,
+      refreshTasks,
+      clearStageError,
+      runProcessFlow,
+      runSimulateFlow,
+      runReportFlow,
+      resyncAfterGateReject,
+    ],
+  );
+
+  /** Choice card primary action: confirm 验证产线回放 and run the remaining stages. */
+  const verifyLine = useCallback(async () => {
+    if (!gen) return;
+    if (!qaPassed(gen)) {
+      setAwaitingLineChoice(false);
+      notify('error', gateBlockedMessage(gen, gate));
+      return;
+    }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
+    const g = gen;
+    setLineConfirmed(true);
+    setAwaitingLineChoice(false);
+    setStageErrors({});
+    try {
+      await runLineStages(opId, g, proc, sim, report);
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
+    }
+  }, [gen, gate, proc, sim, report, notify, runLineStages]);
+
+  /** Choice card secondary action: 暂不验证 — keep the gate closed, run nothing. */
+  const dismissChoice = useCallback(() => {
+    setAwaitingLineChoice(false);
+    notify('info', '已暂不验证产线回放；可稍后点击「一键演示」或模式栏「产线回放」重新选择');
+  }, [notify]);
+
+  /**
+   * 一键演示: without a generation it runs 生成模型 + 工程图 QA and STOPS at the
+   * 验证产线回放 choice (never auto-runs 工艺/仿真). With a passed, unconfirmed
+   * generation it only re-opens the choice card; once confirmed it runs the
+   * remaining line-verification stages.
+   */
   const handleDemo = useCallback(async () => {
     const text = prompt.trim();
     if (!text) {
@@ -1004,6 +1503,43 @@ export default function App() {
       return;
     }
     if (busyRef.current) return;
+
+    // Existing generation: the QA gate always comes first (legacy / blocked tasks never call process/simulate).
+    if (gen && !qaPassed(gen)) {
+      setRailTab('chat');
+      notify('error', gateBlockedMessage(gen, gate));
+      return;
+    }
+
+    // QA passed but not confirmed yet: only re-open the choice card, never call process/simulate directly.
+    if (gen && !lineConfirmed) {
+      setRailTab('chat');
+      setAwaitingLineChoice(true);
+      notify('info', 'CAD 与工程图已通过 QA，请先确认是否验证产线回放');
+      return;
+    }
+
+    // Confirmed generation: run the remaining line-verification stages.
+    if (gen && lineConfirmed) {
+      setRailTab('chat');
+      if (proc && sim && report) {
+        setStageMode('line');
+        setReportOpen(true);
+        notify('info', '产线验证已完成，可查看产线回放或报告');
+        return;
+      }
+      busyRef.current = true;
+      const opId = ++opSeqRef.current;
+      setStageErrors({});
+      try {
+        await runLineStages(opId, gen, proc, sim, report);
+      } finally {
+        if (opSeqRef.current === opId) busyRef.current = false;
+      }
+      return;
+    }
+
+    // Phase 1: generate CAD + drawing QA, then stop and ask the user.
     busyRef.current = true;
     const opId = ++opSeqRef.current;
     const units = clampWorkpieces(workpiecesText);
@@ -1011,6 +1547,11 @@ export default function App() {
     setRailTab('chat');
     setReportOpen(false);
     setStageErrors({});
+    setAwaitingLineChoice(false);
+    setLineConfirmed(false);
+    setCadEditorOpen(false);
+    setDrawingEditorOpen(false);
+    setStagePreviewOpen(false);
     setDemo({ active: true, stage: 'generate', done: false, error: null });
     setStageState({ generate: 'running', process: 'idle', simulate: 'idle', report: 'idle' });
     appendUserMessage(text, units, seedVal);
@@ -1029,7 +1570,6 @@ export default function App() {
     };
 
     try {
-      // 1) Generate CAD -------------------------------------------------------
       const gOutcome = await runGenerateFlow({
         text,
         reuseTaskId: null,
@@ -1043,58 +1583,21 @@ export default function App() {
         fail('generate', gOutcome.errorMsg ?? '生成失败');
         return;
       }
-
-      // 2) Process plan -------------------------------------------------------
-      setDemo({ active: true, stage: 'process', done: false, error: null });
-      setStageState({ generate: 'done', process: 'running', simulate: 'idle', report: 'idle' });
-      const pOutcome = await runProcessFlow(g.params, g.task_id, opId, (res) => setProc(res));
-      if (pOutcome.stale) return;
-      const p = pOutcome.res;
-      if (!p) {
-        fail('process', pOutcome.errorMsg ?? '生成工序失败');
-        return;
+      // Generation + drawing QA finished; stop here — the user decides whether to verify the line.
+      setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
+      setStageErrors({});
+      if (qaPassed(g)) {
+        setDemo({ active: false, stage: null, done: false, error: null });
+        notify('ok', '模型与工程图已通过 QA 门禁，请确认是否验证产线回放');
+      } else {
+        setDemo({
+          active: false,
+          stage: null,
+          done: false,
+          error: '工程图未通过 QA 门禁，产线回放已阻止',
+        });
+        notify('error', '工程图未通过 QA 门禁，产线回放已阻止，请编辑修正或重新生成');
       }
-
-      // 3) Simulate -----------------------------------------------------------
-      setDemo({ active: true, stage: 'simulate', done: false, error: null });
-      setStageState({ generate: 'done', process: 'done', simulate: 'running', report: 'idle' });
-      const sOutcome = await runSimulateFlow(p.steps, units, g.task_id, seedVal, opId, (res) => {
-        setSim(res);
-        if (res.task_id) {
-          setTaskId(res.task_id);
-          setLastTaskId(res.task_id);
-        }
-        clockRef.current.t = 0;
-        setUiTime(0);
-        speedRef.current = 4;
-        setSpeed(4);
-        setViewMode('line');
-        setPlaying(true);
-      });
-      if (sOutcome.stale) return;
-      const s = sOutcome.res;
-      if (!s) {
-        fail('simulate', sOutcome.errorMsg ?? '运行仿真失败');
-        return;
-      }
-
-      // 4) Report -------------------------------------------------------------
-      setDemo({ active: true, stage: 'report', done: false, error: null });
-      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'running' });
-      const rOutcome = await runReportFlow(s.task_id || g.task_id, opId, (res) => {
-        setReport(res);
-        setReportOpen(true);
-      });
-      if (rOutcome.stale) return;
-      const r = rOutcome.res;
-      if (!r) {
-        fail('report', rOutcome.errorMsg ?? '生成报告失败');
-        return;
-      }
-
-      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'done' });
-      setDemo({ active: false, stage: null, done: true, error: null });
-      notify('ok', `一键演示完成：${r.verdict_label || r.verdict}`);
       void refreshTasks();
     } finally {
       if (opSeqRef.current === opId) busyRef.current = false;
@@ -1104,13 +1607,17 @@ export default function App() {
     workpiecesText,
     seed,
     materialId,
+    gen,
+    lineConfirmed,
+    proc,
+    sim,
+    report,
+    gate,
     notify,
     refreshTasks,
     appendUserMessage,
     runGenerateFlow,
-    runProcessFlow,
-    runSimulateFlow,
-    runReportFlow,
+    runLineStages,
     applyGenerateResult,
   ]);
 
@@ -1131,7 +1638,12 @@ export default function App() {
     clockRef.current.t = 0;
     setUiTime(0);
     setPlaying(false);
-    setViewMode('part');
+    setStageMode('part');
+    setLineConfirmed(false);
+    setAwaitingLineChoice(false);
+    setCadEditorOpen(false);
+    setDrawingEditorOpen(false);
+    setStagePreviewOpen(false);
     setStageState(IDLE_STAGES);
     setStageErrors({});
     setDemo(IDLE_DEMO);
@@ -1181,7 +1693,16 @@ export default function App() {
       clockRef.current.t = 0;
       setUiTime(0);
       setPlaying(false);
-      setViewMode(p.sim ? 'line' : 'part');
+      // Restored tasks: a simulate payload means the line was already verified.
+      // Without simulate, a passed QA gate re-opens the 验证产线回放 choice card.
+      const restoredGatePassed = qaPassed(p.gen);
+      const restoredLineConfirmed = !!p.sim;
+      setLineConfirmed(restoredLineConfirmed);
+      setAwaitingLineChoice(restoredGatePassed && !p.sim);
+      setStageMode(restoredGatePassed && p.sim ? 'line' : p.gen ? 'drawing' : 'part');
+      setCadEditorOpen(false);
+      setDrawingEditorOpen(false);
+      setStagePreviewOpen(false);
       setStageState({
         generate: p.gen ? 'done' : 'idle',
         process: p.proc ? 'done' : 'idle',
@@ -1331,7 +1852,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
-      if (settingsOpen || reportOpen) return;
+      if (settingsOpen || reportOpen || cadEditorOpen || drawingEditorOpen || stagePreviewOpen) return;
       const target = e.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
@@ -1352,7 +1873,15 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen, reportOpen, sim, handleTogglePlay]);
+  }, [
+    settingsOpen,
+    reportOpen,
+    cadEditorOpen,
+    drawingEditorOpen,
+    stagePreviewOpen,
+    sim,
+    handleTogglePlay,
+  ]);
 
   // --- Derived status for top bar / sidebar -------------------------------------
   const offline = !health && healthError !== null;
@@ -1401,7 +1930,7 @@ export default function App() {
     }
   }
 
-  const reportDisabled = !sim || anyBusy;
+  const reportDisabled = !sim || anyBusy || !lineGateOpen;
 
   const titleSource = prompt.replace(/\s+/g, ' ').trim();
   const titleText = titleSource
@@ -1453,9 +1982,24 @@ export default function App() {
         setReport(target);
         setReportOpen(true);
       },
-      onViewPart: () => setViewMode('part'),
+      onViewPart: () => handleStageModeChange('part'),
+      onEditCad: (g: GenerateResponse) => openCadEditor(g),
+      onEditDrawing: (g: GenerateResponse) => openDrawingEditor(g),
+      onVerifyLine: () => void verifyLine(),
+      onSkipLine: dismissChoice,
+      onRegenerate: () => void handleGenerate(),
     }),
-    [handleProcess, handleSimulate, handleReport],
+    [
+      handleProcess,
+      handleSimulate,
+      handleReport,
+      handleStageModeChange,
+      openCadEditor,
+      openDrawingEditor,
+      verifyLine,
+      dismissChoice,
+      handleGenerate,
+    ],
   );
 
   const chatPanelProps = useMemo<ChatPanelProps>(
@@ -1466,9 +2010,61 @@ export default function App() {
       hasSim: !!sim,
       actions: chatActions,
       taskId: lastTaskId,
+      gen,
+      awaitingLineChoice,
+      lineConfirmed,
     }),
-    [chat, anyBusy, proc, sim, chatActions, lastTaskId],
+    [chat, anyBusy, proc, sim, chatActions, lastTaskId, gen, awaitingLineChoice, lineConfirmed],
   );
+
+  // --- Workbench stepper / mode guards / stage props ----------------------------
+  const workflowSteps = useMemo(
+    () =>
+      deriveWorkflowSteps({
+        hasGen: !!gen,
+        gatePassed,
+        gateLegacy: gate.state === 'legacy',
+        lineConfirmed,
+        awaitingChoice: awaitingLineChoice,
+        generateRunning: stageState.generate === 'running',
+        generateError: stageState.generate === 'error',
+        procRunning: stageState.process === 'running',
+        simRunning: stageState.simulate === 'running',
+        reportRunning: stageState.report === 'running',
+        hasProc: !!proc,
+        hasSim: !!sim,
+        hasReport: !!report,
+      }),
+    [gen, gate.state, gatePassed, lineConfirmed, awaitingLineChoice, stageState, proc, sim, report],
+  );
+
+  const lineGateTitle = lineGateOpen
+    ? '查看产线数字孪生回放'
+    : gatePassed
+      ? `${LINE_GATE_TITLE}（当前等待确认）`
+      : `${LINE_GATE_TITLE}（当前未通过 QA 门禁）`;
+  const lineGateState: 'ok' | 'confirm' | 'blocked' = lineGateOpen
+    ? 'ok'
+    : gatePassed
+      ? 'confirm'
+      : 'blocked';
+
+  const linePendingText = !gatePassed
+    ? gateBlockedMessage(gen, gate)
+    : !lineConfirmed
+      ? `${LINE_GATE_TITLE}：请在对话中选择「验证产线回放」或「暂不验证」。`
+      : stageState.process === 'running'
+        ? '正在生成工序…'
+        : stageState.simulate === 'running'
+          ? '正在运行产线仿真推演…'
+          : proc && !sim
+            ? '工序已生成，等待运行仿真（点击「运行仿真」或「一键演示」）。'
+            : '等待生成工序并运行仿真，完成后自动开始产线回放。';
+
+  const stageRevision = drawingRevision(gen);
+  const stageDrawingLabel = gen ? `A4 · 版本 ${stageRevision}` : undefined;
+  const previewUrls = useMemo(() => pickDrawingUrls(gen), [gen]);
+  const editTaskId = taskId ?? gen?.task_id ?? null;
 
   return (
     <div className={`app ${prefs.sidebarCollapsed ? 'is-collapsed' : ''}`}>
@@ -1534,7 +2130,13 @@ export default function App() {
               className="btn btn-primary"
               onClick={() => void handleReport()}
               disabled={reportDisabled}
-              title={sim ? '生成可行性报告并打开报告面板' : '请先运行仿真，再生成报告'}
+              title={
+                sim
+                  ? lineGateOpen
+                    ? '生成可行性报告并打开报告面板'
+                    : '请先通过 CAD 与工程图 QA 并确认验证产线回放'
+                  : '请先运行仿真，再生成报告'
+              }
             >
               {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
               <span className="btn-label">生成报告</span>
@@ -1593,25 +2195,46 @@ export default function App() {
         ) : null}
 
         <main className="stage-row">
-          <section className="center" aria-label="三维视口">
+          <section
+            className="center"
+            aria-label={stageMode === 'drawing' ? '工程图工作区' : '三维视口'}
+          >
             <Viewport3D
-              mode={viewMode}
-              onModeChange={handleModeChange}
-              canShowLine={!!plan}
+              mode={stageMode === 'line' ? 'line' : 'part'}
+              onModeChange={(m) => handleStageModeChange(m === 'line' ? 'line' : 'part')}
+              canShowLine={!!plan && lineGateOpen}
               stlUrl={gen?.stl_url ?? ''}
               partRevision={partRevision}
-              plan={plan}
+              plan={lineGateOpen ? plan : null}
               getTime={getTime}
-              lineCounts={counts}
+              lineCounts={lineGateOpen ? counts : null}
               genAnim={genAnim}
+              stageMode={stageMode}
+              onStageModeChange={handleStageModeChange}
+              lineGateTitle={lineGateTitle}
+              lineGateState={lineGateState}
+              stepper={<WorkflowStepper steps={workflowSteps} />}
+              drawingLabel={stageDrawingLabel}
+              linePendingText={linePendingText}
+              drawingBody={
+                <DrawingStage
+                  gen={gen}
+                  gate={gate}
+                  generating={stageState.generate === 'running'}
+                  onEditCad={() => openCadEditor()}
+                  onEditDrawing={() => openDrawingEditor()}
+                  onOpenPreview={() => setStagePreviewOpen(true)}
+                  onRegenerate={() => void handleGenerate()}
+                />
+              }
             />
             <Timeline
-              hasPlan={!!plan}
+              hasPlan={!!plan && lineGateOpen}
               duration={duration}
               currentTime={uiTime}
               playing={playing}
               speed={speed}
-              counts={counts}
+              counts={lineGateOpen ? counts : null}
               onTogglePlay={handleTogglePlay}
               onSpeedChange={handleSpeedChange}
               onSeek={handleSeek}
@@ -1628,6 +2251,8 @@ export default function App() {
             health={health}
             onOpenSettings={() => openSettings('model')}
             chat={chatPanelProps}
+            onEditCad={(g) => openCadEditor(g)}
+            onEditDrawing={(g) => openDrawingEditor(g)}
           />
         </main>
 
@@ -1670,6 +2295,53 @@ export default function App() {
 
       {reportOpen && report ? (
         <ReportPanel report={report} onClose={closeReport} notify={notify} />
+      ) : null}
+
+      {stagePreviewOpen && gen ? (
+        <DrawingPreviewModal
+          svgUrl={previewUrls.svgUrl}
+          dxfUrl={previewUrls.dxfUrl}
+          pdfUrl={previewUrls.pdfUrl}
+          qaUrl={previewUrls.qaUrl}
+          mbdUrl={previewUrls.mbdUrl}
+          qa={gen.drawing_qa}
+          drawingError={gen.drawing_error}
+          taskId={gen.task_id}
+          material={gen.material}
+          massKg={gen.metrics?.mass_kg}
+          assumptions={gen.assumptions}
+          onEditDrawing={
+            hasDrawingEntry(gen)
+              ? () => {
+                  setStagePreviewOpen(false);
+                  openDrawingEditor(gen);
+                }
+              : undefined
+          }
+          onClose={() => setStagePreviewOpen(false)}
+        />
+      ) : null}
+
+      {cadEditorOpen && gen ? (
+        <CadEditor
+          key={`cad-${gen.task_id}-${stageRevision}-${gen.edit?.at ?? ''}`}
+          gen={gen}
+          taskId={editTaskId}
+          onClose={() => setCadEditorOpen(false)}
+          onApplied={(res) => handleEdited(res, 'cad')}
+          notify={notify}
+        />
+      ) : null}
+
+      {drawingEditorOpen && gen ? (
+        <DrawingEditor
+          key={`draw-${gen.task_id}-${stageRevision}-${gen.edit?.at ?? ''}`}
+          gen={gen}
+          taskId={editTaskId}
+          onClose={() => setDrawingEditorOpen(false)}
+          onApplied={(res) => handleEdited(res, 'drawing')}
+          notify={notify}
+        />
       ) : null}
 
       <div className="toast-stack" aria-live="polite">

@@ -1243,11 +1243,27 @@ class _Drawing:
         self.task_id = task_id
         self.mbd: dict[str, Any] | None = mbd if isinstance(mbd, dict) else None
         self.date_str = date if isinstance(date, str) and date.strip() else datetime.now().strftime("%Y-%m-%d")
-        raw_name = _clean_label(part_name or "part", limit=40)
+        raw_name = _clean_label(part_name or "part", limit=60)
         shape_param = self.params.get("shape")
-        self.shape_key = _clean_label(shape_param if isinstance(shape_param, str) and shape_param.strip() else raw_name, limit=40).lower()
-        self.raw_label = _clean_label(shape_param if isinstance(shape_param, str) and shape_param.strip() else raw_name, limit=32)
-        self.display_zh = PART_NAMES.get(self.shape_key, _clean_label(self.raw_label, limit=24))
+        shape_text = (
+            _clean_label(shape_param, limit=40)
+            if isinstance(shape_param, str) and shape_param.strip() else None
+        )
+        mbd_part_name: str | None = None
+        if isinstance(mbd, dict):
+            pre_trace = mbd.get("traceability")
+            if isinstance(pre_trace, dict) and isinstance(pre_trace.get("part_name"), str) and pre_trace["part_name"].strip():
+                mbd_part_name = _clean_label(pre_trace["part_name"], limit=60)
+        if mbd_part_name and shape_text and mbd_part_name != shape_text:
+            # Explicit drawing title-block part_name override (no longer the shape/script label):
+            # show it verbatim instead of the Chinese PART_NAMES mapping.
+            self.shape_key = shape_text.lower()
+            self.raw_label = mbd_part_name
+            self.display_zh = mbd_part_name
+        else:
+            self.shape_key = _clean_label(shape_text or raw_name, limit=40).lower()
+            self.raw_label = _clean_label(shape_text or raw_name, limit=32)
+            self.display_zh = PART_NAMES.get(self.shape_key, _clean_label(self.raw_label, limit=24))
 
         bbox = part.bounding_box()
         size = bbox.size
@@ -1324,6 +1340,22 @@ class _Drawing:
         if isinstance(volume, (int, float)) and not isinstance(volume, bool) and volume > 0:
             return round(float(volume) * self.density / 1e6, 3)
         return None
+
+    def _general_notes(self) -> dict[str, str]:
+        """General notes shown on the sheet (MBD-driven in MBD mode, defaults otherwise)."""
+        notes = {
+            "roughness": "其余 Ra12.5",
+            "linear_tolerance": "GB/T 1804-m",
+            "geometric_tolerance": "GB/T 1184-K",
+            "projection": "第一角画法",
+        }
+        raw = self.mbd_pmi.get("general_notes") if isinstance(self.mbd_pmi, dict) else None
+        if isinstance(raw, dict):
+            for key in ("roughness", "linear_tolerance", "geometric_tolerance", "projection"):
+                value = raw.get(key)
+                if isinstance(value, str) and value.strip():
+                    notes[key] = " ".join(value.split())
+        return notes
 
     # ------------------------------------------------------------------ MBD context & manifest
 
@@ -1449,6 +1481,14 @@ class _Drawing:
             if t.get("characteristic") == characteristic:
                 return t
         return None
+
+    def _mbd_rough_value(self, target: Any, default: str) -> str:
+        """MBD roughness value assigned to `target` (the default when none is recorded)."""
+        if isinstance(target, str) and target:
+            for r in self.mbd_roughness:
+                if r.get("target") == target and isinstance(r.get("value"), str) and r["value"].strip():
+                    return r["value"].strip()
+        return default
 
     def _axis_targets(self, axis_idx: int) -> list[str]:
         """MBD feature ids reaching the axis-aligned bbox extremes (planes first, else cylinders)."""
@@ -1974,12 +2014,7 @@ class _Drawing:
             "frame": list(FRAME_RECT), "title_block": list(TITLE_BLOCK),
         })
         self.manifest["annotations"]["tech_requirements"] = list(self._drawn_tech_items)
-        self.manifest["annotations"]["general_notes"] = {
-            "roughness": "其余 Ra12.5",
-            "linear_tolerance": "GB/T 1804-m",
-            "geometric_tolerance": "GB/T 1184-K",
-            "projection": "第一角画法",
-        }
+        self.manifest["annotations"]["general_notes"] = self._general_notes()
         self._record_views()
 
     # ------------------------------------------------------------------ views & layout
@@ -2221,7 +2256,7 @@ class _Drawing:
     def _draw_general_roughness(self) -> None:
         sheet = self.sheet
         x, y = GENERAL_RA_POS
-        label = "其余 Ra12.5"
+        label = self._general_notes()["roughness"]
         font = 2.55
         h = 3.3
         w_label = _text_w(label, font)
@@ -2242,6 +2277,19 @@ class _Drawing:
         x0, y0, x1, y1 = TITLE_BLOCK
         c0, c1, c2, c3, c4, c5, c6 = x0, x0 + 13.0, x0 + 65.0, x0 + 77.0, x0 + 100.0, x0 + 111.0, x1
         rows = [y1 - i * 8.8 for i in range(6)]  # r0 (top) .. r5 (bottom = y0)
+
+        # Editable identity: MBD traceability carries the (possibly overridden) values.
+        def _trace_text(key: str, default: str) -> str:
+            raw = self.mbd_trace.get(key) if self.mbd is not None else None
+            if isinstance(raw, str) and raw.strip():
+                return " ".join(raw.split())
+            return default
+
+        designer = _trace_text("designer", "Virtual Path AI-Fab")
+        reviewer = _trace_text("reviewer", "—")
+        approver = _trace_text("approver", "—")
+        raw_qty = self.mbd_trace.get("quantity") if self.mbd is not None else 1
+        quantity = raw_qty if isinstance(raw_qty, int) and not isinstance(raw_qty, bool) and raw_qty >= 1 else 1
 
         _rect(sheet, x0, y0, x1, y1)
         for y in rows[1:-1]:
@@ -2295,23 +2343,23 @@ class _Drawing:
         label_cell(c2, c3, rows[1], rows[2], "比例")
         value_cell(c3, c4, rows[1], rows[2], self.scale_label, preferred=2.6)
         label_cell(c4, c5, rows[1], rows[2], "数量")
-        value_cell(c5, c6, rows[1], rows[2], "1", preferred=2.6)
+        value_cell(c5, c6, rows[1], rows[2], str(quantity), preferred=2.6)
 
-        # Row 3: 设计 | value | 审核 | — | 日期 | value
+        # Row 3: 设计 | value | 审核 | value | 日期 | value
         vline(c1, 2, 3); vline(c2, 2, 3); vline(c3, 2, 3); vline(c4, 2, 3); vline(c5, 2, 3)
         label_cell(c0, c1, rows[2], rows[3], "设计")
-        value_cell(c1, c2, rows[2], rows[3], "Virtual Path AI-Fab", preferred=2.4)
+        value_cell(c1, c2, rows[2], rows[3], designer, preferred=2.4)
         label_cell(c2, c3, rows[2], rows[3], "审核")
-        value_cell(c3, c4, rows[2], rows[3], "—", preferred=2.6)
+        value_cell(c3, c4, rows[2], rows[3], reviewer, preferred=2.6)
         label_cell(c4, c5, rows[2], rows[3], "日期")
         value_cell(c5, c6, rows[2], rows[3], self.date_str, preferred=2.15)
 
-        # Row 4: 绘图 | value | 批准 | — | 页次 | 共 1 张 第 1 张
+        # Row 4: 绘图 | value | 批准 | value | 页次 | 共 1 张 第 1 张
         vline(c1, 3, 4); vline(c2, 3, 4); vline(c3, 3, 4); vline(c4, 3, 4); vline(c5, 3, 4)
         label_cell(c0, c1, rows[3], rows[4], "绘图")
-        value_cell(c1, c2, rows[3], rows[4], "Virtual Path AI-Fab", preferred=2.4)
+        value_cell(c1, c2, rows[3], rows[4], designer, preferred=2.4)
         label_cell(c2, c3, rows[3], rows[4], "批准")
-        value_cell(c3, c4, rows[3], rows[4], "—", preferred=2.6)
+        value_cell(c3, c4, rows[3], rows[4], approver, preferred=2.6)
         label_cell(c4, c5, rows[3], rows[4], "页次")
         value_cell(c5, c6, rows[3], rows[4], "共 1 张 第 1 张", preferred=1.95)
 
@@ -2338,12 +2386,15 @@ class _Drawing:
                 "revision": self.revision,
                 "material": mat_name,
                 "scale": self.scale_label,
-                "quantity": 1,
+                "quantity": quantity,
                 "mass_kg": round(self.mass_kg, 3) if self.mass_kg is not None else None,
                 "date": self.date_str,
                 "projection": "first_angle",
                 "unit": "mm",
-                "design": "Virtual Path AI-Fab",
+                "design": designer,
+                "designer": designer,
+                "reviewer": reviewer,
+                "approver": approver,
             }
 
     def _draw_projection_symbol(self, cx: float, cy: float) -> None:
@@ -2394,7 +2445,16 @@ class _Drawing:
         _rect(sheet, x0, y0, x1, y1)
         heading_h = 3.2
         sheet.add_text("技术要求", x0 + 4.5, y1 - 5.0, heading_h, anchor="left", bold=True)
-        items = self._requirement_items()
+        if self.mbd is not None:
+            # MBD/mode overrides: the drawn lines are the (possibly edited) MBD pmi.notes.
+            raw_notes = self.mbd_pmi.get("notes")
+            notes = (
+                [" ".join(str(item).split()) for item in raw_notes if isinstance(item, str) and str(item).strip()]
+                if isinstance(raw_notes, list) else []
+            )
+            items = notes or self._requirement_items()
+        else:
+            items = self._requirement_items()
         number_x = x0 + 4.5
         text_x = x0 + 10.2
         max_w = (x1 - 4.0) - text_x
@@ -2806,41 +2866,39 @@ class _Drawing:
         return lines
 
     def _prismatic_roughness(self) -> None:
-        """Ra ticks on the lower views: Ra3.2 on the machined top face, Ra6.3 on the side face (rotated tick)."""
+        """Ra ticks on the lower views bound to the MBD roughness assignments (defaults without MBD)."""
         sheet = self.sheet
         mx0 = self.x_main0
         lx1 = self.x_low1
         ly0, ly1 = self.y_low0, self.y_low_top
-        # Ra3.2 tick on the top edge of the main view (machined main face, clear of the label at left).
+        # Ra tick on the top edge of the main view (machined main face, clear of the label at left).
         main_w = self.x_main1 - mx0
         tick_x = min(max(mx0 + 0.72 * main_w, mx0 + 23.0), self.x_main1 - 1.0)
         tick_y = self._edge_y(self.main.sheet_outline, tick_x, pick_max=True, default=self.y_main1)
+        top_id = self._mbd_top_plane_id() if self.manifest is not None else None
+        top_ra = self._mbd_rough_value(top_id, "Ra3.2")
         if main_w >= 8.0 and tick_y is not None:
-            _roughness(sheet, tick_x, tick_y, "Ra3.2", h=3.1, font=2.2)
-            if self.manifest is not None:
-                top_id = self._mbd_top_plane_id()
-                if top_id:
-                    self._m_roughness("Ra3.2", top_id, (tick_x, tick_y), view="main")
-        # Ra6.3 rotated tick on the left edge of the left elevation (vertical side face), extending
+            _roughness(sheet, tick_x, tick_y, top_ra, h=3.1, font=2.2)
+            if self.manifest is not None and top_id:
+                self._m_roughness(top_ra, top_id, (tick_x, tick_y), view="main")
+        # rotated tick on the left edge of the left elevation (vertical side face), extending
         # into the GAP_X column between the two lower views.
+        side_id = self._mbd_side_plane_id() if self.manifest is not None else None
+        side_ra = self._mbd_rough_value(side_id, "Ra6.3")
         if self._lower_right is not None:
             side_h = ly1 - ly0
             tick_pos = (self.x_side0, ly0 + 0.55 * side_h)
-            _roughness(sheet, tick_pos[0], tick_pos[1], "Ra6.3", h=3.0, angle=90.0, font=2.1)
-            if self.manifest is not None:
-                side_id = self._mbd_side_plane_id()
-                if side_id:
-                    self._m_roughness("Ra6.3", side_id, tick_pos, view="left")
+            _roughness(sheet, tick_pos[0], tick_pos[1], side_ra, h=3.0, angle=90.0, font=2.1)
+            if self.manifest is not None and side_id:
+                self._m_roughness(side_ra, side_id, tick_pos, view="left")
         else:
             target = (lx1, ly0 + 0.45 * (ly1 - ly0))
             if lx1 + 16.0 <= COL_RIGHT:
                 tick_pos = (lx1 + 5.0, ly0 + 0.72 * (ly1 - ly0))
-                _roughness_leader(sheet, target, tick_pos[0], tick_pos[1], "Ra6.3",
+                _roughness_leader(sheet, target, tick_pos[0], tick_pos[1], side_ra,
                                   elbow=(lx1 + 8.0, target[1] + 0.2), h=3.1, font=2.2)
-                if self.manifest is not None:
-                    side_id = self._mbd_side_plane_id()
-                    if side_id:
-                        self._m_roughness("Ra6.3", side_id, tick_pos, view="lower")
+                if self.manifest is not None and side_id:
+                    self._m_roughness(side_ra, side_id, tick_pos, view="lower")
 
     # ------------------------------------------------------------------ rotational annotations
 

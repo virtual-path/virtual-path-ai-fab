@@ -64,6 +64,13 @@ export interface FlowOutcome<T> {
   res: T | null;
   errorMsg: string | null;
   stale: boolean;
+  /** HTTP status of the failure (e.g. 409 when the backend QA gate rejects process/simulate). */
+  errorStatus?: number;
+}
+
+/** HTTP status carried by an ApiError, or 0 for network / unknown errors. */
+export function errorStatusOf(err: unknown): number {
+  return err instanceof ApiError && typeof err.status === 'number' ? err.status : 0;
 }
 
 // --- Generate stage timeline -------------------------------------------------

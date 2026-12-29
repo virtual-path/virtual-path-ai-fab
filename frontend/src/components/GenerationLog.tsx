@@ -1,6 +1,11 @@
 // Generation record: task id, source badges, mesh metrics, attempts (expandable
 // errors), modeling params and the build123d script (copyable) for /api/generate.
 import { useMemo, useState } from 'react';
+import {
+  canEditCad,
+  drawingRevision,
+  hasDrawingEntry,
+} from '../drawing';
 import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
 import type { GenerateAttempt, GenerateResponse } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
@@ -12,9 +17,18 @@ import {
   IconChevronDown,
   IconChevronRight,
   IconCopy,
+  IconCube,
   IconDownload,
   IconDrawing,
 } from './icons';
+
+export interface GenerationLogProps {
+  gen: GenerateResponse;
+  /** Open the CAD editor for this generation (params + script). */
+  onEditCad?: (gen: GenerateResponse) => void;
+  /** Open the drawing editor for this generation. */
+  onEditDrawing?: (gen: GenerateResponse) => void;
+}
 
 function AttemptRow({ attempt }: { attempt: GenerateAttempt }) {
   const [expanded, setExpanded] = useState(false);
@@ -55,12 +69,28 @@ function AttemptRow({ attempt }: { attempt: GenerateAttempt }) {
   );
 }
 
-export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
+export default function GenerationLog({ gen, onEditCad, onEditDrawing }: GenerationLogProps) {
   const [copiedScript, setCopiedScript] = useState(false);
   const [copiedTask, setCopiedTask] = useState(false);
   const [drawingOpen, setDrawingOpen] = useState(false);
 
   const isLlm = gen.source === 'llm';
+  const revision = drawingRevision(gen);
+  const editEntry = gen.edit && typeof gen.edit === 'object' ? gen.edit : null;
+  const editKindText =
+    editEntry?.kind === 'cad'
+      ? '已更新参数/脚本并重新建模'
+      : editEntry?.kind === 'drawing'
+        ? '已更新工程图并重跑 QA'
+        : '';
+  const revTrim = typeof gen.revision === 'string' ? gen.revision.trim() : '';
+  const showEditNote = !!editKindText || (revTrim !== '' && revTrim !== 'A');
+  const cadEditable = canEditCad(gen);
+  const drawingEditable = hasDrawingEntry(gen);
+  const editHistory = Array.isArray(gen.edit_history) ? gen.edit_history : [];
+  const editNoteTitle = editHistory
+    .map((e) => `${e.revision} · ${e.kind === 'cad' ? 'CAD' : e.kind === 'drawing' ? '图纸' : e.kind}${e.at ? ` · ${e.at}` : ''}`)
+    .join('\n');
   const scriptLines = useMemo(() => (gen.script ? gen.script.split('\n').length : 0), [gen.script]);
   const metrics = gen.metrics;
   const bbox = Array.isArray(metrics?.bbox_mm) && metrics.bbox_mm.length === 3 ? metrics.bbox_mm : null;
@@ -124,7 +154,19 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         <span className="badge badge-violet" title={gen.model ? `模型：${gen.model}` : '未调用 LLM'}>
           {gen.model ?? '未调用 LLM'}
         </span>
+        {showEditNote ? (
+          <span className="badge badge-slate gen-rev-badge" title={editNoteTitle || '当前修订版本'}>
+            版本 {revision}
+          </span>
+        ) : null}
       </div>
+
+      {showEditNote ? (
+        <div className="gen-edit-note" role="note" title={editNoteTitle || '当前修订版本'}>
+          <b className="mono">版本 {revision}</b> · {editKindText || '修订版本'}
+          {editHistory.length > 0 ? ` · 修订 ${editHistory.length} 次` : ''}
+        </div>
+      ) : null}
 
       <TaskLogLinks taskId={gen.task_id} variant="gen" />
 
@@ -245,6 +287,31 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         </div>
       ) : null}
 
+      {cadEditable || drawingEditable ? (
+        <div className="gen-edit-row" aria-label="编辑入口">
+          {cadEditable ? (
+            <button
+              type="button"
+              className="drawing-btn gen-edit-btn gen-edit-cad"
+              onClick={() => onEditCad?.(gen)}
+              title="打开 CAD 编辑器修改参数/材料/建模脚本"
+            >
+              <IconCube size={12} /> 编辑参数
+            </button>
+          ) : null}
+          {drawingEditable ? (
+            <button
+              type="button"
+              className="drawing-btn gen-edit-btn gen-edit-drawing"
+              onClick={() => onEditDrawing?.(gen)}
+              title="打开图纸编辑器修改标题栏/技术要求/粗糙度/形位公差"
+            >
+              <IconDrawing size={12} /> 编辑图纸
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
       {gen.attempts && gen.attempts.length > 0 ? (
         <div className="attempts">
           <div className="sub-label">生成尝试（{gen.attempts.length}）</div>
@@ -307,6 +374,14 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
           material={gen.material}
           massKg={metrics?.mass_kg}
           assumptions={gen.assumptions}
+          onEditDrawing={
+            drawingEditable
+              ? () => {
+                  setDrawingOpen(false);
+                  onEditDrawing?.(gen);
+                }
+              : undefined
+          }
           onClose={() => setDrawingOpen(false)}
         />
       ) : null}

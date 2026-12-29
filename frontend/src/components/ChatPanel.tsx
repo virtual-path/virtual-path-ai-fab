@@ -15,6 +15,14 @@ import {
   type ChatUserItem,
 } from '../chat';
 import { EXAMPLE_PROMPTS } from '../constants';
+import {
+  canEditCad,
+  drawingRevision,
+  hasDrawingEntry,
+  lineGateOf,
+  qaPassed,
+  type LineGate,
+} from '../drawing';
 import { copyText, fmtInt, fmtNum, fmtPct, formatMass, paramValueText } from '../format';
 import { useElapsedSeconds } from '../hooks';
 import type {
@@ -25,6 +33,7 @@ import type {
 } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
 import { QaBadge, normalizeDrawingQA, truncateText } from './DrawingQa';
+import { LineChoiceCard, QaBlockedCard } from './GateCards';
 import { TaskLogLinks } from './LogExport';
 import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
@@ -49,6 +58,16 @@ export interface ChatActions {
   onReport: () => void;
   onOpenReport: (report: ReportResponse) => void;
   onViewPart: () => void;
+  /** Open the CAD editor for a generation result (params + script). */
+  onEditCad?: (gen: GenerateResponse) => void;
+  /** Open the drawing editor for a generation result. */
+  onEditDrawing?: (gen: GenerateResponse) => void;
+  /** Choice card: confirm and run 工艺 → 仿真 → 报告. */
+  onVerifyLine?: () => void;
+  /** Choice card: skip line verification for now. */
+  onSkipLine?: () => void;
+  /** Blocked card: regenerate the model from the current prompt. */
+  onRegenerate?: () => void;
 }
 
 export interface ChatPanelProps {
@@ -59,6 +78,12 @@ export interface ChatPanelProps {
   actions: ChatActions;
   /** Last known task id in App state; fallback for failed generation items without one. */
   taskId?: string | null;
+  /** Latest generation of the active task — drives the line-verification gate cards. */
+  gen?: GenerateResponse | null;
+  /** True while the user still has to choose 验证产线回放 / 暂不验证. */
+  awaitingLineChoice?: boolean;
+  /** True after the user confirmed line verification. */
+  lineConfirmed?: boolean;
 }
 
 // --- Small helpers -----------------------------------------------------------
@@ -273,12 +298,15 @@ function GenResult({
   busy,
   hasProc,
   actions,
+  editable,
 }: {
   gen: GenerateResponse;
   elapsedMs?: number;
   busy: boolean;
   hasProc: boolean;
   actions: ChatActions;
+  /** Only the latest generation of the active task can be edited. */
+  editable: boolean;
 }) {
   const attemptsMs = sumAttemptMs(gen);
   const totalMs = attemptsMs > 0 ? attemptsMs : (elapsedMs ?? 0);
@@ -301,6 +329,25 @@ function GenResult({
   // first QA error (truncated); the full message stays in the title tooltip.
   const drawingNoteTitle = [drawingError, qaFirstError].filter(Boolean).join('\n');
   const showDrawingNote = !hasDrawing && (!!drawingError || !!qaFirstError);
+
+  // Revision / edit note: shown once the task was edited through /edit (or carries a non-A revision).
+  const revision = drawingRevision(gen);
+  const editEntry = gen.edit && typeof gen.edit === 'object' ? gen.edit : null;
+  const editKindText =
+    editEntry?.kind === 'cad'
+      ? '已更新参数/脚本并重新建模'
+      : editEntry?.kind === 'drawing'
+        ? '已更新工程图并重跑 QA'
+        : '';
+  const revTrim = typeof gen.revision === 'string' ? gen.revision.trim() : '';
+  const showEditNote = !!editKindText || (revTrim !== '' && revTrim !== 'A');
+  const editHistory = Array.isArray(gen.edit_history) ? gen.edit_history : [];
+  const editNoteTitle = editHistory
+    .map((e) => `${e.revision} · ${e.kind === 'cad' ? 'CAD' : e.kind === 'drawing' ? '图纸' : e.kind}${e.at ? ` · ${e.at}` : ''}`)
+    .join('\n');
+  const editQaLabel = qa?.label || (qa?.tone === 'warn' ? 'QA 有警告' : qa?.tone === 'ok' ? 'QA 通过' : '');
+  const cadEditable = editable && canEditCad(gen);
+  const drawingEditable = editable && hasDrawingEntry(gen);
 
   return (
     <>
@@ -345,6 +392,17 @@ function GenResult({
       <ParamsSummary params={gen.params} />
       <ScriptDetails script={gen.script ?? ''} />
 
+      {showEditNote ? (
+        <div className="chat-edit-note" role="note" title={editNoteTitle || '当前修订版本'}>
+          <span className="chat-edit-rev mono">版本 {revision}</span>
+          <span className="chat-edit-text">{editKindText || '修订版本'}</span>
+          {editQaLabel ? <span className="chat-edit-qa">· {editQaLabel}</span> : null}
+          {editHistory.length > 0 ? (
+            <span className="chat-edit-count">· 修订 {editHistory.length} 次</span>
+          ) : null}
+        </div>
+      ) : null}
+
       {hasDrawing ? (
         <div className="chat-drawing" aria-label="工程图文件">
           <div className="chat-drawing-head">
@@ -353,7 +411,9 @@ function GenResult({
             </span>
             <span className="chat-drawing-head-right">
               <QaBadge qa={gen.drawing_qa} />
-              <span className="chat-drawing-sub">A4 · 第一角画法</span>
+              <span className="chat-drawing-sub">
+                A4 · 第一角画法{showEditNote ? ` · 版本 ${revision}` : ''}
+              </span>
             </span>
           </div>
           <div className="chat-drawing-row">
@@ -425,6 +485,28 @@ function GenResult({
             生成工序 ↗
           </button>
         ) : null}
+        {cadEditable ? (
+          <button
+            type="button"
+            className="chat-action ghost chat-edit-cad"
+            onClick={() => actions.onEditCad?.(gen)}
+            disabled={busy}
+            title={busy ? '当前有任务运行中，请稍候' : '打开 CAD 编辑器修改参数/材料/建模脚本'}
+          >
+            <IconCube size={12} /> 编辑参数
+          </button>
+        ) : null}
+        {drawingEditable ? (
+          <button
+            type="button"
+            className="chat-action ghost chat-edit-drawing"
+            onClick={() => actions.onEditDrawing?.(gen)}
+            disabled={busy}
+            title={busy ? '当前有任务运行中，请稍候' : '打开图纸编辑器修改标题栏/技术要求/粗糙度/形位公差'}
+          >
+            <IconDrawing size={12} /> 编辑图纸
+          </button>
+        ) : null}
         <button
           type="button"
           className="chat-action ghost"
@@ -448,6 +530,14 @@ function GenResult({
           material={gen.material}
           massKg={m?.mass_kg}
           assumptions={gen.assumptions}
+          onEditDrawing={
+            drawingEditable
+              ? () => {
+                  setDrawingOpen(false);
+                  actions.onEditDrawing?.(gen);
+                }
+              : undefined
+          }
           onClose={() => setDrawingOpen(false)}
         />
       ) : null}
@@ -649,7 +739,7 @@ function WelcomeMessage({ actions }: { actions: ChatActions }) {
             <span className="chat-name">AI-Fab 助手</span>
           </div>
           <div className="chat-welcome-text">
-            描述零件，我会生成 CAD、推导工序、运行仿真并给出可行性报告。
+            描述零件，我会生成 CAD 与 MBD 工程图并执行 QA 门禁；通过后由你确认是否验证产线回放（工序 → 仿真 → 报告）。
           </div>
           <div className="chat-suggests" aria-label="示例零件">
             {EXAMPLE_PROMPTS.map((example) => (
@@ -704,6 +794,7 @@ function AssistantMessage({
   hasSim,
   actions,
   fallbackTaskId,
+  editable,
 }: {
   item: ChatAssistantItem;
   busy: boolean;
@@ -711,6 +802,7 @@ function AssistantMessage({
   hasSim: boolean;
   actions: ChatActions;
   fallbackTaskId?: string | null;
+  editable?: boolean;
 }) {
   const live = item.live;
   const failed = !live && !!item.error;
@@ -803,6 +895,7 @@ function AssistantMessage({
               busy={busy}
               hasProc={hasProc}
               actions={actions}
+              editable={editable !== false}
             />
           ) : null}
           {!live && !failed && item.proc ? (
@@ -827,6 +920,7 @@ const ChatMessage = memo(function ChatMessage({
   hasSim,
   actions,
   fallbackTaskId,
+  editable,
 }: {
   item: ChatItem;
   busy: boolean;
@@ -834,6 +928,7 @@ const ChatMessage = memo(function ChatMessage({
   hasSim: boolean;
   actions: ChatActions;
   fallbackTaskId?: string | null;
+  editable?: boolean;
 }) {
   if (item.role === 'user') return <UserMessage item={item} />;
   return (
@@ -844,6 +939,7 @@ const ChatMessage = memo(function ChatMessage({
       hasSim={hasSim}
       actions={actions}
       fallbackTaskId={fallbackTaskId}
+      editable={editable}
     />
   );
 });
@@ -857,10 +953,19 @@ export default function ChatPanel({
   hasSim,
   actions,
   taskId,
+  gen,
+  awaitingLineChoice,
 }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const prevLenRef = useRef(0);
+
+  // Gate cards: hidden while any stage runs so the choice only appears once
+  // generation + drawing QA have settled.
+  const gate: LineGate | null = gen ? lineGateOf(gen) : null;
+  const showChoice = !!gen && !!gate && gate.passed && !!awaitingLineChoice && !busy;
+  const showBlocked = !!gen && !!gate && (gate.state === 'blocked' || gate.state === 'legacy') && !busy;
+  const gatePassed = !!gen && qaPassed(gen);
 
   // Follow new content only when the reader is near the bottom (or a new
   // message was just appended); scrolling up pauses auto-scroll.
@@ -872,11 +977,37 @@ export default function ChatPanel({
     if (stickRef.current) el.scrollTop = el.scrollHeight;
   }, [items]);
 
+  // Reveal the gate card whenever it appears / changes (new result, edit, choice re-opened).
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (showChoice || showBlocked) {
+      stickRef.current = true;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [
+    showChoice,
+    showBlocked,
+    awaitingLineChoice,
+    gen?.task_id,
+    gen?.revision,
+    gen?.edit?.at,
+    gatePassed,
+  ]);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 72;
   };
+
+  // Only the latest completed generation is editable (edits always target the current task state).
+  let latestGenItemId: string | null = null;
+  for (const item of items) {
+    if (item.role === 'assistant' && item.kind === 'generate' && item.gen && !item.live) {
+      latestGenItemId = item.id;
+    }
+  }
 
   return (
     <div
@@ -897,8 +1028,31 @@ export default function ChatPanel({
           hasSim={hasSim}
           actions={actions}
           fallbackTaskId={taskId}
+          editable={item.id === latestGenItemId}
         />
       ))}
+
+      {showChoice && gen ? (
+        <LineChoiceCard
+          gen={gen}
+          disabled={busy}
+          onVerify={() => actions.onVerifyLine?.()}
+          onSkip={() => actions.onSkipLine?.()}
+          onEditCad={() => actions.onEditCad?.(gen)}
+          onEditDrawing={() => actions.onEditDrawing?.(gen)}
+        />
+      ) : null}
+
+      {showBlocked && gen && gate ? (
+        <QaBlockedCard
+          gen={gen}
+          gate={gate}
+          disabled={busy}
+          onEditCad={() => actions.onEditCad?.(gen)}
+          onEditDrawing={() => actions.onEditDrawing?.(gen)}
+          onRegenerate={() => actions.onRegenerate?.()}
+        />
+      ) : null}
     </div>
   );
 }

@@ -282,7 +282,11 @@ export default function Composer({
               className="c-step"
               onClick={onProcess}
               disabled={anyBusy || !gen}
-              title={gen ? '根据零件参数生成工艺路线' : '请先生成模型'}
+              title={
+                gen
+                  ? '根据零件参数生成工艺路线（需先通过 CAD 与工程图 QA 并确认验证产线回放）'
+                  : '请先生成模型'
+              }
             >
               {stageState.process === 'running' ? (
                 <span className="spinner spinner-sm" />
@@ -296,7 +300,11 @@ export default function Composer({
               className="c-step"
               onClick={onSimulate}
               disabled={anyBusy || !proc}
-              title={proc ? `按 ${workpieces} 件工件运行产线仿真` : '请先生成工序'}
+              title={
+                proc
+                  ? `按 ${workpieces} 件工件运行产线仿真（需已确认验证产线回放）`
+                  : '请先生成工序'
+              }
             >
               {stageState.simulate === 'running' ? (
                 <span className="spinner spinner-sm" />
@@ -324,7 +332,7 @@ export default function Composer({
               className="btn btn-demo btn-demo-sm"
               onClick={onDemo}
               disabled={anyBusy || !promptOk}
-              title="一键依次执行：生成模型 → 生成工序 → 运行仿真 → 生成报告"
+              title="一键演示：生成模型与工程图 → 通过 QA 后确认是否验证产线回放 → 生成工序 → 运行仿真 → 生成报告"
             >
               {demo.active ? <span className="spinner" /> : <IconBolt size={15} />}
               <span>{demo.active ? '演示进行中…' : '一键演示'}</span>

@@ -159,6 +159,137 @@ def _write_result(result_path: str, payload: dict) -> None:
         json.dump(payload, handle, ensure_ascii=False)
 
 
+def _with_qa_identity(qa_report: dict, mbd: dict | None) -> dict:
+    """Attach MBD traceability identity (revision/drawing number/hash) to the QA report."""
+    enriched = dict(qa_report)
+    trace = mbd.get("traceability") if isinstance(mbd, dict) else None
+    if isinstance(trace, dict):
+        for key in ("drawing_number", "revision", "generated_at", "geometry_sha256"):
+            if isinstance(enriched.get(key), str) and enriched[key].strip():
+                continue
+            candidate = trace.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                enriched[key] = candidate.strip()
+    return enriched
+
+
+def _compact_views(manifest: dict | None) -> list[dict]:
+    """Compact view list (id / label / sheet-mm cell) from the truthful drawing manifest."""
+    out: list[dict] = []
+    raw_views = manifest.get("views") if isinstance(manifest, dict) else None
+    if not isinstance(raw_views, list):
+        return out
+    for view in raw_views:
+        if not isinstance(view, dict):
+            continue
+        vid, label, cell = view.get("id"), view.get("label"), view.get("cell")
+        if not isinstance(vid, str) or not vid:
+            continue
+        if not isinstance(cell, (list, tuple)) or len(cell) != 4:
+            continue
+        try:
+            clean_cell = [round(float(c), 2) for c in cell]
+        except (TypeError, ValueError):
+            continue
+        out.append({"id": vid, "label": str(label or vid), "cell": clean_cell})
+    return out
+
+
+def _tolerance_text(value) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (int, float)):
+        number = float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            return ""
+        text = f"{number:.4f}".rstrip("0").rstrip(".")
+        return text or "0"
+    return str(value).strip()
+
+
+def _build_drawing_edit(manifest: dict | None, mbd: dict | None) -> dict:
+    """Compact editable drawing model for the UI editor, built from the composed manifest + MBD."""
+    manifest = manifest if isinstance(manifest, dict) else {}
+    mbd = mbd if isinstance(mbd, dict) else {}
+    ann = manifest.get("annotations") if isinstance(manifest.get("annotations"), dict) else {}
+    tb = ann.get("title_block") if isinstance(ann.get("title_block"), dict) else {}
+    gnotes = ann.get("general_notes") if isinstance(ann.get("general_notes"), dict) else {}
+    pmi = mbd.get("pmi") if isinstance(mbd.get("pmi"), dict) else {}
+
+    group_headers: dict[str, str] = {}
+    for dim in pmi.get("dimensions") or []:
+        if isinstance(dim, dict) and dim.get("kind") == "hole_group" and isinstance(dim.get("group_id"), str):
+            text = str(dim.get("text") or "").strip()
+            if text:
+                group_headers[dim["group_id"]] = text
+    datum_by_target: dict[str, str] = {}
+    for datum in pmi.get("datums") or []:
+        if isinstance(datum, dict) and isinstance(datum.get("target"), str) and isinstance(datum.get("label"), str):
+            datum_by_target[datum["target"]] = datum["label"]
+
+    roughness: list[dict] = []
+    for item in pmi.get("roughness") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        target = str(item.get("target") or "")
+        entry = {"id": item["id"], "value": str(item.get("value") or ""), "target": target}
+        label = None
+        if target in group_headers:
+            label = group_headers[target]
+        elif target in datum_by_target:
+            label = f"基准 {datum_by_target[target]}"
+        if label:
+            entry["label"] = label
+        roughness.append(entry)
+
+    gdt: list[dict] = []
+    for item in pmi.get("gdt") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        datums = [str(d) for d in (item.get("datums") or []) if isinstance(d, str)]
+        gdt.append({
+            "id": item["id"],
+            "characteristic": str(item.get("characteristic") or ""),
+            "tolerance_text": _tolerance_text(item.get("tolerance")),
+            "datums": datums,
+        })
+
+    raw_qty = tb.get("quantity")
+    quantity = raw_qty if isinstance(raw_qty, int) and not isinstance(raw_qty, bool) and raw_qty >= 1 else 1
+    title_block = {
+        "part_name": str(tb.get("part_name") or ""),
+        "drawing_number": str(tb.get("drawing_number") or ""),
+        "revision": str(tb.get("revision") or ""),
+        "material": str(tb.get("material") or ""),
+        "scale": str(tb.get("scale") or ""),
+        "quantity": quantity,
+        "mass_kg": tb.get("mass_kg") if isinstance(tb.get("mass_kg"), (int, float)) and not isinstance(tb.get("mass_kg"), bool) else None,
+        "date": str(tb.get("date") or ""),
+        "projection": str(tb.get("projection") or "first_angle"),
+        "unit": str(tb.get("unit") or "mm"),
+        "designer": str(tb.get("designer") or tb.get("design") or "Virtual Path AI-Fab"),
+        "reviewer": str(tb.get("reviewer") or "—"),
+        "approver": str(tb.get("approver") or "—"),
+    }
+    general_notes = {
+        "roughness": str(gnotes.get("roughness") or "其余 Ra12.5"),
+        "linear_tolerance": str(gnotes.get("linear_tolerance") or "GB/T 1804-m"),
+        "geometric_tolerance": str(gnotes.get("geometric_tolerance") or "GB/T 1184-K"),
+    }
+    tech = [str(line) for line in (ann.get("tech_requirements") or []) if isinstance(line, str)]
+    views = _compact_views(manifest)
+    return {
+        "title_block": title_block,
+        "tech_requirements": tech,
+        "general_notes": general_notes,
+        "roughness": roughness,
+        "gdt": gdt,
+        "views": views,
+    }
+
+
 def _clean_error(text: str, out_dir: str, script_path: str) -> str:
     text = text.replace(out_dir, "<out>").replace(script_path, "<script>")
     lines = [line.rstrip() for line in text.strip().splitlines() if line.strip()]
@@ -281,11 +412,11 @@ def main() -> int:
     # MBD / DFM / QA engine (trusted imports before the audit hook is installed).
     try:
         from brep_features import extract_brep_features
-        from mbd import build_mbd, validate_mbd
+        from mbd import apply_drawing_overrides, build_mbd, validate_mbd
         from dfm import review_dfm
         from qa import run_qa_gate
     except Exception as exc:  # pragma: no cover - environment problem
-        extract_brep_features = build_mbd = validate_mbd = review_dfm = run_qa_gate = None  # type: ignore[assignment]
+        extract_brep_features = build_mbd = validate_mbd = review_dfm = run_qa_gate = apply_drawing_overrides = None  # type: ignore[assignment]
         mbd_import_error: str | None = f"MBD module import failed: {exc}"
     else:
         mbd_import_error = None
@@ -313,6 +444,28 @@ def main() -> int:
                 material = _jsonable(loaded_material)
     except Exception:
         material = None
+
+    # Optional transactional edit overrides (revision + drawing overrides) written by the runner.
+    edit_overrides: dict | None = None
+    try:
+        overrides_path = os.path.join(out_dir, "edit_overrides.json")
+        if os.path.isfile(overrides_path):
+            with open(overrides_path, "r", encoding="utf-8") as handle:
+                loaded_overrides = json.load(handle)
+            if isinstance(loaded_overrides, dict):
+                edit_overrides = _jsonable(loaded_overrides)
+    except Exception:
+        edit_overrides = None
+    revision_val = "A"
+    if isinstance(edit_overrides, dict):
+        raw_revision = edit_overrides.get("revision")
+        if isinstance(raw_revision, str) and raw_revision.strip():
+            revision_val = raw_revision.strip()
+    drawing_overrides: dict | None = None
+    if isinstance(edit_overrides, dict):
+        candidate = edit_overrides.get("drawing")
+        if isinstance(candidate, dict) and candidate:
+            drawing_overrides = candidate
 
     _install_restrictions(out_dir)
     safe_builtins = _restricted_builtins()
@@ -373,8 +526,16 @@ def main() -> int:
         parent_name = Path(out_dir).parent.name
         task_hint = parent_name if parent_name and parent_name != "files" else None
         part_label = params.get("shape") or "part"
+        part_name_override = None
+        if isinstance(drawing_overrides, dict):
+            tb_override = drawing_overrides.get("title_block")
+            if isinstance(tb_override, dict) and isinstance(tb_override.get("part_name"), str) and tb_override["part_name"].strip():
+                part_name_override = " ".join(tb_override["part_name"].split())
+        build_part_name = part_name_override or part_label
         drawing_info: dict | None = None
         payload_drawing: dict | None = None
+        drawing_views_meta: list | None = None
+        drawing_edit_meta: dict | None = None
         drawing_error: str | None = drawing_import_error or mbd_import_error
         qa_report: dict | None = None
         qa_written = False
@@ -392,11 +553,14 @@ def main() -> int:
                     params=params,
                     material=material_spec,
                     metrics=metrics,
-                    part_name=part_label,
+                    part_name=build_part_name,
                     geometry_sha256=step_sha256,
                     step_bytes=step_size,
                     task_id=task_hint,
+                    revision=revision_val,
                 )
+                if drawing_overrides and apply_drawing_overrides is not None:
+                    apply_drawing_overrides(mbd, drawing_overrides)
                 mbd_errors = validate_mbd(mbd)
                 mbd_doc = mbd if not mbd_errors else {**mbd, "validation_errors": list(mbd_errors)}
                 _write_json(os.path.join(out_dir, "mbd.json"), _jsonable(mbd_doc))
@@ -405,7 +569,7 @@ def main() -> int:
                 drawing_info = export_engineering_drawing(
                     part,
                     out_dir,
-                    part_name=part_label,
+                    part_name=build_part_name,
                     params=params,
                     material=material_spec,
                     metrics=metrics,
@@ -419,10 +583,13 @@ def main() -> int:
                 artifacts = _collect_artifacts(out_dir, step_size, _ezdxf)
                 dfm = review_dfm(mbd)
                 qa_report = run_qa_gate(mbd, manifest, artifacts=artifacts, dfm=dfm)
+                qa_report = _with_qa_identity(qa_report, mbd)
                 _write_json(os.path.join(out_dir, "drawing_qa.json"), _jsonable(qa_report))
                 qa_written = True
                 if qa_report.get("gate", {}).get("publishable"):
                     payload_drawing = _jsonable(drawing_info) if isinstance(drawing_info, dict) else None
+                    drawing_views_meta = _compact_views(manifest)
+                    drawing_edit_meta = _jsonable(_build_drawing_edit(manifest, mbd))
                 else:
                     # Gate blocked: never publish drawing files; keep MBD + QA report for diagnosis.
                     _remove_drawing_files(out_dir)
@@ -446,7 +613,7 @@ def main() -> int:
         else:
             payload_drawing = None
 
-        payload: dict = {"ok": True, "params": params, "metrics": metrics}
+        payload: dict = {"ok": True, "params": params, "metrics": metrics, "revision": revision_val}
         if mbd_written:
             payload["mbd_json"] = "mbd.json"
         if qa_written and isinstance(qa_report, dict):
@@ -456,6 +623,10 @@ def main() -> int:
             payload["drawing_error"] = drawing_error
         elif payload_drawing is not None:
             payload["drawing"] = payload_drawing
+            if drawing_views_meta is not None:
+                payload["drawing_views"] = drawing_views_meta
+            if drawing_edit_meta is not None:
+                payload["drawing_edit"] = drawing_edit_meta
         _write_result(result_path, payload)
         return 0
     except BaseException:  # noqa: BLE001 - convert every failure into a JSON traceback

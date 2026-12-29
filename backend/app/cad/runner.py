@@ -63,6 +63,10 @@ class CadRunResult:
     # MBD drawing pipeline QA gate result (full worker QA dict, enriched with the MBD
     # traceability identity fields; None for legacy runs that produced no QA report).
     drawing_qa: dict[str, Any] | None = None
+    # Revision / truthful view cells / compact editable drawing model (worker additions).
+    revision: str = "A"
+    drawing_views: list[dict[str, Any]] = field(default_factory=list)
+    drawing_edit: dict[str, Any] | None = None
 
 
 _PUBLISHED_ARTIFACTS: tuple[tuple[str, str], ...] = (
@@ -101,6 +105,39 @@ def _enrich_drawing_qa(qa: dict[str, Any], traceability: dict[str, Any]) -> dict
 
 _OUTPUT_LIMIT_CHARS = 20000
 _OUTPUT_TRUNCATION_MARKER = "…[truncated]"
+
+
+def _publish_from_out_dir(
+    out_dir: Path,
+    final_dir: Path,
+    task_id: str,
+    *,
+    include_parts: bool = True,
+) -> dict[str, str | None]:
+    """Copy a successful attempt's artifacts into `files/<task_id>/final/`.
+
+    Returns the published URL (or None) per artifact kind. Missing optional drawing
+    artifacts remove stale copies from earlier runs of the same task. With
+    ``include_parts=False`` (drawing-only edits) existing final part.stl/part.step
+    bytes are left untouched; they are only copied when absent.
+    """
+    final_dir.mkdir(parents=True, exist_ok=True)
+    stl_src, step_src = out_dir / "part.stl", out_dir / "part.step"
+    stl_dst, step_dst = final_dir / "part.stl", final_dir / "part.step"
+    if stl_src.is_file() and (include_parts or not stl_dst.is_file()):
+        shutil.copyfile(stl_src, stl_dst)
+    if step_src.is_file() and (include_parts or not step_dst.is_file()):
+        shutil.copyfile(step_src, step_dst)
+    produced: dict[str, str | None] = {kind: None for kind, _ in _PUBLISHED_ARTIFACTS}
+    for kind, filename in _PUBLISHED_ARTIFACTS:
+        src = out_dir / filename
+        dst = final_dir / filename
+        if src.is_file() and src.stat().st_size > 0:
+            shutil.copyfile(src, dst)
+            produced[kind] = f"/files/{task_id}/final/{filename}"
+        else:
+            dst.unlink(missing_ok=True)  # drop a stale artifact from an earlier run of this task
+    return produced
 
 
 def _clip_output(text: str | None, limit: int = _OUTPUT_LIMIT_CHARS) -> str:
@@ -151,20 +188,30 @@ def run_cad_script(
     tag: str,
     settings: Settings,
     material: dict[str, Any] | str | None = None,
+    edit_overrides: dict[str, Any] | None = None,
+    publish: bool = True,
 ) -> CadRunResult:
-    """Execute `script` in an isolated worker and publish the exported files.
+    """Execute `script` in an isolated worker and optionally publish the exported files.
 
-    `tag` names the attempt output directory (`a1`, `a2`, ..., `fb`); successful
+    `tag` names the attempt output directory (`a1`, `a2`, ..., `fb`, `e1`...); successful
     output is copied to `files/<task_id>/final/part.{stl,step}`. The resolved
     material is written to `<out_dir>/material.json` for the worker (drawing
     title block, technical requirements and weight); missing material defaults
     to 45 steel.
+
+    When ``edit_overrides`` is given it is written to ``<out_dir>/edit_overrides.json``
+    (``{"revision": "B", "kind": "cad"|"drawing", "drawing": {...}}``) so the worker
+    applies the new revision and drawing overrides to MBD/drawing/QA consistently.
 
     Optional MBD drawing artifacts produced by the worker are published next to
     them when present (and stale copies removed otherwise): `drawing.pdf`,
     `mbd.json`, `drawing_qa.json` in addition to `drawing.dxf` / `drawing.svg`.
     The worker QA report (`payload["drawing_qa"]`, enriched with the MBD
     traceability identity) is exposed as ``CadRunResult.drawing_qa``.
+
+    With ``publish=False`` the attempt output stays in its own ``<out_dir>`` only
+    (``final/`` is neither written nor cleaned, URLs stay None) so a caller can
+    validate/QA-gate the attempt and publish it later via ``_publish_from_out_dir``.
     """
     started = time.monotonic()
 
@@ -187,6 +234,10 @@ def run_cad_script(
     result_path = (out_dir / "result.json").resolve()
     material_spec = _resolved_material(material)
     (out_dir / "material.json").write_text(json.dumps(material_spec, ensure_ascii=False), encoding="utf-8")
+    if edit_overrides is not None:
+        (out_dir / "edit_overrides.json").write_text(
+            json.dumps(edit_overrides, ensure_ascii=False), encoding="utf-8"
+        )
 
     cmd = [sys.executable, "-I", str(WORKER_PATH), str(script_path), str(out_dir), str(result_path)]
     extra: dict[str, Any] = {}
@@ -278,10 +329,6 @@ def run_cad_script(
         )
 
     final_dir = settings.files_dir / task_id / "final"
-    final_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(stl_src, final_dir / "part.stl")
-    shutil.copyfile(step_src, final_dir / "part.step")
-
     # Engineering drawing (DXF/SVG/PDF), MBD model and QA report are optional: publish
     # whichever files the worker produced and carry any drawing error without failing the
     # CAD run.  On QA-blocked runs the worker removes the drawing files itself and keeps
@@ -289,18 +336,18 @@ def run_cad_script(
     # the same task are always removed when the current attempt did not produce them.
     drawing = payload.get("drawing") if isinstance(payload.get("drawing"), dict) else None
     drawing_error = payload.get("drawing_error") if isinstance(payload.get("drawing_error"), str) else None
-    produced: dict[str, str | None] = {kind: None for kind, _ in _PUBLISHED_ARTIFACTS}
-    for kind, filename in _PUBLISHED_ARTIFACTS:
-        src = out_dir / filename
-        dst = final_dir / filename
-        if src.is_file() and src.stat().st_size > 0:
-            shutil.copyfile(src, dst)
-            produced[kind] = f"/files/{task_id}/final/{filename}"
-        else:
-            dst.unlink(missing_ok=True)  # drop a stale artifact from an earlier run of this task
-    if drawing is not None and not (produced["dxf"] and produced["svg"]) and not drawing_error:
+    if publish:
+        produced = _publish_from_out_dir(out_dir, final_dir, task_id)
+        available = {kind: produced[kind] is not None for kind in produced}
+    else:
+        produced = {kind: None for kind, _ in _PUBLISHED_ARTIFACTS}
+        available = {
+            kind: ((out_dir / filename).is_file() and (out_dir / filename).stat().st_size > 0)
+            for kind, filename in _PUBLISHED_ARTIFACTS
+        }
+    if drawing is not None and not (available["dxf"] and available["svg"]) and not drawing_error:
         drawing_error = "drawing files were not produced"
-    if drawing is not None and drawing.get("pdf") and not produced["pdf"] and not drawing_error:
+    if drawing is not None and drawing.get("pdf") and not available["pdf"] and not drawing_error:
         drawing_error = "drawing files were not produced"
 
     raw_qa = payload.get("drawing_qa")
@@ -310,12 +357,19 @@ def run_cad_script(
 
     params = payload.get("params") if isinstance(payload.get("params"), dict) else {}
     metrics = payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {}
+    raw_views = payload.get("drawing_views")
+    drawing_views = [item for item in raw_views if isinstance(item, dict)] if isinstance(raw_views, list) else []
+    raw_edit = payload.get("drawing_edit")
+    drawing_edit = raw_edit if isinstance(raw_edit, dict) else None
+    raw_revision = payload.get("revision")
+    revision = raw_revision.strip() if isinstance(raw_revision, str) and raw_revision.strip() else "A"
+    final_url = (lambda name: f"/files/{task_id}/final/{name}") if publish else (lambda name: None)
     return CadRunResult(
         ok=True,
         params=params,
         metrics=metrics,
-        stl_url=f"/files/{task_id}/final/part.stl",
-        step_url=f"/files/{task_id}/final/part.step",
+        stl_url=final_url("part.stl"),
+        step_url=final_url("part.step"),
         drawing_dxf_url=produced["dxf"],
         drawing_svg_url=produced["svg"],
         drawing_pdf_url=produced["pdf"],
@@ -327,4 +381,7 @@ def run_cad_script(
         stdout=_clip_output(stdout_text),
         stderr=_clip_output(stderr_text),
         worker_exit_code=worker_exit_code,
+        revision=revision,
+        drawing_views=drawing_views,
+        drawing_edit=drawing_edit,
     )

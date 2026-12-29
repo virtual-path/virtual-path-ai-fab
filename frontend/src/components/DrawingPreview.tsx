@@ -5,7 +5,7 @@
 // / MBD downloads and a structured QA gate result; older payloads lack them.
 import { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { fileUrl } from '../api/client';
+import { drawingSvgUrl, fileUrl } from '../api/client';
 import { formatMass, materialTooltip } from '../format';
 import type { DrawingQA, MaterialInfo } from '../types';
 import { DrawingQaDetails, QaBadge, normalizeDrawingQA, qaIdentityText, qaShaShort, truncateText } from './DrawingQa';
@@ -39,13 +39,16 @@ export function pickDrawingUrls(
         drawing_pdf_url?: unknown;
         drawing_qa_url?: unknown;
         mbd_url?: unknown;
+        revision?: unknown;
+        edit?: { at?: unknown } | null;
       }
     | null
     | undefined,
 ): DrawingUrls {
   return {
     dxfUrl: resolveFileUrl(src?.drawing_dxf_url),
-    svgUrl: resolveFileUrl(src?.drawing_svg_url),
+    // Cache-busted with the revision + last edit timestamp so edits refresh the sheet.
+    svgUrl: drawingSvgUrl(src),
     pdfUrl: resolveFileUrl(src?.drawing_pdf_url),
     qaUrl: resolveFileUrl(src?.drawing_qa_url),
     mbdUrl: resolveFileUrl(src?.mbd_url),
@@ -75,6 +78,8 @@ export interface DrawingPreviewModalProps {
   massKg?: number | null;
   /** Modeling assumptions rendered as a compact note in the meta line. */
   assumptions?: string[];
+  /** When provided, shows an 编辑图纸 action in the footer (opens the drawing editor). */
+  onEditDrawing?: (() => void) | null;
   onClose: () => void;
 }
 
@@ -90,6 +95,7 @@ export default function DrawingPreviewModal({
   material,
   massKg,
   assumptions,
+  onEditDrawing,
   onClose,
 }: DrawingPreviewModalProps) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -389,6 +395,16 @@ export default function DrawingPreviewModal({
             >
               <IconDownload size={13} /> MBD
             </a>
+          ) : null}
+          {onEditDrawing ? (
+            <button
+              type="button"
+              className="btn btn-sm drawing-foot-btn drawing-edit-btn"
+              onClick={onEditDrawing}
+              title="编辑图纸：标题栏 / 技术要求 / 粗糙度 / 形位公差"
+            >
+              <IconDrawing size={13} /> 编辑图纸
+            </button>
           ) : null}
           <button
             type="button"

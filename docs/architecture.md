@@ -1006,3 +1006,118 @@ generated script (PARAMS) ──► worker exports STL + STEP (STEP timestamp pi
   human sign-off workflow; QA gate + DFM are automated checks, not a substitute
   for a process engineer's approval.
 - Diagnostics traces are kept only for the latest generation of each task.
+
+---
+
+## 16. Round-3: editable CAD & drawing, view workbench, revisioned edits and the line-validation gate
+
+### 16.1 Edit pipeline (`backend/app/edits.py`, `routes/edit.py`)
+
+`POST /api/tasks/{task_id}/edit` accepts `EditRequest {kind: "cad"|"drawing", params?, material?, script?, drawing?}`:
+
+- **CAD params edit**: AST source surgery rewrites only the top-level literal
+  `PARAMS = {...}` dict in the task's current script (UTF-8 byte→char offsets,
+  pretty Python literal supporting `True/False/None`/unicode, rest of script
+  preserved). Unknown keys, `shape`, non-JSON values (`NaN`/`Inf`), combined
+  `params+script` or an empty change → 422. `material` (id/name/alias; blank =
+  re-detect from prompt) is resolved via `app.materials.resolve_material` and
+  written into `PARAMS["material"]`.
+- **CAD script edit**: replaces the script and runs the static AST whitelist
+  before the sandbox; `PARAMS` of the new script drives MBD/drawing/QA.
+- **Drawing edit**: overrides validated against the task's current
+  `drawing_edit` (title block `part_name/designer/reviewer/approver/quantity/date`;
+  `tech_requirements` 1..10 lines; `general_notes` `roughness/linear_tolerance/
+  geometric_tolerance`; `roughness` values by `R-xx` id from the Ra whitelist;
+  `gdt` `tolerance_text` by `T-xx` id, plain positive ≥ 0.001 or `Ø<positive>`
+  for position/concentricity), merged onto previous drawing overrides, and
+  applied to the MBD model via `mbd.apply_drawing_overrides` before
+  `validate_mbd`/drawing/PDF/QA so `mbd.json`, the drawn sheet, the truthful
+  manifest, `drawing_qa.json` and `drawing_edit` all agree. Geometry, STL/STEP
+  bytes, geometry SHA-256 and drawing number stay untouched.
+- **Transactional execution**: every edit runs in a fresh attempt directory
+  (`files/<task>/e<n>/`) with `run_cad_script(..., edit_overrides=..., publish=False)`;
+  runner `_publish_from_out_dir` copies artifacts to `final/` only after the
+  worker succeeded, QA is `publishable=true` and all files exist. Any failure
+  returns 422 and leaves previous artifacts/task payload/revision/history
+  intact. Success updates `task.generate_json`, appends `edit_history`
+  (`{revision, kind, at, changes}`), bumps `revision` (A→B→…→Z→AA…), appends an
+  attempt `{source: "edit", ok: true}`, clears `process`/`simulate` stages, and
+  returns the full updated generate payload.
+- **Response additions** (normal generate + edit): `revision` ("A" initially),
+  `edit_history` (`[]`), `edit` (latest entry or null), `drawing_views`
+  (`[{id, label, cell:[x0,y0,x1,y1]}]` sheet mm origin bottom-left from the
+  truthful manifest), `drawing_edit` (`title_block`, `tech_requirements`,
+  `general_notes`, `roughness`, `gdt`, `views`) or null/[] when no drawing.
+- Worker reads optional `edit_overrides.json` (revision + drawing overrides);
+  MBD traceability carries editable `designer/reviewer/approver/quantity` and
+  `drawing.py` consumes MBD notes/title-block fields instead of hardcoded values.
+  Report adds `part.revision` / `part.edit_history_count`.
+
+### 16.2 Line-validation gate
+
+- `POST /api/process` and `POST /api/simulate` with a `task_id` require the
+  task's saved generate payload to have an empty `drawing_error` and
+  `drawing_qa.publishable == true`; otherwise `409 {"detail": "CAD 与工程图尚未通过 QA 门禁，请先完成建模/工程图修正并通过 QA，再确认是否验证产线回放"}`.
+  Stateless API calls without `task_id` keep working (no gating). Helper
+  `edits.drawing_gate_block_reason(task)` shared by both routes.
+- The UI enforces the user's explicit choice: `一键演示` now ends at CAD +
+  drawing QA and shows the choice card `是否验证产线回放`; `生成工序` /
+  `运行仿真` / line mode / report are guarded until `验证产线回放` is clicked
+  (or the task is restored with an existing simulation). After any successful
+  edit the confirmation resets and backend clears stale process/simulate.
+  A 409 response triggers `resyncAfterGateReject` (re-fetch task, drop
+  confirmation, return to the drawing stage).
+
+### 16.3 Frontend workbench (round 3)
+
+- `App.tsx` stage modes `part | drawing | line` passed to `Viewport3D` as an
+  opt-in extended header (`stageMode`, `onStageModeChange`, `stepper`,
+  `drawingBody`, `lineGate*`); legacy two-mode behaviour and `.vp-ai-overlay`
+  are preserved. `WorkflowStepper.tsx` renders 5 steps (`模型 / 工程图 QA /
+  确认验证 / 产线回放 / 报告`).
+- `DrawingSheetView.tsx`: fetches the GB SVG (cache-busted by `revision` and
+  `edit.at`), inlines it as `<svg>` and switches `viewBox` per view cell
+  (`cell → vb = [x0-pad, 210-y1-pad, w+2pad, h+2pad]`, pad 7 mm) with zoom/fit;
+  exported `ViewChips` / `ZoomControls`; legacy tasks without `drawing_views`
+  show only `整图`.
+- `DrawingStage.tsx`: drawing mode body (view chips, zoom, QA badge, 编辑参数/
+  编辑图纸/查看工程图, blocked/empty placeholder, banner).
+- `GateCards.tsx`: `LineChoiceCard` (`验证产线回放 / 暂不验证 / 编辑参数 / 编辑图纸`)
+  and `QaBlockedCard` (QA errors, edit actions, QA report link, regenerate;
+  legacy variant for old tasks without QA).
+- `CadEditor.tsx`: params tab (material select, typed fields per `gen.params`
+  with originals & dirty indicators, `shape` read-only, JSON validation for
+  arrays/objects) and script tab (`build123d` source textarea); POST
+  `/edit {kind:"cad", ...}`; errors stay in modal; success updates via
+  `onApplied(newGen)`.
+- `DrawingEditor.tsx`: two-pane modal with `DrawingSheetView` preview + view
+  chips on the left and editable title block / technical requirements list /
+  general notes / roughness selects / GD&T tolerance inputs on the right; only
+  changed values are submitted (`{kind:"drawing", drawing:{...}}`); QA/422
+  errors stay in `.drawing-edit-error`; server-side field validation mirrors
+  backend rules.
+- `drawing.ts` helpers (`qaPassed`, `lineGateOf`, `resolveDrawingViews`,
+  `drawingPreviewUrl`, `canEditCad`, `canEditDrawingModel`/`hasDrawingEntry`);
+  `api.editTask`, `drawingSvgUrl`, `drawingRevisionOf`.
+- CSS is append-only; screenshots: `docs/screenshots/drawing.png` (workbench),
+  `cad-editor.png`, `drawing-editor.png`, refreshed `line-playback.png` and
+  `splash.png`. Brand assets (`docs/brand/`, `frontend/public/favicon.*`,
+  launcher emblem + README logo header) are included.
+
+### 16.4 Verification snapshot (2026-12-30)
+
+- Backend full suite: `493 passed, 1 skipped` (includes new
+  `test_edit.py`: 9 tests covering revision sequence, param/script edits,
+  drawing edits, transactional rejections, gate 409/200; `RESULT_KEYS` updated).
+- Backend API probe (`api_round3_probe.py`, cache mode + real sim): 41/41
+  checks (generate shape/views/edit model, process/sim gate, CAD params +
+  material edit, script edit invalid/valid, drawing edit round-trip, SVG/MBD
+  reflection, 8 rejection cases, blocked-task 409 gate, stateless still 200).
+- Integrated browser E2E (real backend + real sim): 55/55 checks, 0 console
+  errors; packaged desktop E2E: 23/23 checks (WebView2/CDP at dpr 1.25), clean
+  close with 0 leftover processes.
+- Honest limits: editing is form/metadata-driven with deterministic re-render
+  (no drag-and-drop annotation placement on the vector sheet); CAD edits reset
+  drawing customizations; multi-section views / full GD&T stack-up / enterprise
+  standard library and sign-off workflow remain roadmap items.
+

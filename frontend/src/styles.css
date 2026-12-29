@@ -7813,3 +7813,2066 @@ a.log-export-btn:visited {
 a.diag-export-link:visited {
   color: var(--ink-2);
 }
+
+/* ============================================ engineering drawing stage, CAD /
+   drawing editors, gated line-verification flow and workbench stepper
+   Appended block: workflow stepper, 3-mode stage switcher, inline drawing
+   viewer (view chips + zoom), drawing stage, line choice / QA blocked cards,
+   edit entry buttons, CAD editor modal and drawing editor modal. Uses the
+   existing palette / glass tokens only; no existing selectors are redefined. */
+
+/* --- Workflow stepper --------------------------------------------------------- */
+
+.workflow-stepper {
+  list-style: none;
+  flex: 0 0 auto;
+  margin: 0 2px;
+  padding: 1px 4px 7px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+  border-bottom: 1px dashed rgba(14, 33, 70, 0.09);
+}
+
+.wf-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.wf-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(14, 33, 70, 0.06);
+  border: 1px solid rgba(14, 33, 70, 0.12);
+  color: var(--muted);
+}
+
+.wf-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wf-sep {
+  width: 14px;
+  height: 1px;
+  flex: 0 0 auto;
+  margin: 0 3px;
+  border-radius: 2px;
+  background: rgba(14, 33, 70, 0.16);
+}
+
+.wf-step.is-done {
+  color: #0b6146;
+}
+
+.wf-step.is-done .wf-dot {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: #0b6146;
+}
+
+.wf-step.is-done .wf-sep {
+  background: rgba(18, 128, 92, 0.32);
+}
+
+.wf-step.is-current {
+  color: #17478e;
+}
+
+.wf-step.is-current .wf-dot {
+  background: #17478e;
+  border-color: #17478e;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(47, 111, 228, 0.16);
+}
+
+.wf-step.is-await {
+  color: #834206;
+}
+
+.wf-step.is-await .wf-dot {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+  box-shadow: 0 0 0 3px rgba(180, 83, 9, 0.13);
+}
+
+.wf-step.is-blocked {
+  color: #8f2525;
+}
+
+.wf-step.is-blocked .wf-dot {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+/* --- Stage mode switcher (零件预览 / 工程图 / 产线回放) ------------------------- */
+
+.mode-toggle button.stage-mode-btn.is-gated:not(.active) {
+  opacity: 0.6;
+}
+
+.mode-toggle button.stage-mode-btn.is-gated:hover:not(:disabled):not(.active) {
+  opacity: 0.92;
+}
+
+.vp-chip-drawing {
+  color: #17478e;
+}
+
+/* --- Inline drawing viewer (DrawingSheetView) --------------------------------- */
+
+.view-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.view-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(14, 33, 70, 0.1);
+  background: rgba(255, 255, 255, 0.66);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.view-chip:hover:not(:disabled):not(.is-active) {
+  background: #fff;
+  border-color: rgba(47, 111, 228, 0.3);
+  color: var(--blue);
+}
+
+.view-chip.is-active {
+  background: linear-gradient(135deg, #16305f 0%, #0c1d40 100%);
+  border-color: rgba(12, 29, 64, 0.92);
+  color: #fff;
+  box-shadow: 0 6px 12px -7px rgba(10, 26, 58, 0.55);
+}
+
+.view-chip.is-active:hover {
+  color: #fff;
+}
+
+.view-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.view-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  flex: 0 0 auto;
+}
+
+.view-zoom-btn {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.view-zoom-btn:hover:not(:disabled) {
+  background: #fff;
+  border-color: rgba(47, 111, 228, 0.22);
+  color: var(--blue);
+}
+
+.view-zoom-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.view-zoom-val {
+  min-width: 40px;
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.view-zoom-fit {
+  padding: 0 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(47, 111, 228, 0.08);
+  border-color: rgba(47, 111, 228, 0.16);
+  color: #17478e;
+}
+
+.dsv-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dsv-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 0 8px;
+}
+
+.dsv-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+.dsv-sheet {
+  flex: 0 0 auto;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 297 / 210;
+  width: 100%;
+  background: #fff;
+  border-radius: 10px;
+  border: 1px solid rgba(14, 33, 70, 0.12);
+  overflow: hidden;
+  box-shadow:
+    0 22px 44px -24px rgba(10, 28, 66, 0.5),
+    0 6px 14px -8px rgba(10, 28, 66, 0.22);
+  transition:
+    width 0.16s ease,
+    height 0.16s ease;
+}
+
+.dsv-sheet.is-zoomed {
+  box-shadow:
+    0 26px 52px -22px rgba(10, 28, 66, 0.55),
+    0 8px 16px -8px rgba(10, 28, 66, 0.25);
+}
+
+.dsv-host {
+  width: 100%;
+  height: 100%;
+}
+
+.dsv-svg {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+  background: #fff;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dsv-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  max-width: 420px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px dashed rgba(14, 33, 70, 0.14);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dsv-skel-line {
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(14, 33, 70, 0.06), rgba(14, 33, 70, 0.13), rgba(14, 33, 70, 0.06));
+  background-size: 200% 100%;
+  animation: dsvShimmer 1.4s linear infinite;
+}
+
+@keyframes dsvShimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.dsv-error,
+.dsv-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 360px;
+  padding: 22px;
+  text-align: center;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px dashed rgba(14, 33, 70, 0.18);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.dsv-error b,
+.dsv-empty b {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.dsv-state-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(47, 111, 228, 0.1);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  color: var(--blue);
+}
+
+.dsv-error .dsv-state-icon {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+.dsv-error-text {
+  font-weight: 600;
+  color: #8f2525;
+  word-break: break-word;
+}
+
+.dsv-retry-btn {
+  margin-top: 4px;
+}
+
+/* --- Drawing stage body (inside the center viewport card) ---------------------- */
+
+.viewport.is-drawing {
+  background: linear-gradient(180deg, #f2f6fb 0%, #e8eef7 100%);
+  box-shadow: inset 0 0 0 1px rgba(14, 33, 70, 0.08);
+}
+
+.viewport.is-drawing .viewport-canvas {
+  visibility: hidden;
+}
+
+.drawing-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--ink);
+  background:
+    radial-gradient(70% 60% at 50% 36%, rgba(47, 111, 228, 0.1) 0%, rgba(47, 111, 228, 0) 72%),
+    linear-gradient(180deg, #f2f6fb 0%, #e8eef7 100%);
+}
+
+.drawing-stage-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 8px 10px 6px;
+  min-width: 0;
+}
+
+.drawing-stage-bar-left {
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+}
+
+.drawing-stage-tools {
+  flex: 0 1 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stage-rev-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.drawing-stage-tools .btn {
+  height: 28px;
+  padding: 0 10px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.drawing-stage-tools .btn.stage-edit-drawing {
+  border-color: rgba(47, 111, 228, 0.28);
+  background: rgba(47, 111, 228, 0.1);
+  color: #17478e;
+}
+
+.drawing-stage-tools .btn.stage-edit-drawing:hover:not(:disabled) {
+  background: rgba(47, 111, 228, 0.16);
+  border-color: rgba(47, 111, 228, 0.4);
+  color: #103a7a;
+}
+
+.drawing-stage-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 10px 6px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.drawing-stage-banner.is-blocked {
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+}
+
+.drawing-stage-banner.is-legacy {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: #834206;
+}
+
+.drawing-stage-banner svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.drawing-stage-banner span {
+  min-width: 0;
+  word-break: break-word;
+}
+
+.drawing-stage-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  padding: 0 6px 8px;
+}
+
+.drawing-stage-canvas > .dsv-root {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.drawing-stage-empty {
+  /* Absolutely positioned inside .drawing-stage-canvas so max-height resolves
+     against the stage area: the card centres and scrolls internally instead of
+     overflowing under the toolbar on short screens. */
+  position: absolute;
+  inset: 2px 8px 8px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px;
+  width: min(540px, calc(100% - 16px));
+  height: fit-content;
+  max-height: calc(100% - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 9px 16px 10px;
+  text-align: center;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px dashed rgba(14, 33, 70, 0.2);
+  box-shadow: var(--glass-shadow-sm);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(14, 33, 70, 0.22) transparent;
+}
+
+.drawing-stage-empty > * {
+  flex: 0 0 auto;
+}
+
+.drawing-stage-empty.is-blocked {
+  border-color: var(--bad-line);
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.dse-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(47, 111, 228, 0.1);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  color: var(--blue);
+}
+
+.drawing-stage-empty.is-blocked .dse-icon {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+.dse-title {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.dse-text {
+  max-width: 450px;
+}
+
+.dse-qa-line {
+  display: flex;
+  justify-content: center;
+}
+
+.dse-errors {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  max-width: 480px;
+  text-align: left;
+}
+
+.dse-errors li {
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.dse-errors li.dse-more {
+  background: rgba(255, 255, 255, 0.62);
+  border-style: dashed;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.dse-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.dse-actions .btn {
+  height: 28px;
+  padding: 0 10px;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.dse-actions .btn-ghost {
+  border-color: rgba(14, 33, 70, 0.1);
+  background: rgba(255, 255, 255, 0.55);
+}
+
+/* --- Chat: edit note, line choice card, QA blocked card ------------------------ */
+
+.chat-edit-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(47, 111, 228, 0.07);
+  border: 1px solid rgba(47, 111, 228, 0.16);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.chat-edit-rev {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #17478e;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.chat-edit-qa,
+.chat-edit-count {
+  color: var(--muted);
+}
+
+.gate-row {
+  margin-top: 2px;
+}
+
+.line-choice-card {
+  gap: 7px;
+  padding: 11px 12px 12px;
+  border-color: rgba(18, 128, 92, 0.3);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(234, 249, 243, 0.84) 100%);
+  box-shadow:
+    0 16px 30px -22px rgba(11, 97, 70, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.line-choice-head,
+.qa-blocked-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.line-choice-head-right,
+.qa-blocked-head-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.line-choice-rev,
+.qa-blocked-rev {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(14, 33, 70, 0.06);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.line-choice-title,
+.qa-blocked-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  color: #0b4f3a;
+}
+
+.line-choice-icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-line);
+  color: #0b6146;
+}
+
+.line-choice-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.lc-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 20px;
+  padding: 1px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.lc-sum b {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.lc-sum-qa {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+}
+
+.lc-sum-qa b {
+  color: #0b6146;
+}
+
+.lc-sum-id {
+  word-break: break-word;
+}
+
+.line-choice-question {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.line-choice-hint {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.line-choice-actions,
+.qa-blocked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.line-choice-actions .btn,
+.qa-blocked-actions .btn {
+  height: 29px;
+  padding: 0 11px;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.line-choice-actions .btn-primary,
+.qa-blocked-actions .btn-primary {
+  padding: 0 13px;
+}
+
+.line-choice-actions .btn-ghost,
+.qa-blocked-actions .btn-ghost {
+  border-color: rgba(14, 33, 70, 0.1);
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.qa-blocked-card {
+  gap: 7px;
+  padding: 11px 12px 12px;
+  border-color: rgba(209, 67, 67, 0.3);
+  background: linear-gradient(180deg, rgba(255, 250, 250, 0.9) 0%, rgba(255, 240, 240, 0.82) 100%);
+  box-shadow:
+    0 16px 30px -22px rgba(143, 37, 37, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.qa-blocked-card.is-legacy {
+  border-color: rgba(180, 83, 9, 0.28);
+  background: linear-gradient(180deg, rgba(255, 252, 246, 0.9) 0%, rgba(255, 246, 232, 0.82) 100%);
+}
+
+.qa-blocked-title {
+  align-items: flex-start;
+  color: #8f2525;
+}
+
+.qa-blocked-card.is-legacy .qa-blocked-title {
+  color: #834206;
+}
+
+.qa-blocked-icon {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+}
+
+.qa-blocked-card.is-legacy .qa-blocked-icon {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+}
+
+.qa-blocked-note {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.qa-blocked-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qa-blocked-list li {
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.qa-blocked-list li.qa-blocked-more {
+  background: rgba(255, 255, 255, 0.6);
+  border-style: dashed;
+  color: var(--muted);
+}
+
+.qa-blocked-warn-note {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #834206;
+}
+
+/* --- Generation record edit row ------------------------------------------------- */
+
+.gen-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.gen-edit-note {
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: rgba(47, 111, 228, 0.07);
+  border: 1px solid rgba(47, 111, 228, 0.16);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+/* --- CAD editor modal ------------------------------------------------------------- */
+
+.cad-editor-backdrop,
+.drawing-editor-backdrop {
+  z-index: 130;
+  padding: 20px;
+  background: rgba(9, 19, 40, 0.46);
+  -webkit-backdrop-filter: blur(14px) saturate(130%);
+  backdrop-filter: blur(14px) saturate(130%);
+}
+
+.modal.cad-editor-modal {
+  width: min(780px, 95vw);
+  max-height: 92vh;
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  outline: none;
+}
+
+.cad-editor-head,
+.drawing-editor-head {
+  flex: 0 0 auto;
+  padding: 14px 18px 11px;
+  gap: 10px;
+}
+
+.cad-editor-head .modal-title,
+.drawing-editor-head .modal-title {
+  font-size: 19px;
+}
+
+.cad-editor-task,
+.drawing-editor-task {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 36%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-edit-tabs {
+  flex: 0 0 auto;
+  margin: 10px 18px 0;
+}
+
+.cad-edit-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.cad-edit-tab-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--blue-2);
+}
+
+.cad-edit-body {
+  padding: 12px 18px 14px;
+  gap: 12px;
+}
+
+.cad-edit-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cad-edit-panel > * {
+  flex: 0 0 auto;
+}
+
+.cad-material-field {
+  gap: 5px;
+}
+
+.cad-edit-material {
+  width: 100%;
+}
+
+.cad-edit-material.is-dirty {
+  border-color: rgba(47, 111, 228, 0.45);
+  background: rgba(245, 249, 255, 0.9);
+}
+
+.cad-shape-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: rgba(14, 33, 70, 0.04);
+  border: 1px dashed rgba(14, 33, 70, 0.14);
+  font-size: 11px;
+}
+
+.cad-shape-val {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.cad-field-ro {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.cad-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.cad-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 9px 9px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+}
+
+.cad-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.cad-field.is-dirty {
+  border-color: rgba(47, 111, 228, 0.34);
+  background: rgba(245, 249, 255, 0.84);
+}
+
+.cad-field.is-invalid {
+  border-color: rgba(209, 67, 67, 0.45);
+  background: rgba(255, 247, 247, 0.88);
+}
+
+.cad-field-label {
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cad-field-key {
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-field-meta {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cad-field-orig {
+  max-width: 130px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-field-dirty {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  border: 1px solid var(--blue-line);
+  color: #17478e;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.cad-field-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.cad-field-textarea {
+  height: auto;
+  min-height: 54px;
+  padding: 6px 9px;
+  line-height: 1.45;
+  resize: vertical;
+  font-size: 11.5px;
+}
+
+.cad-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(14, 33, 70, 0.12);
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.cad-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue-2);
+}
+
+.cad-field-err {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #8f2525;
+}
+
+.cad-assumptions {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(180, 83, 9, 0.06);
+  border: 1px solid rgba(180, 83, 9, 0.16);
+  font-size: 11px;
+}
+
+.cad-assumptions .assumptions-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: #7a4308;
+}
+
+.cad-assumptions .assumptions-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 96px;
+  overflow-y: auto;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.cad-edit-empty {
+  font-size: 11.5px;
+}
+
+.cad-edit-script-panel {
+  gap: 8px;
+}
+
+.cad-script-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cad-script-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cad-edit-script {
+  width: 100%;
+  min-height: 300px;
+  max-height: 46vh;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(14, 33, 70, 0.14);
+  background: #0d1b36;
+  color: #dbe7ff;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+  outline: none;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 4;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(219, 231, 255, 0.3) transparent;
+}
+
+.cad-edit-script:focus {
+  border-color: var(--blue-2);
+  box-shadow: 0 0 0 3px rgba(47, 111, 228, 0.18);
+}
+
+.cad-edit-script.is-invalid {
+  border-color: rgba(240, 93, 93, 0.75);
+}
+
+.cad-script-help {
+  margin: 0;
+}
+
+.cad-edit-strip,
+.de-msg-strip {
+  flex: 0 0 auto;
+  padding: 8px 18px 0;
+}
+
+.cad-edit-error,
+.drawing-edit-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(143, 37, 37, 0.3) transparent;
+}
+
+.cad-edit-error.is-form,
+.drawing-edit-error.is-form {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+}
+
+.cad-edit-error-head,
+.de-error-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  font-weight: 800;
+}
+
+.cad-edit-error-text,
+.de-error-text {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cad-edit-progress,
+.drawing-edit-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  background: rgba(47, 111, 228, 0.09);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  color: #17478e;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.cad-edit-foot,
+.drawing-edit-foot {
+  gap: 8px;
+  padding: 10px 18px 12px;
+}
+
+.cad-edit-note,
+.drawing-edit-note {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.cad-edit-foot .btn,
+.drawing-edit-foot .btn {
+  flex: 0 0 auto;
+  height: 32px;
+  padding: 0 13px;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.cad-edit-foot .btn-primary,
+.drawing-edit-foot .btn-primary {
+  padding: 0 16px;
+}
+
+/* --- Drawing editor modal ---------------------------------------------------------- */
+
+.modal.drawing-editor-modal {
+  width: min(1120px, 95vw);
+  height: min(760px, 92vh);
+  max-height: 92vh;
+  background: rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  outline: none;
+}
+
+.drawing-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  border-top: 1px solid var(--hairline);
+}
+
+.de-preview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 12px 10px 14px;
+  background:
+    radial-gradient(70% 60% at 50% 38%, rgba(47, 111, 228, 0.1) 0%, rgba(47, 111, 228, 0) 72%),
+    rgba(14, 33, 70, 0.045);
+  border-right: 1px solid var(--hairline);
+}
+
+.de-preview-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.de-preview-frame {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.de-preview-frame > .dsv-root {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.de-preview-empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: 300px;
+  padding: 20px;
+  text-align: center;
+  border-radius: 14px;
+  border: 1px dashed rgba(14, 33, 70, 0.18);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.de-preview-empty b {
+  font-size: 12.5px;
+  color: var(--ink);
+}
+
+.de-preview-note {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.de-preview-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.de-form-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 16px 16px 14px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(14, 33, 70, 0.24) transparent;
+}
+
+.de-form-pane > * {
+  flex: 0 0 auto;
+}
+
+.de-form-pane::-webkit-scrollbar {
+  width: 8px;
+}
+
+.de-form-pane::-webkit-scrollbar-thumb {
+  background: rgba(14, 33, 70, 0.2);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.de-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 11px 11px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.64);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.de-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.de-section-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.de-section-sub {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.de-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.de-field {
+  gap: 4px;
+  min-width: 0;
+}
+
+.de-span-2 {
+  grid-column: 1 / -1;
+}
+
+.de-field .field-label {
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.de-field .input {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+
+.de-field-err {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #8f2525;
+}
+
+.de-readonly {
+  margin: 2px 0 0;
+  padding: 7px 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  border-radius: 10px;
+  background: rgba(14, 33, 70, 0.04);
+  border: 1px dashed rgba(14, 33, 70, 0.12);
+}
+
+.de-ro-item {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+}
+
+.de-ro-item dt {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.de-ro-item dd {
+  margin: 0;
+  max-width: 170px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.de-hint {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(180, 83, 9, 0.07);
+  border: 1px solid rgba(180, 83, 9, 0.15);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: #7a4308;
+}
+
+.de-empty-line {
+  padding: 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.de-tech-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.de-tech-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 26px;
+  align-items: start;
+  gap: 5px;
+}
+
+.de-tech-no {
+  width: 22px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: rgba(14, 33, 70, 0.06);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.de-tech-input {
+  width: 100%;
+  height: auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  line-height: 1.45;
+  resize: vertical;
+  font-size: 12px;
+}
+
+.de-tech-remove {
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
+  color: var(--faint);
+}
+
+.de-tech-remove:hover:not(:disabled) {
+  color: #8f2525;
+  background: var(--bad-bg);
+}
+
+.de-tech-remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.de-tech-err {
+  grid-column: 2 / -1;
+}
+
+.de-tech-add {
+  align-self: flex-start;
+  height: 28px;
+  padding: 0 10px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px dashed rgba(47, 111, 228, 0.3);
+  background: rgba(47, 111, 228, 0.06);
+  color: #17478e;
+}
+
+.de-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.de-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 74px;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(14, 33, 70, 0.07);
+}
+
+.de-row.is-dirty {
+  border-color: rgba(47, 111, 228, 0.32);
+  background: rgba(245, 249, 255, 0.86);
+}
+
+.de-row.is-invalid {
+  border-color: rgba(209, 67, 67, 0.45);
+  background: rgba(255, 247, 247, 0.9);
+}
+
+.de-row-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.de-row-name {
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.de-row-target {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.de-row .input {
+  width: 100%;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+.de-rough-select {
+  padding-right: 4px;
+}
+
+.de-row-flag {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--faint);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.de-row.is-dirty .de-row-flag {
+  color: #17478e;
+}
+
+.de-datums {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.de-datum {
+  font-style: normal;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: rgba(47, 111, 228, 0.1);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #17478e;
+}
+
+.de-gdt-err {
+  grid-column: 1 / -1;
+}
+
+.drawing-edit-unavailable {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 380px;
+  padding: 24px 20px;
+  text-align: center;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px dashed rgba(180, 83, 9, 0.3);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.drawing-edit-unavailable b {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.de-unavailable-icon {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-line);
+  color: #834206;
+}
+
+/* --- Responsive tweaks for the new workbench blocks ------------------------------ */
+
+@media (max-width: 1120px) {
+  .workflow-stepper {
+    padding-bottom: 5px;
+    gap: 1px;
+  }
+
+  .wf-step {
+    gap: 4px;
+    font-size: 10px;
+  }
+
+  .wf-dot {
+    width: 16px;
+    height: 16px;
+    font-size: 9.5px;
+  }
+
+  .wf-sep {
+    width: 9px;
+    margin: 0 1px;
+  }
+
+  .mode-toggle button.stage-mode-btn {
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .stage-mode-toggle {
+    gap: 1px;
+  }
+
+  .stage-rev-chip {
+    display: none;
+  }
+
+  .drawing-stage-bar {
+    padding: 6px 8px 4px;
+    gap: 5px 8px;
+  }
+
+  .drawing-stage-tools {
+    gap: 5px;
+  }
+
+  .drawing-stage-tools .btn {
+    height: 27px;
+    padding: 0 9px;
+    font-size: 10.5px;
+  }
+
+  .drawing-stage-banner {
+    margin: 0 8px 5px;
+  }
+
+  .view-chip {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 10.5px;
+  }
+
+  .view-zoom-btn {
+    min-width: 24px;
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .view-zoom-fit {
+    padding: 0 7px;
+    font-size: 10px;
+  }
+
+  .view-zoom-val {
+    min-width: 34px;
+    font-size: 10px;
+  }
+
+  .line-choice-actions .btn,
+  .qa-blocked-actions .btn {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 10.5px;
+  }
+
+  .modal.cad-editor-modal {
+    width: min(740px, 95vw);
+  }
+
+  .modal.drawing-editor-modal {
+    width: 96vw;
+    height: min(740px, 93vh);
+  }
+
+  .de-preview-pane {
+    padding: 8px 10px 8px 12px;
+  }
+
+  .de-form-pane {
+    padding: 10px 12px 12px 10px;
+  }
+
+  .de-row {
+    grid-template-columns: minmax(0, 1fr) 100px 64px;
+  }
+}
+
+@media (max-width: 1000px) {
+  .cad-editor-backdrop,
+  .drawing-editor-backdrop {
+    padding: 12px;
+  }
+
+  .modal.cad-editor-modal {
+    width: 96vw;
+    max-height: 94vh;
+    border-radius: 20px;
+  }
+
+  .modal.drawing-editor-modal {
+    width: 96vw;
+    height: 94vh;
+    max-height: 94vh;
+    border-radius: 20px;
+  }
+
+  .drawing-editor-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 244px minmax(0, 1fr);
+  }
+
+  .de-preview-pane {
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+    padding: 8px 12px;
+    gap: 6px;
+  }
+
+  .de-preview-note {
+    display: none;
+  }
+
+  .de-form-pane {
+    padding: 10px 12px 12px;
+  }
+
+  .cad-fields-grid {
+    gap: 8px;
+  }
+
+  .drawing-stage-empty {
+    padding: 14px 16px;
+    gap: 6px;
+  }
+}
+
+@media (max-height: 700px) {
+  .modal.cad-editor-modal {
+    max-height: 94vh;
+  }
+
+  .modal.drawing-editor-modal {
+    height: 94vh;
+    max-height: 94vh;
+  }
+
+  .cad-editor-head,
+  .drawing-editor-head {
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+
+  .cad-edit-script {
+    min-height: 220px;
+    max-height: 38vh;
+  }
+
+  .cad-edit-body {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .cad-edit-foot,
+  .drawing-edit-foot {
+    padding-top: 9px;
+    padding-bottom: 10px;
+  }
+}
+
+/* Short viewports (e.g. 1000×660): tighten the existing timeline / composer rows
+   so the center stage (drawing sheet) keeps a usable height. Appended after the
+   new blocks; only spacing/size tweaks, no selector redefinition. */
+@media (max-height: 720px) {
+  .center {
+    gap: 8px;
+  }
+
+  .timeline {
+    padding: 6px 10px;
+    row-gap: 4px;
+  }
+
+  .timeline .play-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .timeline .speed-group button {
+    height: 24px;
+    padding: 0 6px;
+  }
+
+  .timeline .tl-center {
+    gap: 2px;
+  }
+
+  .timeline .tl-hint {
+    display: none;
+  }
+
+  .composer-wrap {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .composer {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .composer .c-step {
+    height: 28px;
+  }
+
+  .composer .btn-demo.btn-demo-sm {
+    height: 30px;
+  }
+
+  .drawing-stage-bar {
+    padding-top: 5px;
+    padding-bottom: 3px;
+  }
+}
