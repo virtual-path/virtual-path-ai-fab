@@ -1,10 +1,11 @@
 // Unified settings modal with three tabs: 通用 (local prefs), 模型 (LLM config)
 // and 关于 (runtime info). Shared modal chrome: role=dialog, Esc/backdrop close.
 import { useEffect, useState } from 'react';
+import { allDiagnosticsExportUrl } from '../api/client';
 import { DEFAULT_PREFS, MAX_SEED, type Prefs } from '../prefs';
 import type { HealthResponse } from '../types';
 import LlmSettingsPanel from './LlmSettingsPanel';
-import { IconAlert, IconCheck, IconSettings, IconX } from './icons';
+import { IconAlert, IconCheck, IconDownload, IconSettings, IconX } from './icons';
 
 export type SettingsTab = 'general' | 'model' | 'about';
 
@@ -256,6 +257,24 @@ export default function SettingsModal({
                       </a>
                     </span>
                   </div>
+                </div>
+              </div>
+              <div className="about-card diag-export-card">
+                <div className="diag-export-title">诊断日志</div>
+                <p className="diag-export-desc">
+                  包含每次生成的提示词、LLM 原始回复、重试脚本与报错、CAD/QA 日志；API Key 已脱敏。单个任务的日志可在生成结果卡片、失败提示或「记录」标签页中导出。
+                </p>
+                <div className="diag-export-actions">
+                  <a
+                    className="btn btn-sm diag-export-link"
+                    href={allDiagnosticsExportUrl()}
+                    download
+                    target="_blank"
+                    rel="noreferrer"
+                    title="打包下载全部任务的 AI 生成日志（ZIP）"
+                  >
+                    <IconDownload size={13} /> 导出全部 AI 日志 (ZIP)
+                  </a>
                 </div>
               </div>
               <p className="about-note">设置与历史记录保存在本机（SQLite / localStorage）。</p>

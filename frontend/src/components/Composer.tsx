@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import {
   DEMO_STAGE_INDEX,
   EXAMPLE_PROMPTS,
+  MATERIAL_OPTIONS,
   STAGE_LABELS,
   STAGE_ORDER,
   STAGE_STATE_LABELS,
@@ -33,6 +34,9 @@ export interface ComposerProps {
   onWorkpiecesBlur: () => void;
   workpieces: number;
   seed: number;
+  /** Selected material id from MATERIAL_OPTIONS; '' = auto-detect. */
+  materialId: string;
+  onMaterialChange: (value: string) => void;
   gen: GenerateResponse | null;
   proc: ProcessResponse | null;
   sim: SimulateResponse | null;
@@ -58,6 +62,8 @@ export default function Composer({
   onWorkpiecesBlur,
   workpieces,
   seed,
+  materialId,
+  onMaterialChange,
   gen,
   proc,
   sim,
@@ -127,6 +133,11 @@ export default function Composer({
     setExamplesOpen(false);
     window.requestAnimationFrame(() => taRef.current?.focus());
   };
+
+  // Restored tasks may carry a material id outside the preset list; keep it
+  // selectable instead of letting the native select fall back to "auto".
+  const knownMaterial = MATERIAL_OPTIONS.some((opt) => opt.id === materialId);
+  const unknownMaterial = materialId !== '' && !knownMaterial;
 
   const errorStages = STAGE_ORDER.filter((s) => stageState[s] === 'error' && !!stageErrors[s]);
   const demoStage = demo.active && demo.stage ? demo.stage : null;
@@ -213,6 +224,27 @@ export default function Composer({
 
             <span className="c-seed" title="可在设置中修改">
               种子 <b className="mono">{seed}</b>
+            </span>
+
+            <span className="c-select-wrap">
+              <select
+                id="material-select"
+                className={`c-pill c-select${materialId ? ' is-set' : ''}`}
+                value={materialId}
+                onChange={(e) => onMaterialChange(e.target.value)}
+                aria-label="材料"
+                title="选择加工材料（自动识别：从描述中识别，缺省 45 钢）"
+              >
+                {MATERIAL_OPTIONS.map((opt) => (
+                  <option key={opt.id || 'auto'} value={opt.id}>
+                    {opt.id ? `材料 · ${opt.name}` : '材料 · 自动'}
+                  </option>
+                ))}
+                {unknownMaterial ? (
+                  <option value={materialId}>{`材料 · ${materialId}`}</option>
+                ) : null}
+              </select>
+              <IconChevronDown size={12} className="c-select-chev" />
             </span>
 
             <div className="c-dots" role="group" aria-label="流程进度">

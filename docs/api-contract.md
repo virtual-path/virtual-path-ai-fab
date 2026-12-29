@@ -27,13 +27,32 @@ are served read-only under `/files/...`.
 Request:
 
 ```json
-{ "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔", "task_id": null }
+{ "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔", "task_id": null, "material": "6061" }
 ```
 
-`task_id` is optional. When omitted a new task `tsk_<10 hex>` is created and
-returned. Passing an existing `task_id` overwrites that task's CAD stage.
+- `task_id` is optional. When omitted a new task `tsk_<10 hex>` is created and
+  returned. Passing an existing `task_id` overwrites that task's CAD stage.
+- `material` is optional (`null`/empty = auto-detect from the prompt, default
+  `45钢`). It accepts one of the common machining material ids or names:
 
-Response `200`:
+| id | name | standard | density (g/cm³) | heat treatment / hardness | surface |
+|---|---|---|---|---|---|
+| `45` | 45钢 | GB/T 699-2015 | 7.85 | 调质 · 217–255 HBW | 发黑处理（防锈） |
+| `40cr` | 40Cr | GB/T 3077-2015 | 7.85 | 调质 · 241–286 HBW | 发黑处理 |
+| `q235` | Q235B | GB/T 700-2006 | 7.85 | 不热处理 | 喷漆/防锈 |
+| `6061` | 6061-T6 铝合金 | GB/T 3191-2019 | 2.70 | T6 供货（固溶+人工时效） | 阳极氧化（本色或黑色） |
+| `7075` | 7075-T6 铝合金 | GB/T 3880.3-2012 | 2.81 | T6 供货 | 阳极氧化/硬质氧化 |
+| `304` | 304 不锈钢 | GB/T 1220-2007 | 7.93 | 固溶处理 | 本色/酸洗钝化 |
+| `316l` | 316L 不锈钢 | GB/T 1220-2007 | 7.98 | 固溶处理 | 本色/酸洗钝化 |
+| `h62` | H62 黄铜 | GB/T 5231-2012 | 8.50 | 退火态 | 本色抛光/镀镍 |
+| `qt500` | QT500-7 球墨铸铁 | GB/T 1348-2019 | 7.10 | 去应力退火 · 170–241 HBW | 喷漆/防锈 |
+| `20crmnti` | 20CrMnTi | GB/T 3077-2015 | 7.85 | 渗碳淬火 · 58–62 HRC | 发黑/磨削 |
+
+  `selected` always wins over the prompt; explicit grades in the prompt beat
+  generic words (`304 不锈钢` → `304`, `铝制散热器` → `6061`, `40Cr 阶梯轴` →
+  `40cr`); bare `45` is never matched inside dimensions such as `45mm`.
+
+Response `200` (additive fields since round 2):
 
 ```json
 {
@@ -44,7 +63,37 @@ Response `200`:
   "step_url": "/files/tsk_ab12cd34ef/final/part.step",
   "drawing_dxf_url": "/files/tsk_ab12cd34ef/final/drawing.dxf",
   "drawing_svg_url": "/files/tsk_ab12cd34ef/final/drawing.svg",
+  "drawing_pdf_url": "/files/tsk_ab12cd34ef/final/drawing.pdf",
+  "drawing_qa_url": "/files/tsk_ab12cd34ef/final/drawing_qa.json",
+  "mbd_url": "/files/tsk_ab12cd34ef/final/mbd.json",
   "drawing_error": null,
+  "drawing_qa": {
+    "status": "warnings",
+    "publishable": true,
+    "drawing_number": "VP-SQUARE_FLANGE-984E",
+    "revision": "A",
+    "generated_at": "2026-12-29",
+    "geometry_sha256": "<64 hex chars>",
+    "errors": [],
+    "warnings": ["首条 DFM 警告…（最多 6 条）"],
+    "summary": { "pass": 14, "warn": 0, "fail": 0 },
+    "dfm": {
+      "items": [
+        { "rule_id": "DATUM_CLAMPING", "severity": "info", "title": "装夹与加工顺序提示",
+          "message": "…", "suggestion": "…", "targets": ["F-PLANE-01"] }
+      ],
+      "summary": { "error": 0, "warn": 0, "info": 2 }
+    },
+    "checks": [
+      { "id": "MBD-STRUCTURE", "title": "MBD 结构完整性", "status": "pass", "detail": "…" }
+    ]
+  },
+  "material": {
+    "id": "45", "name": "45钢", "category": "优质碳素结构钢", "standard": "GB/T 699-2015",
+    "density_g_cm3": 7.85, "heat_treatment": "调质处理", "hardness": "HBW 217-255",
+    "surface_treatment": "发黑处理（防锈）", "source": "default"
+  },
+  "assumptions": [],
   "params": {
     "shape": "square_flange",
     "size_mm": 120.0,
@@ -54,7 +103,8 @@ Response `200`:
     "corner_hole": "M8",
     "corner_hole_d_mm": 8.4,
     "corner_hole_inset_mm": 15.0,
-    "outer_corner_radius_mm": 6.0
+    "outer_corner_radius_mm": 6.0,
+    "material": "45钢"
   },
   "retries": 0,
   "source": "llm",
@@ -63,6 +113,7 @@ Response `200`:
     "triangles": 1234,
     "bbox_mm": [120.0, 120.0, 12.0],
     "volume_mm3": 123456.7,
+    "mass_kg": 0.969,
     "stl_bytes": 61704,
     "step_bytes": 54321
   },
@@ -82,15 +133,42 @@ Semantics:
   `"fallback"` (one of the cached, pre-written build123d scripts; also used
   when no LLM is configured or `LLM_MODE=cache`, or after retries are exhausted).
 - `model`: model name used, or `null` for fallback without an LLM call.
-- `metrics.bbox_mm`: `[x, y, z]` bounding-box extents in millimetres.
-- `drawing_dxf_url` / `drawing_svg_url`: URLs of the A4 engineering drawing
-  (`/files/<task_id>/final/drawing.dxf` / `drawing.svg`), or `null` when the
-  drawing could not be produced (see §11).
-- `drawing_error`: short error message when drawing export failed; `null` on
-  success or when no drawing was attempted. A drawing failure never fails the
-  CAD generation (`source`, `stl_url`, `step_url` stay valid).
-- `attempts[]`: one entry per try, newest last (max 4 entries = 1 initial + 3
-  retries); a final fallback run is appended with `source: "fallback"`.
+- `material`: resolved material spec + `source` (`selected` | `detected` |
+  `default`). Never `null`; legacy payloads without it default to 45钢 on read.
+- `assumptions`: up to 12 short Chinese sentences taken from
+  `PARAMS["assumptions"]` (≤ 300 chars each) — the LLM is instructed to record
+  every missing/ambiguous/assumed spec here (e.g. missing outer size, ambiguous
+  hole layout, omitted material) instead of silently inventing dimensions.
+  Cached fallback runs return `[]`.
+- `metrics.bbox_mm`: `[x, y, z]` bounding-box extents from the real solid.
+- `metrics.mass_kg`: `round(volume_mm3 × density_g_cm3 / 1e6, 3)` in kg (same
+  formula in worker/runner/pipeline), or `null` if volume is unavailable.
+- `drawing_dxf_url` / `drawing_svg_url` / `drawing_pdf_url`: URLs of the A4 GB
+  engineering drawing (`/files/<task_id>/final/drawing.{dxf,svg,pdf}`), or
+  `null` when the drawing was not produced or was blocked by the QA gate (§11).
+- `drawing_qa_url` / `mbd_url`: `/files/<task_id>/final/drawing_qa.json` and
+  `/files/<task_id>/final/mbd.json` when the MBD/QA pipeline ran (even when the
+  QA gate blocked publishing of drawing files), else `null`.
+- `drawing_qa`: compact QA summary for the UI (warnings capped at 6, DFM items
+  capped at 10 sorted error→warn→info, check `detail` ≤ 200 chars; full report is
+  `drawing_qa.json`). `null` for legacy/mocked runs without QA — never a
+  synthetic pass. On QA block: `status: "failed"`, `publishable: false`,
+  `errors` filled; `drawing_error` starts with `"QA 门禁未通过，已阻止发布："`.
+- `drawing_error`: short error message when drawing export/MBD pipeline failed
+  or was blocked by QA; `null` on success. A drawing failure never fails the
+  CAD generation (`source`, `stl_url`, `step_url`, `params`, `metrics` stay valid).
+- `attempts[]`: one entry per LLM try, newest last (max 4 LLM entries = 1
+  initial + 3 retries); a final fallback run is appended with `source: "fallback"`.
+
+LLM provider compatibility (see §6): any OpenAI-compatible endpoint; the client
+normalizes base URLs (`.../v1` or a full `.../chat/completions`), retries with a
+compatibility payload ladder when a provider rejects `max_tokens` /
+`temperature` (400/422 only, max 3 variants), parses string/list/legacy
+`choices[0].text` content, ignores `reasoning_content` (and reports a clear
+"only reasoning_content was returned" error), tolerates SSE keepalives/usage
+chunks/multi-line data, and automatically escalates the token budget
+(`max_tokens` → `min(8192, max(4096, budget×2))`) for the next attempt when an
+attempt failed with reasoning-only/empty content.
 
 ## 3. Process plan — `POST /api/process`
 
@@ -242,9 +320,24 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
 ```json
 {
   "task_id": "tsk_ab12cd34ef",
-  "generated_at": "2026-12-28T08:00:00+00:00",
+  "generated_at": "2026-12-29T08:00:00+00:00",
   "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔",
-  "part": { "stl_url": "...", "step_url": "...", "drawing_dxf_url": ".../final/drawing.dxf", "drawing_svg_url": ".../final/drawing.svg", "params": { }, "metrics": { } },
+  "part": {
+    "stl_url": "...", "step_url": "...",
+    "drawing_dxf_url": ".../final/drawing.dxf", "drawing_svg_url": ".../final/drawing.svg",
+    "drawing_pdf_url": ".../final/drawing.pdf", "drawing_qa_url": ".../final/drawing_qa.json",
+    "mbd_url": ".../final/mbd.json",
+    "material": { "id": "45", "name": "45钢", "standard": "GB/T 699-2015", "source": "default" },
+    "mass_kg": 0.969,
+    "assumptions": [],
+    "drawing_qa": {
+      "status": "warnings", "publishable": true, "drawing_number": "VP-SQUARE_FLANGE-984E",
+      "revision": "A", "generated_at": "2026-12-29", "geometry_sha256": "<64 hex>",
+      "summary": { "pass": 14, "warn": 0, "fail": 0 },
+      "dfm": { "error": 0, "warn": 0, "info": 2 }, "errors": []
+    },
+    "params": { }, "metrics": { }
+  },
   "generation": { "source": "llm", "retries": 1, "model": "deepseek-chat" },
   "process": { "steps": [ ], "summary": "..." },
   "simulation": {
@@ -260,20 +353,35 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
 }
 ```
 
+- `part.material` / `part.mass_kg` / `part.assumptions` were added in round 2;
+  legacy payloads default to 45钢 and derive mass from `volume_mm3`.
+- `part.drawing_pdf_url`, `part.drawing_qa_url`, `part.mbd_url` and
+  `part.drawing_qa` (compact summary: `status`, `publishable`, `drawing_number`,
+  `revision`, `generated_at`, `geometry_sha256`, `summary`, `dfm` counts
+  `{error,warn,info}`, `errors[:6]`) are `null` for legacy tasks.
+- A finding line is added when QA data exists (`Engineering drawing QA gate
+  passed with warnings (...): 14 passed / 0 warning(s) / 0 failed checks; DFM 0
+  error / 1 warn / 2 info.`); a blocking suggestion is appended when
+  `publishable` is `false`.
 - `verdict`: `"FEASIBLE"` when a simulation exists and `ng_rate <= 0.15` and
   `throughput_units >= 0.5 * meta.workpieces`; otherwise `"CONDITIONAL"`
   (`verdict_label`: `可行` / `有条件可行`).
-- `format=html` returns a standalone printable HTML page (`text/html`).
+- `format=html` returns a standalone printable HTML page (`text/html`). The
+  drawing link line now includes DXF / SVG / PDF / QA 报告 JSON / MBD JSON plus
+  a QA status line (图号 · 版本 · SHA-256 · 检查统计 · DFM 统计) when present.
 - `404 {"detail": ...}` for unknown task id; `409 {"detail": ...}` when the
   task is incomplete: it has no CAD generation result yet, or no simulation
   result yet (`detail` names the missing stage).
 
-## 6. LLM settings — `GET /api/settings/llm`, `PUT /api/settings/llm`
+## 6. LLM settings — `GET /api/settings/llm`, `PUT /api/settings/llm`, `POST /api/settings/llm/test`
 
 The app works with any OpenAI-compatible `/chat/completions` endpoint (OpenAI,
-DeepSeek, Zhipu GLM, Moonshot, DashScope, Ollama, vLLM, ...). Users can fill
-in their own key/base URL/model. Keys are stored only in the local SQLite DB
-(or read from env vars) and are **never returned** by the API.
+DeepSeek incl. reasoning models, Zhipu GLM, Moonshot/Kimi, DashScope/Qwen
+compatible mode, SiliconFlow, Doubao/Volcengine Ark, OpenRouter, Ollama, vLLM,
+LM Studio, gateways, ...). Users can fill in their own key/base URL/model. Keys
+are stored only in the local SQLite DB (or read from env vars) and are **never
+returned** by the API (only `has_api_key` + `api_key_hint`), never written to
+attempts/traces/logs and never passed to the CAD child process.
 
 `GET` response:
 
@@ -283,8 +391,9 @@ in their own key/base URL/model. Keys are stored only in the local SQLite DB
 ```
 
 `configured` is `true` when `mode != "cache"`, `base_url` and `model` are set,
-and either an API key is present or the endpoint is local (`localhost`,
-`127.0.0.1`, `host.docker.internal`).
+and either an API key is present or the endpoint is local/private (`localhost`,
+`127.0.0.1`, `::1`, `host.docker.internal`, `0.0.0.0`, private LAN ranges
+`10/8`, `172.16/12`, `192.168/16`, IPv6 ULA/link-local).
 
 `PUT` request (all fields optional):
 
@@ -293,12 +402,57 @@ and either an API key is present or the endpoint is local (`localhost`,
 ```
 
 `mode` ∈ `auto | live | cache`.
-`auto`: call the LLM when `base_url`, `model` and a key (or a localhost
+`auto`: call the LLM when `base_url`, `model` and a key (or a local/private
 endpoint) are configured, else use the cached fallback.
 `live`: always attempt the LLM first (falls back to cache on failure).
 `cache`: never call the LLM.
 Send `"api_key": ""` to clear the stored key. Response is the same shape as
 `GET`, with `source: "db"`, `"env"` or `"default"`.
+
+### `POST /api/settings/llm/test`
+
+Tests connectivity using the saved config and/or unsaved form overrides —
+nothing is persisted.
+
+Request (all fields optional; empty/missing = use saved value, empty `api_key`
+reuses the saved key):
+
+```json
+{ "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "api_key": "sk-..." }
+```
+
+Response `200` (provider/network errors are returned as `ok: false`, not HTTP errors):
+
+```json
+{ "ok": true, "model": "deepseek-chat", "latency_ms": 412, "reply": "OK", "error": null }
+```
+
+It sends a tiny non-streaming request (`"Reply with exactly: OK"`, temperature
+0, small token budget) through the same compatibility ladder; the API key is
+redacted from any error.
+
+### Provider compatibility rules (`backend/app/llm/client.py`)
+
+- **Endpoint URL**: `base_url` may be a host root, `.../v1`, trailing slash, or
+  a full `.../chat/completions` endpoint (never double-appended; query string
+  preserved). Stored/displayed `base_url` stays as entered (stripped).
+- **Payload ladder** (400/422 only when the provider message mentions the
+  parameter; never for 401/403/404/429/5xx): (1) `temperature` + `max_tokens`;
+  (2) `temperature` + `max_completion_tokens`; (3) `max_completion_tokens` without
+  `temperature`; (4) no temperature and no token-limit field. At most 3 retries.
+- **Responses**: `message.content` as string or list of text parts, legacy
+  `choices[0].text`, 200-level `{error: {...}}` bodies; `reasoning_content` is
+  ignored for content (empty-content errors explicitly mention reasoning-only).
+- **Streaming**: blank-line-delimited SSE events with multi-line `data:`
+  joining, BOM/CRLF, `data:` without space, comments/keepalives, `event: error`,
+  JSON error chunks, usage-only chunks with empty `choices`, missing `delta`,
+  whole `message.content` fallback, legacy `text`, `[DONE]`, and gateways that
+  ignore `stream: true`; non-SSE/non-JSON bodies raise a short redacted error.
+- **Token-budget escalation**: when an LLM attempt fails with reasoning-only /
+  empty content, the next attempt runs with `max_tokens = min(8192,
+  max(4096, budget × 2))` (persisted for the rest of the run; recorded in the
+  AI trace as a `token_budget` event).
+- All error strings are sanitized (key redacted, body truncated to ~300 chars).
 
 ## 7. Frontend playback notes
 
@@ -507,7 +661,7 @@ heartbeat, which clients must ignore:
 | `stage` | `stage: "fallback"`, `status: "done"`, `duration_ms: int`, `triangles: int\|null` | Fallback script ran successfully. |
 | `stage` | `stage: "fallback"`, `status: "error"`, `duration_ms: int`, `triangles: int\|null`, `error: str` | Fallback script failed (`error` key only present on error). |
 | `attempt` | `attempt_no: int`, `source: "fallback"`, `ok: bool`, `error: str\|null`, `duration_ms: int` | After the fallback run. |
-| `result` | same keys as the `POST /api/generate` response: `task_id`, `prompt`, `script`, `stl_url`, `step_url`, `drawing_dxf_url`, `drawing_svg_url`, `drawing_error`, `params`, `retries`, `source`, `model`, `metrics`, `attempts` | Last frame on success. The `generate` stage has already been saved on the task (`status: "generated"`) before this frame is sent. |
+| `result` | same keys as the `POST /api/generate` response (`task_id`, `prompt`, `script`, `stl_url`, `step_url`, `drawing_dxf_url`, `drawing_svg_url`, `drawing_pdf_url`, `drawing_qa_url`, `mbd_url`, `drawing_error`, `drawing_qa`, `material`, `assumptions`, `params`, `retries`, `source`, `model`, `metrics`, `attempts`) | Last frame on success. The `generate` stage has already been saved on the task (`status: "generated"`) before this frame is sent. |
 | `error` | `detail: str` | Last frame when generation raised (e.g. fallback CAD failed). `detail` is `"CAD generation failed: <reason>"`. Nothing is saved to the task's `generate` stage. |
 
 Notes:
@@ -640,80 +794,203 @@ event: result
 data: {"task_id":"tsk_ab12cd34ef","prompt":"...","script":"...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","params":{},"retries":1,"source":"llm","model":"deepseek-chat","metrics":{},"attempts":[{"attempt_no":1,"source":"llm","ok":false,"error":"Traceback ... ZeroDivisionError ...","duration_ms":2960},{"attempt_no":2,"source":"llm","ok":true,"error":null,"duration_ms":5210}]}
 ```
 
-## 11. Engineering drawing export
+## 11. MBD-driven engineering drawing, DFM review and QA gate
 
-Every CAD run that produces STL/STEP also exports a 2D engineering drawing
-(`POST /api/generate` and `POST /api/generate/stream`; generated by the trusted
-`backend/app/cad/drawing.py` inside the CAD worker after the STL/STEP export).
+Every CAD run that produces STL/STEP also runs the trusted MBD pipeline inside
+the CAD worker (`backend/app/cad/{brep_features,mbd,dfm,qa,drawing,pdf_export}.py`),
+after the STL/STEP export and before the worker result is written. The LLM only
+produces geometry + descriptive `PARAMS`; all PMI and checks are derived
+deterministically from the real OpenCASCADE B-rep.
+
+### Pipeline
+
+1. **B-rep feature recognition** (`brep_features.extract_brep_features(part)`):
+   planar faces (outward normal/area/centroid/bbox), cylindrical faces merged
+   per geometric cylinder → `hole` / `boss` (radius, axis, axial span,
+   through/blind via point-in-solid probes), hole groups (`single | grid |
+   linear | polar | other`, pitch/PCD/angle step, edge distances, ligament),
+   conical/toroidal faces → chamfers/fillets, parallel-plane plate thickness,
+   datum candidates A/B/C (A = largest planar face / axis cylinder, B/C =
+   perpendicular planes or second axis).
+2. **Semantic MBD model** (`mbd.build_mbd`): `traceability` (drawing number
+   `VP-<SHAPE>-<SHA4>`, revision `A`, generated date, 3D model SHA-256 of the
+   STEP file — the worker pins the STEP header timestamp so identical geometry
+   yields byte-identical STEP/hash — task id, origin shape, family, units,
+   first-angle projection, mass/volume/bbox), resolved material, normalized
+   `features`, and `pmi` (datums bound to features, overall/thickness/hole
+   group/hole position dimensions with edge/pitch/PCD locating info, roughness
+   per face/group, GD&T frames with datum references, 6 material/family-aware
+   technical-requirement notes, general notes, assumptions).
+3. **Drawing composer** (`drawing.export_engineering_drawing(..., mbd=mbd, pdf=True)`):
+   consumes MBD as the annotation source (hole groups/callouts/locating dims,
+   thickness, datums, GD&T, roughness, tech requirements, title block
+   identity), keeps the GB first-angle sheet layout, and records a **manifest**
+   of what was actually drawn (sheet/scale/projection/frame, views with cells
+   and on-sheet geometry, dimensions/roughness/GD&T/datums with real MBD
+   targets and sheet-mm anchor coordinates, tech-requirement lines, title-block
+   fields, general notes). This manifest feeds the QA gate (it is not shipped
+   in responses).
+4. **DFM review** (`dfm.review_dfm(mbd)`): items `{rule_id, severity, title,
+   message, suggestion, targets}` + summary — `HOLE_EDGE_DISTANCE` (center to
+   edge < 1.5D → warn; ligament ≤ 0.5 mm → error), `HOLE_SPACING` (< 2×max(D)
+   → warn; gap < 0.5 mm → error; coaxial steps skipped), `DEEP_HOLE` (blind
+   depth/D > 6 or through length/D > 8 → warn), `SLENDERNESS` (length/max
+   diameter > 8 → warn), `THIN_WALL`, `TOLERANCE_CAPABILITY` (GD&T tolerance
+   < 0.01 mm → warn), `MATERIAL_MACHINABILITY` (info) and `DATUM_CLAMPING`
+   (info: datum/clamping + machining-sequence hint).
+5. **QA gate** (`qa.run_qa_gate(mbd, manifest, artifacts, dfm)`): 14 checks —
+   `MBD-STRUCTURE`, `VIEWS-PRESENT`, `OVERALL-DIMS`, `THICKNESS-DIM`,
+   `HOLE-CALLOUTS`, `ROUGHNESS-BOUND`, `GDT-BOUND`, `DATUMS-VALID`,
+   `TECH-REQUIREMENTS`, `TITLE-BLOCK`, `ARTIFACTS`, `DFM-SEVERITY` (DFM error
+   blocks), `MODEL-HASH`, `WEIGHT-CONSISTENCY` (mass = volume × density ±1%).
+   Any `fail` → `publishable: false`; DFM warnings/info do not block.
+6. **PDF export** (`pdf_export.export_sheet_pdf`): the same sheet primitives
+   are rendered to A4 landscape vector PDF with reportlab (Chinese CID font
+   `STSong-Light`, Helvetica for ASCII), matching the SVG linework/colours.
 
 ### Files
 
 | File | URL | Notes |
 |---|---|---|
-| `drawing.dxf` | `/files/<task_id>/final/drawing.dxf` | DXF R2010 (AC1024), model units mm (`$INSUNITS = 4`), opens in AutoCAD / LibreCAD / QCAD / FreeCAD / SolidWorks / Inkscape. |
-| `drawing.svg` | `/files/<task_id>/final/drawing.svg` | Clean vector sheet (`width="297mm" height="210mm" viewBox="0 0 297 210"`, white background), UTF-8, opens in browsers / Inkscape / Illustrator. |
+| `drawing.dxf` | `/files/<task_id>/final/drawing.dxf` | DXF R2010 (AC1024), mm (`$INSUNITS = 4`), layers OUTLINE/HIDDEN/CENTER/DIM/TEXT/BORDER/HATCH, CJK text style. |
+| `drawing.svg` | `/files/<task_id>/final/drawing.svg` | Clean vector sheet (`297mm × 210mm`, `viewBox="0 0 297 210"`, white background). Previewed in the drawing modal. |
+| `drawing.pdf` | `/files/<task_id>/final/drawing.pdf` | Vector PDF rendered from the same primitives (reportlab + `STSong-Light`). |
+| `drawing_qa.json` | `/files/<task_id>/final/drawing_qa.json` | Full QA report: `status`, `checks[14]`, `errors`, `warnings`, `dfm{items,summary}`, `gate{publishable,blocked_reasons}`, `summary{pass,warn,fail}`, `generated_at`. |
+| `mbd.json` | `/files/<task_id>/final/mbd.json` | Full semantic MBD model (`mbd_version`, `traceability`, `material`, `features`, `feature_index`, `pmi`). |
 
-The raw worker output stays under `/files/<task_id>/<tag>/drawing.{dxf,svg}`
-(next to `part.stl`, `part.step`); successful runs are copied to `final/` and
-returned in the generate payload as `drawing_dxf_url` / `drawing_svg_url`.
+Raw attempt output stays under `/files/<task_id>/<tag>/` next to `part.stl`,
+`part.step` (plus `material.json`). On a QA block or MBD/drawing crash the
+drawing files (`drawing.dxf/svg/pdf`) are **removed and not published**, while
+`mbd.json` + `drawing_qa.json` (failed/degraded report) are still published for
+diagnosis and traceability.
 
-### Sheet content
+### Sheet content (GB, first-angle / 第一角画法)
 
-- **Sheet**: A4 landscape, 297 × 210 mm, model units mm. Outer trim border at a
-  5 mm margin, drawing frame at 10 mm.
-- **Views**: four orthographic/axonometric views with one uniform auto-fit
-  scale across all views (picked from a nice scale list such as `5:1`, `2:1`,
-  `1:1`, `1:2`, `1:2.5`, `1:5`, `1:10`, ...):
-  - `FRONT` — look from -Y, up +Z (placed bottom-left; overall width X and
-    height Z dimensions);
-  - `TOP` — look from +Z, up +Y, placed **above** FRONT aligned in X (overall
-    depth Y dimension);
-  - `RIGHT` — look from +X, up +Z, placed **right** of FRONT aligned in Z
-    (third-angle layout);
-  - `ISO` — isometric-style view from direction (1, -1, 0.8), top-right.
-  Each view is labelled and clipped to its own cell.
-- **Linework**: visible/outline edges solid; hidden edges dashed. Linework is
-  computed with build123d 0.15 hidden-line removal (`Shape.drawing_view`, the
-  successor of `project_to_viewport`); if HLR fails for a view, that view falls
-  back to an orthographic wireframe projection of `part.edges()`.
-- **Dimensions**: overall dimensions from the real bounding box
-  (`part.bounding_box().size`): X on FRONT (below), Z on FRONT (left), Y on TOP
-  (left). Extension lines, dimension line, filled arrow heads and text (one
-  decimal, e.g. `120.0`).
-- **Title block** (bottom-right): `VIRTUAL PATH AI-FAB · ENGINEERING DRAWING`,
-  part name (`params.shape`, fallback `part`), `PROJECTION: THIRD ANGLE`,
-  `UNITS: mm`, `SCALE: <auto>`, `SHEET: A4`, `DATE: YYYY-MM-DD`, and the note
-  `Generated by virtual-path-ai-fab`.
-- **DXF layers**: `OUTLINE` (colour 7, 0.50 mm, continuous), `HIDDEN` (colour
-  8, 0.25 mm, dashed linetype `AIFAB_DASHED`), `DIM` (colour 8, 0.18 mm),
-  `TEXT` (colour 7, 0.18 mm, style `AIFAB`), `BORDER` (colour 7, 0.50 mm).
-  Entities: `LWPOLYLINE` for linework, `LINE` for frame/dimensions, `SOLID`
-  for arrow heads, `TEXT` for labels/dimensions/title block.
+- **Sheet**: A4 landscape 297 × 210 mm, 5 mm trim border, 10 mm drawing frame,
+  projection symbol + `第一角画法`, one uniform auto-fit scale label.
+- **Views**: 主视图 (plan for prismatic parts / axial elevation for rotational
+  parts), 剖视图 A—A (true BRep section with 45° hatching; cutting-plane marks),
+  左视图 aligned in Z (end view with concentric circles/PCD for rotational
+  parts), 轴测图 (isometric top-right). Linework from OCC hidden-line removal
+  (`drawing_view` with fallbacks); hidden edges dashed; centerlines dash-dot.
+- **Dimensions & callouts**: overall 长/宽/高 with general tolerance class
+  (`GB/T 1804-m`, e.g. `120 ±0.3`), plate/thickness dims, MBD hole-group
+  callouts (`4×M8-6H 安装孔`, `Ø30 通孔`, `12×Ø6.8 通孔（分布圆 Ø160）`) with
+  locating lines (`孔距 90×90`, `边距 15`, `分度圆 Ø376 均布`, `距左端面 60`),
+  stepped-shaft segment lengths/diameters and keyway hints from params, fin
+  arrays. B-rep-detected holes are annotated even when `PARAMS` uses unknown
+  keys.
+- **Surface roughness**: vector GB tick symbols bound to real faces/groups
+  (`Ra1.6` journals/bores, `Ra3.2` main faces/hole walls, `Ra6.3` shoulders/
+  sides) + top-right `其余 Ra12.5`.
+- **GD&T & datums**: vector feature-control frames (coaxiality ◎, circular
+  runout ↗, flatness ▱, parallelism ∥, perpendicularity ⊥, position ⌖, ...)
+  bound to features/datums (`↗ 0.02 | A-B`, `◎ Ø0.025 | A-B` for rotational;
+  `▱ 0.05`, `∥ 0.05 | A`, `⊥ 0.05 | A`, `⌖ Ø0.2 | A | B | C` for prismatic),
+  boxed datum letters A/B/C with leaders.
+- **技术要求**: 6 numbered Chinese lines adapted to material & family
+  (material/standard/heat treatment/hardness, un-noted fillets R2 / chamfers
+  C1 / deburr, GB/T 1804-m + GB/T 1184-K, surface treatment, clamping/datum
+  rule, cleaning & rust-proof packaging + approximate weight).
+- **Title block**: 零件名称 (Chinese name for known shapes + raw shape),
+  图号/版本 from MBD traceability, 材料 + standard, 比例, 数量, 重量 (kg),
+  单位 mm, 投影 + symbol, 设计/绘图 `Virtual Path AI-Fab`, 审核/批准 `—`, 日期,
+  页次 `共 1 张 第 1 张`, footer `AI 生成工程图 · 仅供设计参考`.
 
 ### Response fields
 
-- `drawing_dxf_url`: `"/files/<task_id>/final/drawing.dxf"` when the drawing
-  was produced, else `null`.
-- `drawing_svg_url`: `"/files/<task_id>/final/drawing.svg"` when produced, else
-  `null`.
-- `drawing_error`: `null` on success; a short error string when drawing export
-  failed.
-
-The report JSON exposes the same URLs under `report.part.drawing_dxf_url` /
-`report.part.drawing_svg_url`, and the HTML report renders a small
-`工程图 · Engineering drawing` DXF / SVG link line when they are present.
+- `drawing_dxf_url`, `drawing_svg_url`, `drawing_pdf_url`: `/files/<task_id>/final/drawing.{dxf,svg,pdf}`
+  when published, else `null` (including QA-blocked runs).
+- `drawing_qa_url`, `mbd_url`: `/files/<task_id>/final/drawing_qa.json` and
+  `/files/<task_id>/final/mbd.json` when those files exist (also on QA block).
+- `drawing_qa`: compact QA summary (`status`, `publishable`, `drawing_number`,
+  `revision`, `generated_at`, `geometry_sha256`, `errors`, `warnings[:6]`,
+  `summary{pass,warn,fail}`, `dfm{items[:10],summary}`, `checks[14]` with
+  detail ≤ 200 chars) or `null` for legacy runs. Full report: `drawing_qa.json`.
+- `drawing_error`: `null` on success; `"QA 门禁未通过，已阻止发布：<errors>"` on a
+  QA block; `"MBD/drawing pipeline failed: ..."` on a pipeline crash.
 
 ### Failure semantics
 
-Drawing export is best-effort and never fails the CAD run:
+Drawing/MBD/QA is best-effort and never fails the CAD run:
 
-- If the drawing exporter raises (or the drawing module cannot be imported),
-  the worker still writes STL/STEP and records `drawing_error` in its result
-  JSON (partial `drawing.dxf` / `drawing.svg` files are removed).
-- The runner copies only the drawing files that exist; missing files yield
-  `drawing_dxf_url: null` / `drawing_svg_url: null` (stale drawing files from an
-  earlier run of the same task are removed) and `/api/generate` still returns
-  `200` with `source`, `stl_url`, `step_url`, `params`, `metrics`, `attempts`.
-- Drawing files are written only inside the worker's output directory, which
-  is permitted by the worker audit hook; the drawing module is trusted code
-  imported before the sandbox executes the generated script.
+- **QA block** (any of the 14 checks fails, DFM error, tampered/missing
+  annotations, PDF/DXF artifact failure, weight/hash/title-block mismatch):
+  drawing files are deleted, `publishable: false`, `drawing_error` explains the
+  block, `drawing_qa` is `failed`, `mbd.json` + `drawing_qa.json` are kept.
+- **Pipeline crash** (B-rep/MBD/drawing/PDF exception): drawing files are
+  removed, `drawing_error = "MBD/drawing pipeline failed: <Type>: <msg>"`, a
+  degraded failed QA report is written when possible, CAD still returns `200`
+  with STL/STEP/params/metrics.
+- **Runner**: copies only existing files to `final/`, removes stale copies from
+  earlier runs of the same task, enriches QA identity fields from `mbd.json`.
+- Drawing/MBD modules are trusted code imported before the worker audit hook;
+  all writes stay inside the worker output directory.
+
+## 12. AI generation diagnostics export
+
+Every `/api/generate` and `/api/generate/stream` run records a full diagnostic
+trace for debugging generation bugs (independent of the SSE stream), stored at
+`<data>/diagnostics/<task_id>/trace.jsonl` (one JSON object per line, flushed
+immediately). The trace is redacted (API key scrubbed everywhere, endpoint
+query secrets masked) and never fails generation if writing fails.
+
+### Endpoints
+
+| Endpoint | Response |
+|---|---|
+| `GET /api/tasks/{task_id}/diagnostics` | `application/json`, schema `aifab.ai_log.v1`. `?download=1` adds `Content-Disposition: attachment; filename="aifab-ai-log-<task_id>.json"`. |
+| `GET /api/tasks/{task_id}/diagnostics/report.md` | `text/markdown; charset=utf-8`, attachment `aifab-ai-log-<task_id>.md` — human-readable report (概要 / 时间线 / 尝试详情 with full raw replies & scripts & tracebacks / LLM 配置已脱敏 / 环境 / 工程图·QA·DFM / 原始事件摘要). |
+| `GET /api/tasks/{task_id}/diagnostics/bundle.zip` | `application/zip`, attachment `aifab-ai-log-<task_id>.zip` — `README.txt`, `meta.json`, `diagnostics.json`, `report.md`, `events.jsonl`, `attempts/attempt-NN/{script.py, raw_reply.txt, error.txt, validation_error.txt, messages.json, worker_stdout.txt, worker_stderr.txt}` (non-empty only), `final/{drawing_qa.json, mbd.json, dfm.json}` when present. No STL/STEP/SVG/PDF/DXF binaries. |
+| `GET /api/diagnostics/export.zip` | `application/zip`, attachment `aifab-ai-logs-all-<YYYYMMDD>.zip` — most recent 50 tasks under `tasks/<task_id>/…`, plus root `index.json` and `README.txt`. |
+
+Unknown task on the three task endpoints → `404 {"detail": "task not found"}`.
+Deleting a task (`DELETE /api/tasks/{task_id}`) also removes its diagnostics
+directory.
+
+### `aifab.ai_log.v1` document
+
+Top-level keys: `schema`, `exported_at`, `app` (`name`, `version`, `python`,
+`platform`, `build123d`, `reportlab`, `ezdxf`), `task` (`id`, `prompt`,
+`status`, `created_at`, `updated_at`, `material_requested`, `has_generate`,
+`has_process`, `has_simulate`), `llm` (runtime snapshot: `mode`, `base_url`,
+`endpoint`, `model`, `has_api_key`, `api_key_hint`, `source`, `temperature`,
+`max_tokens`, `llm_timeout_s`, `llm_max_retries`, `cad_timeout_s`,
+`cad_max_script_chars` — no key), `generation` (saved generate payload, full),
+`process` (saved process payload or `null`), `simulate_summary` (`kpi` + `meta`
+or `null`), `trace_available` (bool), `events[]` (all trace records),
+`attempts[]` (merged DB attempts + trace details: `attempt_no`, `source`, `ok`,
+`error`, `duration_ms`, `script`, `raw_reply`, `raw_reply_chars`, `messages`,
+`validation_error`, `stdout`, `stderr`, `worker_exit_code`, `params`, `metrics`,
+`processed`, trace extras such as `model`, `first_token_ms`, `delta_count`,
+`partial_content*`, `retry_feedback`, `case_id`), `final` (`source`, `model`,
+`retries`, `params`, `metrics`, `material`, `assumptions`, `drawing_dxf_url`,
+`drawing_svg_url`, `drawing_pdf_url`, `drawing_error`, `drawing_qa_url`,
+`mbd_url`, `drawing_qa`, `mbd`, `dfm`, `script_chars`), `artifacts[]`
+(`{name, size}` for `final/` files), `diagnosis` (`likely_cause`, `hints[]` —
+heuristics for `llm_not_configured`, `llm_auth_failed`, `llm_not_found`,
+`llm_rate_limited`, `llm_timeout`, `llm_response_shape`, `llm_network_error`,
+`llm_provider_error`, `llm_bad_request`, `static_reject`, `script_too_long`,
+`worker_timeout`, `worker_no_result`, `worker_env_error`, `worker_no_output`,
+`centered_kwarg`, `script_syntax_error`, `script_name_error`,
+`script_attribute_error`, `script_runtime_error`, `fallback_failed`,
+`drawing_qa_failed`, `drawing_failed`, `no_obvious_failure`, `unknown`).
+
+Trace event types (`events[]` / `events.jsonl`; every line has `seq`, `t_ms`,
+`ts`, `type`): `run_start` (prompt, material_requested, runtime snapshot),
+`stage`, `llm_request` (attempt_no, model, endpoint, **full messages**,
+message_chars, stream, max_tokens), `llm_delta` (attempt_no, `text` — every
+streamed chunk), `llm_response` (attempt_no, model_returned, duration_ms,
+first_token_ms, delta_count, content_chars, **full raw content**), `llm_error`
+(full error, partial_content when available), `extract`, `validate`, `cad_run`
+(ok, duration_ms, full error ≤ 8000 chars, stdout/stderr ≤ 20000 chars each,
+worker_exit_code, params, metrics, drawing/QA/MBD fields), `retry_feedback`
+(message sent to the model for the next attempt), `token_budget` (next
+attempt_no, `from`, `to`, `reason: "reasoning_only"`), `fallback`,
+`run_done`, `run_error`.
+
+Legacy tasks (no `trace.jsonl`) still work: `trace_available: false`,
+attempts reconstructed from the DB `attempts` table + saved generate payload,
+`raw_reply`/`messages` are `null`, and the Markdown report notes that the
+original stream/replies were not recorded. Regenerating an existing task
+starts a fresh trace for the latest generation.

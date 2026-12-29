@@ -3,8 +3,10 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+import pytest
+
 from app.cad import fallbacks
-from app.cad.runner import run_cad_script
+from app.cad.runner import CadRunResult, run_cad_script
 from app.cad.static_check import check_script
 from app.config import get_settings
 from app.llm import cad_generator
@@ -14,6 +16,10 @@ from app.storage import create_task, init_db, list_attempts
 GOOD_SCRIPT = fallbacks.FLANGE_SCRIPT
 BAD_SCRIPT = "from build123d import *\n\nPARAMS = {'shape': 'broken'}\n\npart = 1 / 0\n"
 PROMPT = "方形法兰盘，中心孔30mm，四角4个M8安装孔"
+MATERIAL_KEYS = {
+    "id", "name", "category", "standard", "density_g_cm3",
+    "heat_treatment", "hardness", "surface_treatment", "source",
+}
 
 
 def _live_settings(tmp_path, monkeypatch):
@@ -47,6 +53,13 @@ def _fenced(code: str) -> str:
     return f"Here is the script:\n```python\n{code}\n```\n"
 
 
+def _script_with_params(extra_lines: str) -> str:
+    """GOOD_SCRIPT with extra literal entries injected into PARAMS (right after `shape`)."""
+    marker = '    "shape": "square_flange",\n'
+    assert marker in GOOD_SCRIPT
+    return GOOD_SCRIPT.replace(marker, marker + extra_lines, 1)
+
+
 def test_retry_then_success_feeds_traceback_back(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     calls = _fake_llm(monkeypatch, [_fenced(BAD_SCRIPT), _fenced(GOOD_SCRIPT)])
@@ -68,8 +81,19 @@ def test_retry_then_success_feeds_traceback_back(tmp_path, monkeypatch):
     assert "centered=" in repair_message
     assert "build123d" in repair_message and "math" in repair_message
     assert "PARAMS" in repair_message and "build_part" in repair_message
+    # ... and reminds the model to keep the material / assumptions keys accurate.
+    assert "assumptions" in repair_message and "material" in repair_message
+    assert "never silently invent" in repair_message
     rows = list_attempts(settings.db_path, task["id"])
     assert [row["ok"] for row in rows] == [False, True]
+    # No material in prompt / selection -> default 45 steel, no assumptions in the cached script.
+    assert result["material"]["id"] == "45" and result["material"]["source"] == "default"
+    assert set(result["material"]) == MATERIAL_KEYS
+    assert result["params"]["material"] == "45钢"
+    assert result["assumptions"] == []
+    assert result["metrics"]["mass_kg"] == pytest.approx(
+        round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3)
+    )
 
 
 def test_all_attempts_fail_then_cached_fallback(tmp_path, monkeypatch):
@@ -86,6 +110,11 @@ def test_all_attempts_fail_then_cached_fallback(tmp_path, monkeypatch):
     assert result["attempts"][-1]["source"] == "fallback" and result["attempts"][-1]["ok"] is True
     assert result["stl_url"].endswith("/final/part.stl")
     assert result["params"]["shape"] == "square_flange"
+    # fallback runs never invent assumptions; material is still resolved and attached
+    assert result["assumptions"] == []
+    assert result["material"]["id"] == "45" and result["material"]["source"] == "default"
+    assert result["params"]["material"] == "45钢"
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
 
 
 def test_live_mode_without_config_still_attempts_then_falls_back(tmp_path, monkeypatch):
@@ -140,6 +169,245 @@ def test_cache_mode_never_calls_llm(tmp_path, monkeypatch):
     assert len(result["attempts"]) == 1
 
 
+# --------------------------------------------------------------------------- materials & assumptions
+
+
+def test_generate_cad_passes_material_to_llm_and_publishes_material_drawing(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT)])
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="6061")
+
+    # 1) the LLM user message carries the resolved material + instruction to honour it
+    user_message = calls[0]["messages"][1]["content"]
+    assert PROMPT in user_message
+    assert "Material: 6061-T6 铝合金" in user_message
+    assert "GB/T 3191-2019" in user_message
+    assert "density 2.7 g/cm³" in user_message
+    assert "Use this material regardless of the prompt" in user_message
+    assert '"material": "6061-T6 铝合金"' in user_message
+
+    # 2) response material block + params + mass from the material density
+    assert set(result["material"]) == MATERIAL_KEYS
+    assert result["material"]["id"] == "6061"
+    assert result["material"]["name"] == "6061-T6 铝合金"
+    assert result["material"]["source"] == "selected"
+    assert result["material"]["density_g_cm3"] == pytest.approx(2.70)
+    assert result["params"]["material"] == "6061-T6 铝合金"
+    assert result["assumptions"] == []  # cached script has no assumptions key; no fallback -> clean list
+    assert "volume_mm3" in result["metrics"] and "triangles" in result["metrics"]
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 2.70 / 1e6, 3))
+    assert result["metrics"]["mass_kg"] != pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
+
+    # 3) the material reached the worker (material.json) and the published drawing title block
+    import ezdxf
+
+    final_dir = settings.files_dir / task["id"] / "final"
+    doc = ezdxf.readfile(final_dir / "drawing.dxf")
+    texts = "\n".join(e.dxf.text for e in doc.modelspace() if e.dxftype() == "TEXT")
+    assert "6061-T6 铝合金" in texts and "GB/T 3191-2019" in texts and "阳极氧化" in texts
+    # Phase 2b: PDF + MBD model + compact QA travel with the generate response and final dir
+    assert result["drawing_pdf_url"] == f"/files/{task['id']}/final/drawing.pdf"
+    assert result["drawing_qa_url"] == f"/files/{task['id']}/final/drawing_qa.json"
+    assert result["mbd_url"] == f"/files/{task['id']}/final/mbd.json"
+    assert (final_dir / "drawing.pdf").read_bytes().startswith(b"%PDF")
+    qa = result["drawing_qa"]
+    assert qa["status"] == "passed" and qa["publishable"] is True and qa["errors"] == []
+    assert qa["drawing_number"].startswith("VP-SQUARE_FLANGE-") and qa["summary"]["fail"] == 0
+    import json as _json
+
+    mbd_doc = _json.loads((final_dir / "mbd.json").read_text(encoding="utf-8"))
+    assert mbd_doc["material"]["id"] == "6061"
+    assert qa["geometry_sha256"] == mbd_doc["traceability"]["geometry_sha256"]
+    assert (final_dir / "material.json").is_file() is False  # material.json stays in the attempt dir
+    assert (settings.files_dir / task["id"] / "a1" / "material.json").is_file()
+    import json
+
+    saved = json.loads((settings.files_dir / task["id"] / "a1" / "material.json").read_text(encoding="utf-8"))
+    assert saved["id"] == "6061" and saved["source"] == "selected"
+
+
+def test_generate_cad_detects_material_and_sanitises_assumptions(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    raw_items = [
+        "  未注明外形与厚度：取 120×120×12mm  ",
+        "",
+        "   ",
+        123,
+        None,
+        {"nested": True},
+        "四角4个M8：按通孔Ø8.4建模，未注螺纹公差按6H。",
+        "长" * 400,
+    ] + [f"假设条目{i}" for i in range(10)]
+    script = _script_with_params(f'    "assumptions": {raw_items!r},\n')
+    check_script(script)
+    _fake_llm(monkeypatch, [_fenced(script)])
+    prompt = "方形法兰盘，中心孔30mm，四角4个M8安装孔，材料 304 不锈钢"
+    task = create_task(settings.db_path, prompt)
+
+    result = cad_generator.generate_cad(prompt, task["id"], settings)
+
+    assert result["source"] == "llm"
+    # prompt-detected material wins over the default because the UI did not choose one
+    assert result["material"]["id"] == "304" and result["material"]["source"] == "detected"
+    assert result["material"]["name"] == "304 不锈钢"
+    assert result["params"]["material"] == "304 不锈钢"
+    assumptions = result["assumptions"]
+    assert len(assumptions) == 12  # capped at 12 items
+    assert assumptions[0] == "未注明外形与厚度：取 120×120×12mm"  # trimmed
+    assert assumptions[1] == "四角4个M8：按通孔Ø8.4建模，未注螺纹公差按6H。"
+    assert all(isinstance(item, str) and item.strip() for item in assumptions)
+    assert all(len(item) <= 300 for item in assumptions)
+    assert "长" * 300 in assumptions  # 300 char cap
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.93 / 1e6, 3))
+    # material + assumptions are kept in params; the drawing picks up the detected material
+    assert result["params"]["assumptions"] == raw_items
+    import ezdxf
+
+    doc = ezdxf.readfile(settings.files_dir / task["id"] / "final" / "drawing.dxf")
+    texts = "\n".join(e.dxf.text for e in doc.modelspace() if e.dxftype() == "TEXT")
+    assert "304 不锈钢" in texts and "固溶处理（供货状态）" in texts and "本色（酸洗钝化）" in texts
+
+
+@pytest.mark.parametrize("literal", ["'not-a-list'", "{'a': 1}", "None", "[1, 2, 3]", '["", "   "]'])
+def test_generate_cad_ignores_invalid_assumptions(tmp_path, monkeypatch, literal):
+    settings = _live_settings(tmp_path, monkeypatch)
+    script = _script_with_params(f'    "assumptions": {literal},\n')
+    check_script(script)
+    _fake_llm(monkeypatch, [_fenced(script)])
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+
+    assert result["source"] == "llm"
+    assert result["assumptions"] == []
+
+
+def test_generate_cad_llm_success_surfaces_assumptions_and_mass(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT)])
+    seen: list[dict] = []
+
+    def fake_run(script, task_id, tag, settings, material=None):
+        seen.append({"tag": tag, "material": material})
+        return CadRunResult(
+            ok=True,
+            params={"shape": "large_flange", "assumptions": ["未给出外形：取420×420×25mm", "40个M8按Ø376分度圆均布"]},
+            metrics={"triangles": 900, "volume_mm3": 2_000_000.0},
+            stl_url="/files/x/final/part.stl", step_url="/files/x/final/part.step",
+        )
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="316L")
+
+    assert [entry["tag"] for entry in seen] == ["a1"]
+    assert seen[0]["material"]["id"] == "316l" and seen[0]["material"]["source"] == "selected"
+    assert result["source"] == "llm"
+    # assumptions from PARAMS are cleaned and surfaced; derived material/metrics fields are present
+    assert result["assumptions"] == ["未给出外形：取420×420×25mm", "40个M8按Ø376分度圆均布"]
+    assert result["material"]["id"] == "316l"
+    assert result["params"]["material"] == "316L 不锈钢"  # added because the script did not set it
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(2_000_000.0 * 7.98 / 1e6, 3))
+    # mocked legacy run without MBD/QA artifacts: additive fields default to None (no synthetic pass)
+    assert result["drawing_pdf_url"] is None and result["drawing_qa_url"] is None and result["mbd_url"] is None
+    assert result["drawing_qa"] is None
+
+
+def test_generate_cad_forwards_material_to_failed_attempt_and_fallback(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), LLMError("LLM down"), LLMError("LLM down"), LLMError("LLM down")])
+    seen: list[dict] = []
+
+    def fake_run(script, task_id, tag, settings, material=None):
+        seen.append({"tag": tag, "material": material})
+        if tag.startswith("a"):
+            return CadRunResult(
+                ok=False, error="ZeroDivisionError: fake failure", duration_ms=3,
+                params={"shape": "large_flange"}, metrics={"volume_mm3": 2_000_000.0},
+            )
+        return CadRunResult(ok=True, params={"shape": "square_flange"}, metrics={"triangles": 42, "volume_mm3": 100_000.0})
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="316L")
+
+    assert [entry["tag"] for entry in seen] == ["a1", "fb"]
+    assert all(entry["material"]["id"] == "316l" and entry["material"]["source"] == "selected" for entry in seen)
+    assert result["source"] == "fallback" and result["retries"] == 3
+    # fallback runs never surface assumptions; material/params/metrics are still completed
+    assert result["assumptions"] == []
+    assert result["params"]["material"] == "316L 不锈钢"
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(100_000.0 * 7.98 / 1e6, 3))
+
+
+def test_generate_cad_forwards_detected_material_to_fallback_run(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    _fake_llm(monkeypatch, [LLMError("LLM down")])
+    seen: list[dict] = []
+
+    def fake_run(script, task_id, tag, settings, material=None):
+        seen.append({"tag": tag, "material": material})
+        return CadRunResult(ok=True, params={"shape": "heat_sink"}, metrics={"triangles": 42, "volume_mm3": 144_000.0})
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    prompt = "铝制散热器，底板 100×80×6mm，20 片散热鳍片，高 30mm"
+    task = create_task(settings.db_path, prompt)
+
+    result = cad_generator.generate_cad(prompt, task["id"], settings)
+
+    # transport errors skip the worker, so only the fallback run executes - with the detected material
+    assert [entry["tag"] for entry in seen] == ["fb"]
+    assert seen[0]["material"]["id"] == "6061" and seen[0]["material"]["source"] == "detected"
+    assert result["source"] == "fallback"
+    assert result["material"]["id"] == "6061" and result["material"]["source"] == "detected"
+    assert result["params"]["material"] == "6061-T6 铝合金"
+    assert result["assumptions"] == []
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(144_000.0 * 2.70 / 1e6, 3))
+
+
+def test_generate_cad_existing_params_material_is_not_overwritten(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+
+    def fake_run(script, task_id, tag, settings, material=None):
+        return CadRunResult(
+            ok=True, params={"shape": "square_flange", "material": "45钢"},
+            metrics={"triangles": 10, "volume_mm3": None},
+        )
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT)])
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="45")
+    assert result["params"]["material"] == "45钢"
+    assert result["metrics"]["mass_kg"] is None  # volume missing -> mass is None, key still present
+
+
+def test_material_prompt_line_omits_na_hardness():
+    from app.materials import resolve_material
+
+    q235_line = cad_generator._material_prompt_line(resolve_material("q235", ""))
+    assert "Material: Q235B" in q235_line and "不热处理" in q235_line
+    assert "hardness" not in q235_line  # hardness "—" is not advertised
+    steel_line = cad_generator._material_prompt_line(resolve_material("45", ""))
+    assert "hardness HBW 217-255" in steel_line
+
+
+def test_clean_assumptions_rules():
+    clean = cad_generator._clean_assumptions
+    assert clean(None) == []
+    assert clean("text") == []
+    assert clean({"a": "b"}) == []
+    assert clean(["  a  b ", "", "   ", 1, None, ["x"], "c"]) == ["a b", "c"]
+    assert clean([f"item{i}" for i in range(20)]) == [f"item{i}" for i in range(12)]
+    long_item = clean(["x" * 450])[0]
+    assert len(long_item) == 300
+
+
 def test_extract_code_handles_fences_and_prose():
     assert "build123d" in cad_generator.extract_code(_fenced(GOOD_SCRIPT))
     assert cad_generator.extract_code("```\nprint(1)\n```").strip() == "print(1)"
@@ -186,19 +454,49 @@ def test_system_prompt_teaches_build123d_015_and_has_runnable_examples():
         "200 lines", "skip it rather than fail", "ONLY allowed imports", "Algebra mode",
     ):
         assert needle in prompt, needle
+    # Hardened material + honest-assumption rules (fix for silently hallucinated geometry).
+    for needle in (
+        "MATERIAL", "ASSUMPTIONS", "PARAMS[\"assumptions\"]", "NEVER silently invent",
+        "Honour EVERY explicit number", "壁厚", "Ø300 bore", "420 mm", "四角40个M8安装孔",
+        "pitch circle", "M8", "6.8", "assumptions",
+    ):
+        assert needle in prompt, needle
+    assert "assumptions" in cad_generator._fix_message("boom", "script")
     assert len(prompt) < 8000
     blocks = re.findall(r"```python\n(.*?)```", prompt, re.S)
-    assert len(blocks) == 2  # flange + rotational flanged bushing example
+    assert len(blocks) == 3  # flange + flanged bushing + ambiguous large-flange example
     for block in blocks:
         check_script(block)
+    # Every example records material + assumptions in PARAMS.
+    for block in blocks:
+        assert '"material"' in block and '"assumptions"' in block
 
 
 def test_system_prompt_examples_run_in_worker(settings):
     blocks = re.findall(r"```python\n(.*?)```", cad_generator.SYSTEM_PROMPT, re.S)
     shapes = []
+    results = []
     for index, block in enumerate(blocks, start=1):
         result = run_cad_script(block, f"tsk_prompt_ex{index}", "fb", replace(settings, cad_timeout_s=60))
         assert result.ok, result.error
         assert result.drawing_error is None and result.drawing_svg_url
+        assert result.drawing_pdf_url == f"/files/tsk_prompt_ex{index}/final/drawing.pdf"
+        assert result.drawing_qa_url == f"/files/tsk_prompt_ex{index}/final/drawing_qa.json"
+        assert result.mbd_url == f"/files/tsk_prompt_ex{index}/final/mbd.json"
+        assert result.drawing_qa is not None and result.drawing_qa["gate"]["publishable"] is True
+        assert result.drawing_qa["status"] in ("passed", "warnings") and result.drawing_qa["errors"] == []
         shapes.append(result.params["shape"])
-    assert shapes == ["square_flange", "flanged_bushing"]
+        results.append(result)
+    assert shapes == ["square_flange", "flanged_bushing", "large_flange"]
+    # The ambiguous-request example documents its assumptions in PARAMS (surfaced by the UI).
+    third = results[2]
+    assert third.params["center_bore_d_mm"] == 300.0
+    assert third.params["mount_hole_count"] == 40
+    assert third.params["size_mm"] == 420.0
+    assumptions = third.params["assumptions"]
+    assert isinstance(assumptions, list) and len(assumptions) == 2
+    assert all(isinstance(item, str) and item.strip() for item in assumptions)
+    assert any("420" in item for item in assumptions)
+    assert any("40" in item and "M8" in item for item in assumptions)
+    # First two examples also carry PARAMS["assumptions"].
+    assert results[0].params["assumptions"] and results[1].params["assumptions"]

@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.config import Settings, get_settings
+from app.diagnostics import delete_task_diagnostics
 from app.report.builder import ReportIncomplete, build_report
 from app.storage import delete_task, get_task, init_db, list_tasks
 
@@ -136,4 +137,5 @@ def remove_task(task_id: str, settings: Settings = Depends(get_settings)) -> dic
 
     if not delete_task(settings.db_path, task_id):
         raise HTTPException(status_code=404, detail=f"task not found: {task_id}")
+    delete_task_diagnostics(settings, task_id)
     return {"deleted": True, "id": task_id}

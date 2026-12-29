@@ -5,6 +5,7 @@ streams progress as Server-Sent Events (see docs/api-contract.md §10).
 """
 from __future__ import annotations
 
+import inspect
 import json
 import queue
 import threading
@@ -15,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.config import Settings, get_settings
+from app.diagnostics import GenerationTrace, trace_path
 from app.llm.cad_generator import generate_cad
 from app.models import GenerateRequest
 from app.storage import (
@@ -37,6 +39,34 @@ def _sse_frame(event: str, data: Any) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
+def _accepts_trace(func: Any) -> bool:
+    """True when `func` accepts a `trace` keyword (keeps test doubles without it working)."""
+    try:
+        parameters = inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+    if "trace" in parameters:
+        return True
+    return any(item.kind is inspect.Parameter.VAR_KEYWORD for item in parameters.values())
+
+
+def _run_generate_cad(
+    prompt: str,
+    task_id: str,
+    settings: Settings,
+    *,
+    material: str | None,
+    trace: GenerationTrace,
+    on_event: Any = None,
+) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"material": material}
+    if on_event is not None:
+        kwargs["on_event"] = on_event
+    if _accepts_trace(generate_cad):
+        kwargs["trace"] = trace
+    return generate_cad(prompt, task_id, settings, **kwargs)
+
+
 @router.post("/generate")
 def generate(req: GenerateRequest, settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     settings.ensure_dirs()
@@ -51,10 +81,13 @@ def generate(req: GenerateRequest, settings: Settings = Depends(get_settings)) -
     else:
         task_id = create_task(settings.db_path, req.prompt)["id"]
 
+    trace = GenerationTrace(trace_path(settings, task_id), task_id, req.prompt, req.material)
     try:
-        payload = generate_cad(req.prompt, task_id, settings)
+        payload = _run_generate_cad(req.prompt, task_id, settings, material=req.material, trace=trace)
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=f"CAD generation failed: {exc}") from None
+    finally:
+        trace.close()
 
     save_task_stage(settings.db_path, task_id, "generate", payload, "generated")
     return payload
@@ -90,9 +123,16 @@ def generate_stream(req: GenerateRequest, settings: Settings = Depends(get_setti
             pass  # a broken stream must never break generation
 
     def worker() -> None:
+        trace = GenerationTrace(trace_path(settings, task_id), task_id, req.prompt, req.material)
         try:
-            payload = generate_cad(req.prompt, task_id, settings, on_event=emit)
-            save_task_stage(settings.db_path, task_id, "generate", payload, "generated")
+            try:
+                payload = _run_generate_cad(
+                    req.prompt, task_id, settings, material=req.material, trace=trace, on_event=emit
+                )
+                save_task_stage(settings.db_path, task_id, "generate", payload, "generated")
+            finally:
+                # Close before publishing result/error so readers see a complete trace file.
+                trace.close()
         except Exception as exc:  # noqa: BLE001 - every failure must reach the client as an SSE error frame
             messages.put(("error", f"CAD generation failed: {exc}"))
         else:

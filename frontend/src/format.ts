@@ -1,5 +1,6 @@
 // Formatting + small browser helpers shared by the UI components.
 import { ApiError } from './api/client';
+import type { MaterialInfo } from './types';
 
 export function fmtNum(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return '—';
@@ -105,6 +106,57 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Estimated part mass in kg -> compact label: "0.83 kg", "14.2 kg", "1,234 kg";
+ * tiny parts (< 0.01 kg) switch to grams so the value stays readable.
+ */
+export function formatMass(kg: number | null | undefined): string {
+  if (typeof kg !== 'number' || !Number.isFinite(kg) || kg <= 0) return '—';
+  if (kg < 0.01) {
+    const g = kg * 1000;
+    return `${g >= 1 ? g.toFixed(1) : g.toFixed(2)} g`;
+  }
+  if (kg < 0.1) return `${kg.toFixed(3)} kg`;
+  if (kg < 10) return `${kg.toFixed(2)} kg`;
+  if (kg < 100) return `${kg.toFixed(1)} kg`;
+  return `${Math.round(kg).toLocaleString('en-US')} kg`;
+}
+
+/** Short Chinese tag describing how the material was chosen. */
+export function materialSourceLabel(source: MaterialInfo['source'] | null | undefined): string {
+  switch (source) {
+    case 'selected':
+      return '已选';
+    case 'detected':
+      return '自动识别';
+    case 'default':
+      return '默认';
+    default:
+      return typeof source === 'string' ? source.trim() : '';
+  }
+}
+
+/** Multi-line tooltip with the material spec sheet (only fields that are present). */
+export function materialTooltip(material: MaterialInfo | null | undefined): string {
+  if (!material || typeof material !== 'object') return '';
+  const rows: string[] = [];
+  const push = (label: string, value: unknown): void => {
+    if (typeof value === 'string' && value.trim()) rows.push(`${label}：${value.trim()}`);
+  };
+  push('材料', material.name);
+  push('类别', material.category);
+  push('标准', material.standard);
+  if (typeof material.density_g_cm3 === 'number' && Number.isFinite(material.density_g_cm3)) {
+    rows.push(`密度：${Number(material.density_g_cm3.toFixed(3))} g/cm³`);
+  }
+  push('热处理', material.heat_treatment);
+  push('硬度', material.hardness);
+  push('表面处理', material.surface_treatment);
+  const src = materialSourceLabel(material.source);
+  if (src) rows.push(`来源：${src}`);
+  return rows.join('\n');
 }
 
 /** Render an unknown params value as a short human-readable string. */

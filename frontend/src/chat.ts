@@ -49,6 +49,8 @@ export interface ChatAssistantItem {
   codeMode?: ChatCodeMode;
   error?: string | null;
   errorDetail?: string | null;
+  /** Task id known for this generation run (kept on failure so its AI log can be exported). */
+  taskId?: string | null;
   gen?: GenerateResponse | null;
   proc?: ProcessResponse | null;
   sim?: SimulateResponse | null;
@@ -279,6 +281,7 @@ export function buildRestoredChat(
       id: nextId('gen'),
       role: 'assistant',
       kind: 'generate',
+      taskId: input.gen.task_id || null,
       gen: input.gen,
       elapsedMs: sumAttemptMs(input.gen),
     });

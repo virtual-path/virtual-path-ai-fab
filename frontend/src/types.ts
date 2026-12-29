@@ -19,9 +19,25 @@ export interface HealthResponse {
 
 // --- Generate CAD -----------------------------------------------------------
 
+/** Material actually used for the part (selected, detected from the prompt, or defaulted). */
+export interface MaterialInfo {
+  id: string;
+  name: string;
+  category?: string;
+  standard?: string;
+  density_g_cm3?: number;
+  heat_treatment?: string;
+  hardness?: string;
+  surface_treatment?: string;
+  /** How the material was chosen: selected by the user, detected, or defaulted. */
+  source?: 'selected' | 'detected' | 'default' | string;
+}
+
 export interface GenerateRequest {
   prompt: string;
   task_id?: string | null;
+  /** Material id (e.g. "45", "6061"); null / empty lets the backend auto-detect. */
+  material?: string | null;
 }
 
 export type GenerateSource = 'llm' | 'fallback';
@@ -40,6 +56,43 @@ export interface GenerateMetrics {
   volume_mm3: number;
   stl_bytes: number;
   step_bytes: number;
+  /** Estimated part mass in kg (optional; older tasks omit it). */
+  mass_kg?: number | null;
+}
+
+export interface DrawingQAItem {
+  rule_id?: string;
+  /** "info" | "warn" | "error" (unknown values are tolerated). */
+  severity?: string;
+  title?: string;
+  message: string;
+  suggestion?: string;
+  targets?: string[];
+}
+
+export interface DrawingQACheck {
+  id?: string;
+  title?: string;
+  /** "pass" | "warn" | "fail" (unknown values are tolerated). */
+  status?: string;
+  detail?: string;
+}
+
+/** QA / inspection gate report attached to a generated engineering drawing (optional). */
+export interface DrawingQA {
+  /** "passed" | "warnings" | "failed" (unknown values are tolerated). */
+  status?: 'passed' | 'warnings' | 'failed' | string;
+  drawing_number?: string | null;
+  revision?: string | null;
+  generated_at?: string | null;
+  geometry_sha256?: string | null;
+  errors?: string[];
+  warnings?: string[];
+  /** DFM findings: either a bare list or `{ items, summary }` depending on backend version. */
+  dfm?: DrawingQAItem[] | { items?: DrawingQAItem[]; summary?: Record<string, number> } | null;
+  checks?: DrawingQACheck[];
+  summary?: Record<string, number> | null;
+  publishable?: boolean;
 }
 
 export interface GenerateResponse {
@@ -57,8 +110,20 @@ export interface GenerateResponse {
   /** Engineering drawing files served from /files/... (optional, newer backends). */
   drawing_dxf_url?: string | null;
   drawing_svg_url?: string | null;
-  /** Set when drawing export failed; the CAD artefacts above are still valid. */
+  /** Set when drawing export failed (or the QA gate blocked publishing). */
   drawing_error?: string | null;
+  /** PDF drawing download `/files/<task>/final/drawing.pdf` (optional, newer backends). */
+  drawing_pdf_url?: string | null;
+  /** QA / inspection report JSON download (optional). */
+  drawing_qa_url?: string | null;
+  /** Semantic MBD model with PMI JSON download (optional). */
+  mbd_url?: string | null;
+  /** Structured QA gate result; when blocked, the drawing URLs above may be null. */
+  drawing_qa?: DrawingQA | null;
+  /** Material resolved for this generation (optional; older backends omit it). */
+  material?: MaterialInfo | null;
+  /** Short Chinese notes on missing / ambiguous / contradictory specs (empty for fallback runs). */
+  assumptions?: string[];
 }
 
 // --- Process plan -----------------------------------------------------------
@@ -206,6 +271,21 @@ export interface LlmSettingsUpdate {
   base_url?: string;
   api_key?: string;
   model?: string;
+}
+
+/** POST /api/settings/llm/test — probe an endpoint without persisting anything. */
+export interface LlmTestRequest {
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+export interface LlmTestResponse {
+  ok: boolean;
+  model: string | null;
+  latency_ms: number | null;
+  reply: string | null;
+  error: string | null;
 }
 
 // --- Task history -----------------------------------------------------------

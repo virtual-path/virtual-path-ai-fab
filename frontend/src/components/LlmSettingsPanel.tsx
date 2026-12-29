@@ -1,9 +1,11 @@
 // LLM settings panel (rendered inside the 模型 tab of SettingsModal):
 // read via GET /api/settings/llm, save via PUT then refresh from GET, and ask
 // the app to re-fetch /api/health so status pills update. The stored API key is
-// never displayed — only `api_key_hint`.
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+// never displayed — only `api_key_hint`. Provider presets only fill the form
+// and "测试连接" probes POST /api/settings/llm/test without persisting anything.
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../api/client';
+import { LLM_PROVIDER_PRESETS, type LlmProviderPreset } from '../constants';
 import { errorMessage } from '../format';
 import type { LlmMode, LlmSettingsResponse, LlmSettingsUpdate } from '../types';
 import {
@@ -23,6 +25,11 @@ const MODE_OPTIONS: { value: LlmMode; title: string; desc: string }[] = [
   { value: 'live', title: 'live · 实时', desc: '始终调用 LLM，失败时回退缓存' },
   { value: 'cache', title: 'cache · 缓存', desc: '不调用 LLM，纯离线确定性演示' },
 ];
+
+/** Compare Base URLs ignoring surrounding whitespace and trailing slashes. */
+function normalizeBaseUrl(value: string): string {
+  return value.trim().replace(/\/+$/, '');
+}
 
 function sourceLabel(source: string | undefined): string {
   switch (source) {
@@ -52,6 +59,18 @@ export default function LlmSettingsPanel({ onClose, onSaved, notify }: LlmSettin
   const [confirmClear, setConfirmClear] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState(false);
+
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  // Monotonic token: edits (or a new test) invalidate an in-flight probe result.
+  const testSeqRef = useRef(0);
+
+  // Any change to the connection fields clears the previous probe result.
+  useEffect(() => {
+    testSeqRef.current += 1;
+    setTestResult(null);
+    setTesting(false);
+  }, [baseUrl, model, apiKey]);
 
   const applyServer = useCallback((res: LlmSettingsResponse) => {
     setInfo(res);
@@ -137,15 +156,68 @@ export default function LlmSettingsPanel({ onClose, onSaved, notify }: LlmSettin
     }
   };
 
+  const applyPreset = (preset: LlmProviderPreset) => {
+    // Presets only fill the endpoint + model; the API key input stays untouched.
+    setBaseUrl(preset.baseUrl);
+    setModel(preset.model);
+  };
+
+  const handleTest = async () => {
+    if (busy || testing) return;
+    const seq = ++testSeqRef.current;
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const key = apiKey.trim();
+      const res = await api.testLlmSettings({
+        base_url: baseUrl.trim(),
+        model: model.trim(),
+        api_key: key || undefined,
+      });
+      if (seq !== testSeqRef.current) return;
+      if (res && res.ok) {
+        const modelText =
+          (typeof res.model === 'string' && res.model.trim()) || model.trim() || '—';
+        const latencyText =
+          typeof res.latency_ms === 'number' && Number.isFinite(res.latency_ms)
+            ? `${Math.round(res.latency_ms)} ms`
+            : '— ms';
+        const rawReply = typeof res.reply === 'string' ? res.reply.trim().replace(/\s+/g, ' ') : '';
+        const replyText = rawReply
+          ? rawReply.length > 160
+            ? `${rawReply.slice(0, 160)}…`
+            : rawReply
+          : '—';
+        setTestResult({
+          ok: true,
+          text: `连接成功 · 模型 ${modelText} · ${latencyText} · 回复：${replyText}`,
+        });
+      } else {
+        const errText =
+          res && typeof res.error === 'string' && res.error.trim() ? res.error.trim() : '未知错误';
+        setTestResult({ ok: false, text: `连接失败：${errText}` });
+      }
+    } catch (err) {
+      if (seq !== testSeqRef.current) return;
+      setTestResult({ ok: false, text: `连接失败：${errorMessage(err)}` });
+    } finally {
+      if (seq === testSeqRef.current) setTesting(false);
+    }
+  };
+
   const busy = saving || clearing;
   const showForm = !loading && (info !== null || !loadError);
+  const currentBase = normalizeBaseUrl(baseUrl);
 
   return (
     <form className="modal-form" onSubmit={handleSave}>
       <div className="modal-body">
         <div className="alert alert-info">
           <IconAlert size={14} />
-          <div className="grow">任意 OpenAI 兼容端点；API Key 仅保存在本机，不会回显。</div>
+          <div className="grow">
+            任意 OpenAI 兼容端点；已兼容 DeepSeek / 智谱 GLM / 通义千问 / Kimi / OpenAI / Ollama
+            等。API Key 仅保存在本机，不会回显。
+          </div>
         </div>
 
         {savedOk ? (
@@ -225,6 +297,39 @@ export default function LlmSettingsPanel({ onClose, onSaved, notify }: LlmSettin
               </div>
             </div>
 
+            <div className="field">
+              <span className="field-label">
+                <span>服务商预设</span>
+                <span className="field-label-note">点击填充 Base URL 与模型，不改变 API Key</span>
+              </span>
+              <div className="llm-presets" role="group" aria-label="LLM 服务商预设">
+                {LLM_PROVIDER_PRESETS.map((preset) => {
+                  const active =
+                    currentBase !== '' && currentBase === normalizeBaseUrl(preset.baseUrl);
+                  const tip = `${preset.label} · ${preset.baseUrl} · ${preset.model}${
+                    preset.hint ? `（${preset.hint}）` : ''
+                  }`;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`llm-preset${active ? ' is-active' : ''}`}
+                      onClick={() => applyPreset(preset)}
+                      disabled={busy}
+                      aria-pressed={active}
+                      title={tip}
+                    >
+                      <span className="llm-preset-name">{preset.label}</span>
+                      {preset.hint ? <span className="llm-preset-hint">{preset.hint}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="field-help">
+                点击预设仅填充 Base URL 与模型名称，不会自动保存或修改 API Key。
+              </span>
+            </div>
+
             <div className="field-grid">
               <label className="field">
                 <span className="field-label">Base URL</span>
@@ -238,9 +343,12 @@ export default function LlmSettingsPanel({ onClose, onSaved, notify }: LlmSettin
                   autoComplete="off"
                   disabled={busy}
                   aria-label="Base URL"
-                  title="任意 OpenAI 兼容端点"
+                  title="任意 OpenAI 兼容端点；可填 .../v1 或完整 .../chat/completions"
                 />
-                <span className="field-help">任意 OpenAI 兼容端点，如 https://api.deepseek.com/v1</span>
+                <span className="field-help">
+                  Base URL 可填 .../v1 或完整 .../chat/completions；Ollama 等本地端点可免
+                  Key；任意 OpenAI 兼容服务均可。
+                </span>
               </label>
 
               <label className="field">
@@ -334,6 +442,25 @@ export default function LlmSettingsPanel({ onClose, onSaved, notify }: LlmSettin
       </div>
 
       <div className="modal-footer">
+        {testResult ? (
+          <div
+            className={`alert ${testResult.ok ? 'alert-ok' : 'alert-error'} llm-test-result`}
+            role={testResult.ok ? 'status' : 'alert'}
+          >
+            {testResult.ok ? <IconCheck size={14} /> : <IconAlert size={14} />}
+            <div className="grow">{testResult.text}</div>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          className="btn btn-ghost llm-test-btn"
+          onClick={() => void handleTest()}
+          disabled={!showForm || busy || testing}
+          title="用当前填写的 Base URL / 模型 / API Key 发送一次测试请求（不会保存配置）"
+        >
+          {testing ? <span className="spinner" /> : <IconRefresh size={14} />}
+          {testing ? '测试中…' : '测试连接'}
+        </button>
         <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy} title="取消并关闭">
           取消
         </button>

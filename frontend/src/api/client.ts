@@ -5,6 +5,8 @@ import type {
   HealthResponse,
   LlmSettingsResponse,
   LlmSettingsUpdate,
+  LlmTestRequest,
+  LlmTestResponse,
   ProcessRequest,
   ProcessResponse,
   ReportResponse,
@@ -54,6 +56,36 @@ export function fileUrl(path: string | null | undefined): string {
 export function reportUrl(taskId: string, format: 'json' | 'html' = 'json'): string {
   const base = apiUrl(`/api/report/${encodeURIComponent(taskId)}`);
   return format === 'html' ? `${base}?format=html` : base;
+}
+
+export interface DiagnosticsUrls {
+  /** Diagnostics JSON (`aifab.ai_log.v1`) served inline. */
+  json: string;
+  /** Same JSON forced as an attachment (`?download=1`). */
+  jsonDownload: string;
+  /** Markdown report download. */
+  report: string;
+  /** ZIP bundle: diagnostics.json, report.md, events.jsonl, attempts/*, QA/MBD, README. */
+  bundle: string;
+}
+
+/**
+ * Plain GET download URLs for one task's AI generation log (no auth required).
+ * The task id is URL-encoded so unusual ids still resolve.
+ */
+export function diagnosticsUrls(taskId: string): DiagnosticsUrls {
+  const id = encodeURIComponent(taskId);
+  return {
+    json: apiUrl(`/api/tasks/${id}/diagnostics`),
+    jsonDownload: apiUrl(`/api/tasks/${id}/diagnostics?download=1`),
+    report: apiUrl(`/api/tasks/${id}/diagnostics/report.md`),
+    bundle: apiUrl(`/api/tasks/${id}/diagnostics/bundle.zip`),
+  };
+}
+
+/** Plain GET download URL for the ZIP bundle of every task's AI generation log. */
+export function allDiagnosticsExportUrl(): string {
+  return apiUrl('/api/diagnostics/export.zip');
 }
 
 /** Absolute URL for sharing / copying (uses the current page origin for relative bases). */
@@ -334,6 +366,10 @@ export const api = {
   /** PUT /api/settings/llm. */
   putLlmSettings: (req: LlmSettingsUpdate) =>
     request<LlmSettingsResponse>('/api/settings/llm', { method: 'PUT', body: req, timeoutMs: 12000 }),
+
+  /** POST /api/settings/llm/test — probe the endpoint (empty fields fall back to saved config; never persists). */
+  testLlmSettings: (req: LlmTestRequest, timeoutMs = 35000) =>
+    request<LlmTestResponse>('/api/settings/llm/test', { method: 'POST', body: req, timeoutMs }),
 
   /** GET /api/tasks?limit=30 — newest-updated first. */
   listTasks: (limit = 30, timeoutMs = 8000) => {

@@ -205,9 +205,12 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 - 中间：3D 视口（零件预览 / 产线回放）与底部回放时间轴。
 - 右侧：对话 / KPI / 工序 / 记录 四个标签页。「对话」像聊天一样实时显示 AI 的生成过程：思考 → 大模型流式写脚本 → 静态检查 → 沙箱执行导出 → （失败自动重试）→ 结果卡片；随后继续显示工序、仿真与可行性结论。
 - 生成过程中，3D 视口会播放「GENERATING PART」动画（等距 CAD 线框逐线绘制、极细扫描弧、实时滚动的代码、五段进度与计时），生成完成后自动切换到 STL 预览。
-- 示例菜单包含 6 种零件：方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座；支持复杂多特征零件，并自动按零件类型选择不同工艺与设备（回转体走「数控车削单元」：CNC Lathe / CNC Boring Unit；棱柱体走「立式加工中心单元」：CNC Machining Center / Radial Drilling Machine / Deburring Bench / Vision Inspection Station）。
-- 工程图：在对话的建模结果卡片或「记录」页点击「查看工程图」，可预览 A4 · 第三角投影工程图（FRONT / TOP / RIGHT / ISO 四视图 + 尺寸 + 标题栏），并可下载 DXF（AutoCAD / LibreCAD / QCAD / FreeCAD / SolidWorks 等可打开）与 SVG。
+- 示例菜单包含 6 种零件：方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座；也可以直接输入自己的需求（建议写清外形尺寸、孔的位置与数量、材料）。输入框旁可选择常用加工材料（自动识别 / 45钢 / 40Cr / Q235B / 6061 / 7075 铝 / 304 / 316L 不锈钢 / H62 黄铜 / QT500 球铁 / 20CrMnTi）；描述缺少尺寸或有歧义时，结果卡片会显示「建模假设」，不会悄悄编造。
+- 自动按零件类型选择不同工艺与设备（回转体走「数控车削单元」：CNC Lathe / CNC Boring Unit；棱柱体走「立式加工中心单元」：CNC Machining Center / Radial Drilling Machine / Deburring Bench / Vision Inspection Station）。
+- 工程图（MBD / QA 门禁）：在对话结果卡片或「记录」页点击「查看工程图」，可预览/下载 GB 第一角画法 A4 工程图：主视图 + A—A 剖视 + 左视图 + 轴测图，总体长宽高/板厚、孔组（数量×直径/螺纹 + 孔距/边距/分度圆）、表面粗糙度 Ra、同轴度/圆跳动/平面度/垂直度/位置度、基准 A/B/C、6 条技术要求、中文标题栏（图号/版本/材料/比例/重量/日期/几何 SHA-256）。支持下载 DXF（AutoCAD / LibreCAD / QCAD / FreeCAD / SolidWorks 等）、SVG、PDF、检验报告（drawing_qa.json）与 MBD 模型（mbd.json）；弹窗内可展开 QA 检查与 DFM 可制造性提示。若自动 QA 门禁未通过，工程图会被拦截发布并在界面提示原因（同时保留 QA 报告与 MBD 供排查）。
 - 产线回放为写实工业场景：不同工序对应不同机床模型（加工中心、数控车床、摇臂钻、镗床、去毛刺台、视觉检测门架等）、输送线、安全围栏、原料区 / 成品区、三色堆叠灯与真实零件网格。
+- 模型兼容：不只豆包——任意 OpenAI 兼容服务（DeepSeek / 智谱 GLM / 通义千问 / Kimi / 硅基流动 / 豆包 / OpenAI / Ollama 本地等）。设置 → 模型里可一键填充服务商预设并点「测试连接」验证；Base URL 可填 `.../v1` 或完整 `.../chat/completions`，本地 Ollama/vLLM 可免 Key。
+- AI 生成日志全导出（排查生成 bug）：结果卡片/失败卡片、记录页提供「导出 AI 日志（ZIP）/ 日志报告（MD）」，设置 → 关于提供「导出全部 AI 日志（ZIP）」。内容包含提示词、每轮发给模型的消息、流式分片、原始回复、脚本、静态检查与沙箱报错栈、worker 输出、重试/兜底与 QA/MBD 结果；API Key 全程脱敏，不会出现在导出文件中。
 - 设置（左下角）：通用（默认工件数量、仿真种子）、模型（LLM 模式 / Base URL / 模型 / API Key）、关于。
 - 「打开 HTML 报告」会在系统默认浏览器里打开可打印的报告页；「下载 JSON」保存到系统“下载”文件夹。
 - 不要删除窗口目录里的 runtime、sim、backend 文件夹；data 目录是运行数据（SQLite、生成的 STL/STEP、日志），可随时删除重置。
@@ -223,7 +226,7 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 方式 A：点击左下角「设置 → 模型」，填 Base URL / 模型名称 / API Key 并保存（只存在本机 data 目录的 SQLite，不会回显）。
 方式 B：把 config.env.example 复制为 config.env，填 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL 后重启本程序。
 支持任意 OpenAI 兼容端点：智谱 GLM、DeepSeek、OpenAI、Moonshot、通义千问、Ollama、vLLM 等。
-LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（后台默认 30 秒超时，桌面版 45 秒，含工程图导出）；失败最多重试 3 次，仍失败回退缓存脚本。
+LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（后台默认 30 秒超时，桌面版 45 秒，含 MBD/工程图/PDF 导出）；失败最多重试 3 次，仍失败回退缓存脚本。若模型只返回思考内容（reasoning_content）而正文为空，下一次会自动提高 token 预算（最高 8192）再试，并在 AI 日志中记录。
 
 【常见问题】
 - 加载弹窗一直停留：查看 data\logs\backend.log 或 launcher.log；点「重试」；首次运行杀毒软件扫描可能多等几秒。

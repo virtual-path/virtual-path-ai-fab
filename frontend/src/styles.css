@@ -6621,3 +6621,1195 @@ a.drawing-btn.primary:visited {
     max-height: calc(92vh - 186px);
   }
 }
+
+/* ============================================ material, assumptions & LLM presets
+   Appended block: composer material select, material + mass chips, modeling
+   assumptions list, drawing modal meta strip, LLM provider presets and the
+   connection-test result alert. Uses the existing palette / glass tokens only. */
+
+/* --- Composer material select ------------------------------------------------ */
+
+.c-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.c-pill.c-select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  width: 104px;
+  max-width: 100%;
+  padding: 0 24px 0 10px;
+  text-overflow: ellipsis;
+  outline: none;
+}
+
+.c-pill.c-select.is-set {
+  width: 176px;
+  background: rgba(47, 111, 228, 0.11);
+  border-color: rgba(47, 111, 228, 0.26);
+  color: var(--blue);
+}
+
+.c-pill.c-select:hover {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: #fff;
+  color: var(--ink);
+}
+
+.c-pill.c-select.is-set:hover {
+  background: rgba(47, 111, 228, 0.16);
+  border-color: rgba(47, 111, 228, 0.36);
+  color: var(--blue);
+}
+
+.c-select:focus-visible {
+  outline: 2px solid var(--blue-2);
+  outline-offset: 1px;
+}
+
+.c-select option {
+  background: #fff;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.c-select-chev {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+  transition: color 0.15s ease;
+}
+
+.c-select.is-set + .c-select-chev {
+  color: var(--blue);
+}
+
+/* --- Material + estimated mass row (chat card / record tab) ------------------ */
+
+.chat-material,
+.gen-material {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  min-width: 0;
+  padding: 5px 9px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, rgba(47, 111, 228, 0.1) 0%, rgba(255, 255, 255, 0.62) 100%);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: default;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.chat-material:hover,
+.gen-material:hover {
+  border-color: rgba(47, 111, 228, 0.32);
+  background: linear-gradient(135deg, rgba(47, 111, 228, 0.13) 0%, rgba(255, 255, 255, 0.74) 100%);
+}
+
+.mat-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(47, 111, 228, 0.2);
+  color: var(--blue);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.mat-name {
+  min-width: 0;
+  color: var(--ink);
+  font-weight: 800;
+  word-break: break-word;
+}
+
+.mat-sep {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-weight: 700;
+}
+
+.mat-mass {
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.mat-mass b {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.mat-src {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(14, 33, 70, 0.1);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* --- Modeling assumptions (chat card / record tab) --------------------------- */
+
+.chat-assumptions,
+.gen-assumptions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 7px 9px 8px;
+  border-radius: 12px;
+  background: rgba(180, 83, 9, 0.07);
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  color: #7a4308;
+}
+
+.assumptions-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  color: #8a4a08;
+}
+
+.assumptions-head svg {
+  flex: 0 0 auto;
+}
+
+.assumptions-count {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.66);
+  border: 1px solid rgba(180, 83, 9, 0.2);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.6;
+  color: #8a4a08;
+}
+
+.assumptions-list {
+  margin: 0;
+  padding: 0 2px 0 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 112px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #7a4308;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(180, 83, 9, 0.3) transparent;
+}
+
+.assumptions-list li {
+  position: relative;
+  padding-left: 12px;
+  word-break: break-word;
+}
+
+.assumptions-list li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #b45309;
+}
+
+.assumptions-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.assumptions-list::-webkit-scrollbar-thumb {
+  background: rgba(180, 83, 9, 0.28);
+  border-radius: 999px;
+}
+
+/* --- Drawing preview modal: material / mass / assumptions meta strip --------- */
+
+.drawing-meta {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  min-width: 0;
+  padding-bottom: 7px;
+  margin-bottom: 1px;
+  border-bottom: 1px dashed rgba(14, 33, 70, 0.12);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.drawing-material {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--ink-2);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.drawing-material b {
+  color: var(--ink);
+  font-weight: 800;
+}
+
+.drawing-assumptions {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: rgba(180, 83, 9, 0.08);
+  border: 1px solid rgba(180, 83, 9, 0.18);
+  color: #7a4308;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.modal.drawing-modal.has-meta .drawing-sheet-img {
+  max-height: calc(92vh - 250px);
+}
+
+/* --- LLM settings: provider presets + connection test ------------------------ */
+
+.field-label-note {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.llm-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.llm-preset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 100%;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(14, 33, 70, 0.1);
+  background: rgba(255, 255, 255, 0.56);
+  color: var(--ink-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.llm-preset:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(47, 111, 228, 0.3);
+  color: var(--blue);
+}
+
+.llm-preset.is-active {
+  background: rgba(47, 111, 228, 0.11);
+  border-color: rgba(47, 111, 228, 0.36);
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px rgba(47, 111, 228, 0.16);
+}
+
+.llm-preset.is-active:hover:not(:disabled) {
+  background: rgba(47, 111, 228, 0.15);
+  border-color: rgba(47, 111, 228, 0.42);
+  color: var(--blue);
+}
+
+.llm-preset:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.llm-preset-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.llm-preset-hint {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(18, 128, 92, 0.11);
+  border: 1px solid rgba(18, 128, 92, 0.2);
+  color: #0b6146;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.modal-footer .llm-test-btn {
+  margin-right: auto;
+  gap: 5px;
+  border: 1px solid rgba(47, 111, 228, 0.24);
+  background: rgba(255, 255, 255, 0.56);
+  color: #17478e;
+}
+
+.modal-footer .llm-test-btn:hover:not(:disabled) {
+  background: rgba(47, 111, 228, 0.12);
+  border-color: rgba(47, 111, 228, 0.36);
+  color: #103a7a;
+}
+
+.modal-footer .llm-test-btn:active:not(:disabled) {
+  background: rgba(47, 111, 228, 0.18);
+  border-color: rgba(47, 111, 228, 0.4);
+  color: #103a7a;
+}
+
+.modal-footer .llm-test-btn .spinner {
+  width: 13px;
+  height: 13px;
+}
+
+.modal-footer .llm-test-result {
+  flex: 1 0 100%;
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* --- Responsive: compact composer pills so the material select fits cleanly --- */
+
+@media (max-width: 1120px) {
+  .composer-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .c-pill.c-select {
+    width: 100px;
+    padding: 0 22px 0 9px;
+  }
+
+  .c-pill.c-select.is-set {
+    width: 170px;
+  }
+
+  .c-select-chev {
+    right: 8px;
+  }
+
+  .chat-material,
+  .gen-material {
+    font-size: 11px;
+    padding: 4px 8px;
+  }
+
+  .modal.drawing-modal.has-meta .drawing-sheet-img {
+    max-height: calc(92vh - 256px);
+  }
+}
+
+@media (max-width: 1000px) {
+  .modal.drawing-modal.has-meta .drawing-sheet-img {
+    max-height: calc(94vh - 296px);
+  }
+
+  .c-pill.c-select {
+    width: 98px;
+  }
+
+  .c-pill.c-select.is-set {
+    width: 164px;
+  }
+}
+
+@media (max-height: 700px) {
+  .modal.drawing-modal.has-meta .drawing-sheet-img {
+    max-height: calc(92vh - 236px);
+  }
+}
+
+/* ============================================ drawing QA gate, PDF & MBD links
+   Appended block: QA status badges, DFM severity chips, the collapsible QA
+   details panel in the drawing preview modal, PDF / QA report / MBD download
+   links and the blocked-drawing placeholder. Existing palette / glass tokens only. */
+
+/* --- QA status badge --------------------------------------------------------- */
+
+.qa-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  max-width: 100%;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.qa-badge-dot {
+  flex: 0 0 auto;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.qa-badge.is-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: #0b6146;
+}
+
+.qa-badge.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+}
+
+.qa-badge.is-fail {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+.qa-badge.is-idle {
+  background: rgba(14, 33, 70, 0.06);
+  border-color: rgba(14, 33, 70, 0.12);
+  color: var(--muted);
+}
+
+/* --- Chat result card: drawing head with QA badge ---------------------------- */
+
+.chat-drawing-head {
+  align-items: center;
+}
+
+.chat-drawing-head-right {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* --- Record tab: drawing head + drawing number / revision line --------------- */
+
+.gen-drawing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gen-drawing-head .sub-label {
+  margin: 0;
+}
+
+.gen-drawing-no {
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* --- Modal meta strip additions: QA badge, id line, SHA, report links -------- */
+
+.drawing-qa-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 9px;
+  min-width: 0;
+}
+
+.drawing-qa-id,
+.drawing-sha {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.drawing-sha {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(14, 33, 70, 0.05);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+}
+
+.drawing-sha .mono {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.drawing-meta-link {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 111, 228, 0.22);
+  background: rgba(255, 255, 255, 0.66);
+  color: #17478e;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.drawing-meta-link:visited {
+  color: #17478e;
+}
+
+.drawing-meta-link:hover {
+  background: rgba(47, 111, 228, 0.12);
+  border-color: rgba(47, 111, 228, 0.36);
+  color: #103a7a;
+}
+
+.drawing-meta-link:active {
+  background: rgba(47, 111, 228, 0.18);
+  color: #103a7a;
+}
+
+/* --- Modal collapsible QA details panel --------------------------------------- */
+
+.drawing-qa {
+  flex: 0 0 auto;
+  margin: 10px 18px 0;
+  border: 1px solid rgba(14, 33, 70, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.58);
+  overflow: hidden;
+}
+
+.drawing-qa > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 11px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ink-2);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease;
+}
+
+.drawing-qa > summary::-webkit-details-marker {
+  display: none;
+}
+
+.drawing-qa > summary:hover {
+  background: rgba(255, 255, 255, 0.7);
+}
+
+.drawing-qa > summary .chev {
+  flex: 0 0 auto;
+  color: var(--faint);
+  transition: transform 0.16s ease;
+}
+
+.drawing-qa[open] > summary {
+  border-bottom: 1px solid var(--hairline);
+}
+
+.drawing-qa[open] > summary .chev {
+  transform: rotate(90deg);
+}
+
+.drawing-qa-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-qa.is-ok > summary .drawing-qa-title {
+  color: #0b6146;
+}
+
+.drawing-qa.is-warn > summary .drawing-qa-title {
+  color: #834206;
+}
+
+.drawing-qa.is-fail > summary .drawing-qa-title {
+  color: #8f2525;
+}
+
+.qa-count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.qa-count.is-info {
+  background: var(--blue-soft);
+  border-color: var(--blue-line);
+  color: #17478e;
+}
+
+.qa-count.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+}
+
+.qa-count.is-fail {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+.drawing-qa-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(30vh, 230px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 9px 11px 10px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(14, 33, 70, 0.24) transparent;
+}
+
+.drawing-qa-body::-webkit-scrollbar,
+.drawing-qa-checks::-webkit-scrollbar {
+  width: 7px;
+}
+
+.drawing-qa-body::-webkit-scrollbar-thumb,
+.drawing-qa-checks::-webkit-scrollbar-thumb {
+  background: rgba(14, 33, 70, 0.2);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.drawing-qa-blocked {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.drawing-qa-blocked svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.drawing-qa-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.drawing-qa-h {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--faint);
+}
+
+.drawing-qa-h.is-fail {
+  color: #8f2525;
+}
+
+.drawing-qa-h.is-warn {
+  color: #834206;
+}
+
+.drawing-qa-errs,
+.drawing-qa-warns {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  word-break: break-word;
+}
+
+.drawing-qa-errs {
+  color: #8f2525;
+  font-weight: 600;
+}
+
+.drawing-qa-errs li::marker {
+  color: #c23434;
+}
+
+.drawing-qa-warns {
+  color: #834206;
+}
+
+.drawing-qa-warns li::marker {
+  color: #b45309;
+}
+
+/* DFM findings: severity chip + message + suggestion. */
+.drawing-qa-dfm {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.qa-dfm-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(14, 33, 70, 0.08);
+}
+
+.qa-dfm-item.is-error {
+  background: rgba(209, 67, 67, 0.07);
+  border-color: rgba(209, 67, 67, 0.2);
+}
+
+.qa-dfm-item.is-warn {
+  background: rgba(180, 83, 9, 0.07);
+  border-color: rgba(180, 83, 9, 0.2);
+}
+
+.qa-sev {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.qa-sev.is-info {
+  background: var(--blue-soft);
+  border-color: var(--blue-line);
+  color: #17478e;
+}
+
+.qa-sev.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: #834206;
+}
+
+.qa-sev.is-error {
+  background: var(--bad-bg);
+  border-color: var(--bad-line);
+  color: #8f2525;
+}
+
+.qa-dfm-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.qa-dfm-msg {
+  color: var(--ink);
+  font-weight: 600;
+  word-break: break-word;
+}
+
+.qa-dfm-msg b {
+  font-weight: 800;
+}
+
+.qa-dfm-sug {
+  font-size: 10.5px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.qa-dfm-targets {
+  font-size: 9.5px;
+  color: var(--faint);
+  word-break: break-all;
+}
+
+/* Checks list: capped height with its own scroll. */
+.drawing-qa-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 128px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(14, 33, 70, 0.24) transparent;
+}
+
+.qa-check {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.54);
+  border: 1px solid rgba(14, 33, 70, 0.06);
+}
+
+.qa-check.is-warn {
+  background: rgba(180, 83, 9, 0.07);
+  border-color: rgba(180, 83, 9, 0.18);
+}
+
+.qa-check.is-fail {
+  background: rgba(209, 67, 67, 0.08);
+  border-color: rgba(209, 67, 67, 0.2);
+}
+
+.qa-check-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(14, 33, 70, 0.06);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.qa-check.is-ok .qa-check-badge {
+  background: var(--ok-bg);
+  color: #0b6146;
+}
+
+.qa-check.is-warn .qa-check-badge {
+  background: var(--warn-bg);
+  color: #834206;
+}
+
+.qa-check.is-fail .qa-check-badge {
+  background: var(--bad-bg);
+  color: #8f2525;
+}
+
+.qa-check-title {
+  font-weight: 700;
+  color: var(--ink-2);
+  word-break: break-word;
+}
+
+.qa-check-detail {
+  flex: 1 1 100%;
+  font-size: 10.5px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.qa-check.is-fail .qa-check-detail {
+  color: #8f2525;
+  font-weight: 600;
+}
+
+/* Metadata rows: 图号 / 版本 / 生成日期 / 发布状态 / 模型 SHA-256. */
+.drawing-qa-rows {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(14, 33, 70, 0.1);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+
+.qa-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qa-row.is-wide {
+  grid-column: 1 / -1;
+}
+
+.qa-row dt {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.qa-row dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qa-row.is-wide dd {
+  white-space: normal;
+  word-break: break-all;
+}
+
+/* --- Blocked-drawing placeholder additions ------------------------------------ */
+
+.drawing-missing-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin-top: 2px;
+  text-align: left;
+}
+
+.drawing-missing-err {
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-line);
+  color: #8f2525;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.modal.drawing-modal.has-qa .drawing-missing {
+  max-width: 420px;
+}
+
+.drawing-missing-link {
+  margin-top: 4px;
+  text-decoration: none;
+}
+
+/* --- Responsive tweaks for the QA panel + footer ------------------------------ */
+
+@media (max-width: 1120px) {
+  .drawing-qa {
+    margin: 8px 14px 0;
+  }
+
+  .drawing-qa-body {
+    max-height: min(30vh, 210px);
+    padding: 8px 10px 9px;
+  }
+
+  .drawing-qa-meta {
+    gap: 4px 7px;
+  }
+}
+
+@media (max-width: 1000px) {
+  .drawing-qa {
+    margin: 8px 12px 0;
+  }
+
+  .drawing-qa > summary {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+
+  .drawing-qa-body {
+    max-height: min(32vh, 200px);
+  }
+
+  .modal.drawing-modal.has-qa .drawing-sheet {
+    margin-top: 4px;
+  }
+}
+
+@media (max-width: 640px) {
+  .drawing-qa-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ============================================ AI log export & diagnostics links
+   Appended block: per-task AI log export links (ZIP bundle + Markdown report)
+   in the chat result card, failed-generation card and generation record tab,
+   plus the all-tasks diagnostics export block in Settings · 关于. */
+
+.chat-export,
+.chat-error-export,
+.gen-log-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.chat-log-link {
+  text-decoration: none;
+}
+
+/* Failure card: keep the export pills legible on the red-tinted glass. */
+.chat-error-export .chat-log-link {
+  border-color: rgba(209, 67, 67, 0.24);
+  background: rgba(255, 255, 255, 0.72);
+  color: #8f2525;
+}
+
+.chat-error-export .chat-log-link:visited {
+  color: #8f2525;
+}
+
+.chat-error-export .chat-log-link:hover {
+  background: #fff;
+  border-color: rgba(209, 67, 67, 0.42);
+  color: #7a1d1d;
+}
+
+.chat-error-export .chat-log-link:active {
+  background: rgba(209, 67, 67, 0.12);
+  border-color: rgba(209, 67, 67, 0.42);
+  color: #7a1d1d;
+  transform: translateY(1px);
+}
+
+.log-export-btn {
+  text-decoration: none;
+}
+
+a.log-export-btn:visited {
+  color: var(--ink-2);
+}
+
+/* Settings · 关于: diagnostics export block. */
+.about-card.diag-export-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+}
+
+.diag-export-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.diag-export-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.diag-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.diag-export-link {
+  text-decoration: none;
+}
+
+a.diag-export-link:visited {
+  color: var(--ink-2);
+}

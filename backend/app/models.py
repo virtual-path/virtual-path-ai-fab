@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     task_id: str | None = Field(default=None, max_length=64)
+    # Optional material selection (common machining material id or name, e.g. "45", "6061").
+    # Empty / missing means auto-detect from the prompt (default 45 steel).
+    material: str | None = Field(default=None, max_length=64)
 
     @field_validator("prompt")
     @classmethod
@@ -17,6 +20,14 @@ class GenerateRequest(BaseModel):
         if not value:
             raise ValueError("prompt must not be blank")
         return value
+
+    @field_validator("material")
+    @classmethod
+    def _material_strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class ProcessRequest(BaseModel):
@@ -69,4 +80,31 @@ class LLMSettingsUpdate(BaseModel):
     @field_validator("api_key")
     @classmethod
     def _key_strip(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
+class LLMTestRequest(BaseModel):
+    """Optional unsaved overrides for `POST /api/settings/llm/test`.
+
+    Empty / missing fields fall back to the saved (effective) LLM configuration; an empty
+    api_key reuses the stored key, so the UI can test a form before saving it.
+    """
+
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=200)
+    api_key: str | None = Field(default=None, max_length=500)
+
+    @field_validator("base_url")
+    @classmethod
+    def _test_base_url_shape(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if value and not (value.startswith("http://") or value.startswith("https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("model", "api_key")
+    @classmethod
+    def _test_strip(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None

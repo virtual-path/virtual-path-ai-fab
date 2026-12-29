@@ -190,20 +190,29 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 | `routes/process.py` | `POST /api/process`: call `generate_process(params)`, optionally attach to the task |
 | `routes/simulate.py` | `POST /api/simulate`: call `simulate(...)`, persist the result |
 | `routes/report.py` | `GET /api/report/{task_id}?format=json|html`: build report, map `ReportIncomplete → 409`, render HTML |
-| `routes/settings.py` | `GET`/`PUT /api/settings/llm`: read effective config; upsert/delete DB overrides (empty string clears an override so env applies again); never returns the key |
-| `routes/tasks.py` | Task history: `GET /api/tasks?limit=` (newest-first summaries with verdict/KPI/sources/workpieces via `summarize_task`), `GET /api/tasks/{id}` (full stage payloads + computed report, 404 unknown), `DELETE /api/tasks/{id}` (rows + attempts, 404 unknown) |
-| `llm/client.py` | OpenAI-compatible client (`POST {base_url}/chat/completions`, `Authorization: Bearer <key>` when a key is set), config resolution (DB overrides env overrides defaults; localhost endpoints may run without a key) and `stream_chat_completion` (SSE `stream: true`, forwards `delta.content` to an `on_delta` callback, tolerates non-stream JSON responses) |
-| `llm/cad_generator.py` | System prompt, code-block extraction, retry loop with error feedback, cached fallback selection, attempt recording; optional `on_event` hook emits `stage` (`understand` / `llm` / `validate` / `run` / `fallback`, start/done/error), `llm_delta` and `attempt` events for the chat / animation UI (sync callers keep using `chat_completion`) |
+| `routes/settings.py` | `GET`/`PUT /api/settings/llm`: read effective config; upsert/delete DB overrides; never returns the key. `POST /api/settings/llm/test`: connectivity test through the compatibility ladder with optional unsaved overrides (nothing persisted) |
+| `routes/tasks.py` | Task history: list summaries, get full task + report, delete task (`DELETE /api/tasks/{id}` also removes its diagnostics directory) |
+| `llm/client.py` | OpenAI-compatible client: `normalize_base_url`/`completion_url` (host root, `/v1`, full `/chat/completions`), local/private LAN endpoints may skip the key, payload compatibility ladder (`max_tokens`→`max_completion_tokens`→no `temperature`→no token limit; only 400/422 param errors), tolerant non-stream + SSE parsing (content parts, legacy `text`, multi-line data, keepalives, usage-only chunks, JSON-error bodies, non-SSE fallbacks), reasoning-only diagnostics, redacted errors; `test_llm_connection` for the settings test endpoint |
+| `llm/cad_generator.py` | build123d 0.15-hardened system prompt (material + mandatory `PARAMS.assumptions`, 3 runnable examples incl. a large 40-hole flange), code extraction, retry loop with error feedback, reasoning-only token-budget escalation (`max_tokens` → `min(8192, max(4096, budget×2))`), cached fallback selection, optional `on_event` SSE hook + optional `trace` diagnostics recorder; compact QA in `_build_response` |
 | `cad/static_check.py` | Layer 1: AST whitelist over the generated script (`ScriptRejected` with a fixable message) |
-| `cad/runner.py` | Orchestrates one attempt: static check → per-attempt output directory → child process with minimal env and timeout → verify `result.json`, STL and STEP → publish `final/part.stl|step` |
-| `cad/worker.py` | Layer 2–4: the isolated child process that re-checks the script, removes dangerous builtins, restricts imports, installs a CPython audit hook, executes the script, resolves `part`/`build_part()`, reads `PARAMS`, exports STL/STEP and computes metrics |
-| `cad/fallbacks.py` | Three cached build123d scripts (`square_flange`, `l_bracket`, `bushing`) with keyword matching; highest keyword-hit count wins, default is the flange. They run through the exact same sandbox as LLM scripts (attempt tag `fb`) |
+| `cad/runner.py` | Orchestrates one attempt: static check → per-attempt out dir (+ `material.json`) → child process with minimal env/timeout → verify STL/STEP → publish `final/` (`part.stl/step`, `drawing.dxf/svg/pdf`, `drawing_qa.json`, `mbd.json`, stale files removed) → `CadRunResult` incl. drawing/QA/MBD URLs, compact QA input, worker stdout/stderr/exit code |
+| `cad/worker.py` | Isolated child: re-check script, restricted builtins/imports, audit hook, execute script, resolve `part`, export STL/STEP (STEP timestamp pinned for deterministic hash), metrics incl. `mass_kg`, then trusted MBD pipeline (feature extraction → MBD → GB drawing + PDF → DFM → QA gate; writes `mbd.json`, `drawing_qa.json`; blocks/deletes drawing files when QA gate fails) |
+| `cad/fallbacks.py` | Six cached build123d scripts (`square_flange`, `l_bracket`, `bushing`, `stepped_shaft`, `heat_sink`, `bearing_block`) with keyword matching; they run through the same sandbox + MBD/QA pipeline as LLM scripts (attempt tag `fb`) |
 | `process/generator.py` | Rule-based `derive_features(params)` and `generate_process(params)` → `steps`, `summary`, `rules` |
 | `process/templates.py` | Station templates per operation (cycle-time distribution, scrap rate, footprint, buffers, model id), `DEFAULT_NG_RATE = 0.08`, `STATION_SPACING_MM = 3200`, `TRAVEL_TIME_S = 5.0`, analytic distribution means |
 | `sim/adapter.py` | `normalize_steps`, `estimate_horizon`, `build_scenario`, `SimClient`, KPI mapping, `simulate()` with fallback |
 | `sim/kpi.py` | `normalize_event` (contract keys, `t` rounded to 4 decimals) and `compute_takt` |
 | `sim/local_fallback.py` | Seeded deterministic trace + KPI generator with the same event shape |
 | `report/builder.py` | `build_report` (verdict thresholds `NG_RATE_LIMIT = 0.15`, `THROUGHPUT_RATIO_LIMIT = 0.5`, findings, suggestions) and `render_report_html` (self-contained light-editorial HTML with print styles, all values HTML-escaped) |
+| `materials.py` | 10 common machining materials (id, name, category, GB standard, density, heat treatment, hardness, surface treatment, aliases); `resolve_material(selected, prompt)` (selected > explicit grade in prompt > family word > default 45钢), `estimate_mass_kg` |
+| `cad/brep_features.py` | OCC/nanocct B-rep recognition: planes (normal/area/centroid), merged cylinders (holes/bosses, axis, through/blind via point-in-solid probes), hole groups (single/grid/linear/polar, pitch/PCD/edge distances/ligament), cones/tori (chamfers/fillets), plate thickness, datum candidates A/B/C |
+| `cad/mbd.py` | Semantic MBD model (`mbd_version`, `traceability` incl. `VP-<SHAPE>-<SHA4>`, revision, date, STEP SHA-256; `material`; `features`; `pmi` datums/dimensions/roughness/GD&T/notes/general notes/assumptions) + `validate_mbd` |
+| `cad/dfm.py` | DFM review rules: hole edge distance (<1.5D warn, ligament ≤0.5 mm error), hole spacing (<2×max D warn, gap <0.5 mm error), deep holes (blind L/D>6, through L/D>8), slenderness >8, thin wall, tolerance capability <0.01 mm, material machinability + clamping/sequence info |
+| `cad/qa.py` | 14-check QA gate over MBD + truthful drawing manifest + artifact facts + DFM; any fail → `publishable: false`, `blocked_reasons`; returns full report |
+| `cad/drawing.py` | GB first-angle A4 composer (main view, true A—A section with hatching, left view, isometric, overall/thickness/hole-group/position dims, vector Ra ticks, vector GD&T frames, datums A/B/C, 6 technical requirements, Chinese title block, manifest); MBD-driven when `mbd` is passed; legacy PARAMS path kept for direct calls |
+| `cad/pdf_export.py` | reportlab vector PDF renderer of the same sheet primitives (A4 landscape, STSong-Light CJK CID font + Helvetica ASCII) |
+| `diagnostics.py` | `GenerationTrace` (JSONL flushed per event, redaction), `build_diagnostics` (schema `aifab.ai_log.v1`), `render_markdown`, `build_bundle`, `build_all_bundle`, diagnosis heuristics |
+| `routes/diagnostics.py` | `GET /api/tasks/{id}/diagnostics[?download=1]`, `/diagnostics/report.md`, `/diagnostics/bundle.zip`, `GET /api/diagnostics/export.zip` |
 
 ### 4.2 Frontend (`frontend/`)
 
@@ -842,3 +851,158 @@ boundaries of the current design.
   interface (no change to the application contract).
 - CAM toolpaths and G-code export from the validated CAD model; hardware PLC
   integration for the four-station cell.
+
+---
+
+## 15. Round-2 architecture: MBD-driven drawing, DFM, QA gate, materials, multi-provider LLM, diagnostics
+
+This section supersedes older round-1 descriptions above where they differ
+(engineering drawing is now GB first-angle + MBD/QA/PDF; LLM client and
+diagnostics are expanded).
+
+### 15.1 MBD pipeline (inside the isolated CAD worker)
+
+```
+generated script (PARAMS) ──► worker exports STL + STEP (STEP timestamp pinned)
+        │                         │ sha256(part.step) → geometry_sha256
+        ▼                         ▼
+ extract_brep_features(part) ──► build_mbd(..., material, params, metrics, sha)
+        │   (OCC/nanocct)              │ traceability / features / pmi (datums, dims,
+        │                              │ roughness, GD&T, tech notes, assumptions)
+        ▼                              ▼
+ export_engineering_drawing(part, mbd=mbd, pdf=True)  ──► drawing.dxf / .svg / .pdf
+        │   GB first-angle composer consumes MBD PMI and records a truthful manifest
+        ▼
+ review_dfm(mbd) ──► run_qa_gate(mbd, manifest, artifacts, dfm) ──► drawing_qa.json
+        │                                 │
+        │ publishable=true                │ publishable=false (any fail, DFM error or
+        ▼                                 ▼ artifact failure): DELETE drawing.*
+ worker payload: drawing + drawing_qa     worker payload: drawing_error + drawing_qa(failed)
+                                          (mbd.json + drawing_qa.json kept)
+```
+
+- **Truthful manifest**: the composer records what it actually drew (views with
+  cells/on-sheet bboxes, dimension/roughness/GD&T/datum entries with sheet-mm
+  anchors and MBD target IDs, tech-requirement lines, title block fields).
+  QA validates *that manifest* against the MBD model; tests inject tampered
+  manifests to prove the gate blocks publishing.
+- **14 QA checks** (`qa.QA_CHECK_IDS`): `MBD-STRUCTURE`, `VIEWS-PRESENT`,
+  `OVERALL-DIMS`, `THICKNESS-DIM`, `HOLE-CALLOUTS`, `ROUGHNESS-BOUND`,
+  `GDT-BOUND`, `DATUMS-VALID`, `TECH-REQUIREMENTS`, `TITLE-BLOCK`, `ARTIFACTS`,
+  `DFM-SEVERITY`, `MODEL-HASH`, `WEIGHT-CONSISTENCY`.
+- **Response additions**: `drawing_pdf_url`, `drawing_qa_url`, `mbd_url`,
+  `drawing_qa` (compact: warnings ≤6, DFM items ≤10, check detail ≤200 chars;
+  full report at `final/drawing_qa.json`). Legacy/mocked runs → `null`, never a
+  synthetic pass.
+- **Artifacts**: `final/{part.stl, part.step, drawing.dxf, drawing.svg,
+  drawing.pdf, drawing_qa.json, mbd.json}` (see `docs/api-contract.md` §11).
+- **Determinism**: STEP header timestamp is pinned inside the worker, so the
+  same geometry yields identical STEP bytes, SHA-256, drawing number
+  `VP-<SHAPE>-<SHA4>` and MBD JSON across runs.
+- **Current honest limits**: true section view is generated for the main
+  plane (A—A) and left/iso views are projections; arbitrary multi-cut sections,
+  full semantic GD&T stack-up and enterprise tolerance/roughness standards are
+  roadmap items. DFM errors block publishing; DFM warnings are shown in QA/UI.
+
+### 15.2 Materials and assumptions
+
+- `app/materials.py` holds 10 common machining materials with GB standards,
+  densities, heat treatment/hardness and surface treatment; the request may
+  pick one by id/name (`material` field) or leave it empty for prompt detection
+  (`selected` > explicit grade > family word > default 45钢).
+- `metrics.mass_kg = round(volume_mm3 × density_g_cm3 / 1e6, 3)` is computed in
+  the worker and kept identical in pipeline/report/QA.
+- The LLM system prompt (now ~7.2 KB, 3 runnable examples) requires
+  `PARAMS["material"]` and `PARAMS["assumptions"]` (short Chinese sentences for
+  missing/ambiguous/assumed specs, e.g. large flange with Ø300 bore + 40×M8 on
+  PCD 376). The response lifts `assumptions` to the top level; the UI shows
+  `建模假设` in chat/record/modal. Cached fallback runs return `[]`.
+
+### 15.3 Multi-provider LLM compatibility
+
+- URL normalization, local/private endpoint no-key support, payload
+  compatibility ladder (only 400/422 param errors), tolerant non-stream/SSE
+  parsing for reasoning models and assorted gateways, redacted errors, and
+  `POST /api/settings/llm/test` (uses saved config or unsaved form overrides;
+  nothing persisted). Detail: `docs/api-contract.md` §6.
+- Reasoning-only empty-content failures (observed intermittently with Doubao
+  `doubao-seed-2.2-turbo`) now produce an explicit error and the next attempt
+  automatically escalates `max_tokens` (2500 → 5000 → ... → 8192 cap) instead
+  of burning identical attempts. Recorded as `token_budget` trace events.
+
+### 15.4 AI generation diagnostics export
+
+- `GenerationTrace` writes `<data>/diagnostics/<task_id>/trace.jsonl`
+  (flushed per event; optional `trace` param on `generate_cad`, created by both
+  generate routes, closed in `finally`; a failed run still leaves a trace with
+  `run_error`). Events: `run_start`, `stage`, `llm_request` (full messages +
+  effective max_tokens), `llm_delta` (every streamed chunk), `llm_response`
+  (full raw content), `llm_error`, `extract`, `validate`, `cad_run` (full error
+  ≤8k, stdout/stderr ≤20k each, exit code, params/metrics/drawing/QA fields),
+  `retry_feedback`, `token_budget`, `fallback`, `run_done`, `run_error`.
+- Collector builds `aifab.ai_log.v1` (app/task/llm snapshot/generation/process/
+  simulate_summary/events/attempts merged with DB attempts/final/artifacts/
+  diagnosis hints) and Markdown/ZIP bundles; `/api/diagnostics/export.zip`
+  bundles the latest 50 tasks. API keys are scrubbed everywhere (recorder
+  `add_secret`, collector global scrub, safe endpoint URL), Authorization
+  headers are never stored. Legacy tasks without trace are reconstructed from
+  DB attempts + saved payload (`trace_available: false`).
+- `DELETE /api/tasks/{id}` also removes the diagnostics directory. Regenerating
+  an existing task starts a fresh trace (previous traces are not archived).
+
+### 15.5 Frontend (round-2 additions)
+
+- Composer material picker (`#material-select`, 11 options including 自动识别),
+  sent as `material` in every generate request (single-step, 一键演示, retries);
+  restored from `gen.material.id` when loading history/projects, reset on 新任务.
+- `MaterialNotes.tsx` (`MaterialRow`, `AssumptionsBlock`) shared by chat result
+  card / record tab / drawing modal; `formatMass` (kg/g), material tooltip.
+- `DrawingQa.tsx` (`QaBadge`, `DrawingQaDetails`) renders QA status, errors,
+  warnings, DFM items with severity chips/suggestions/targets and 14 checks;
+  `DrawingPreview.tsx` adds QA badge, 图号/版本, SHA-256 pill, collapsible QA
+  panel, PDF/QA/MBD links, blocked placeholder with first QA errors; the old
+  third-angle labels changed to `第一角画法`.
+- `LlmSettingsPanel.tsx`: 8 provider presets (DeepSeek, 智谱 GLM, 通义千问,
+  Kimi, 硅基流动, 豆包·火山方舟, OpenAI, Ollama 本地) + `测试连接` calling the new
+  test endpoint with unsaved values (never saves, key untouched, stale-response
+  guard).
+- AI log export links: `LogExport.tsx` (`导出 AI 日志` ZIP + `日志报告` MD) in
+  chat success card, failed-generation error card (when a task id is known:
+  SSE `task` event / reused task / error payload task_id), record tab
+  (`AI 日志 (ZIP)` / `日志报告 (MD)`), and Settings→关于 `导出全部 AI 日志 (ZIP)`
+  (`.diag-export-link`).
+
+### 15.6 Desktop launcher startup fix
+
+- Root cause of the earlier "blank dark window, no loading popup": assigning
+  `ApplicationContext.MainForm = main` before the UI was ready made WinForms
+  auto-show the main form when the message loop started. The startup context no
+  longer assigns `MainForm` up front; `MainForm.SetVisibleCore` blocks any
+  premature visibility until `ShowMainFromSplash()`; the `SplashForm` is
+  top-most (590×335, brand mark, engine rows, animated progress bar,
+  exit/retry). Verified timeline: splash only for ~10 s while bundled sim +
+  backend + WebView2 start, then main window 1800×1125 (dpr 1.25) appears and
+  the splash closes; closing the window stops all children.
+
+### 15.7 Data layout additions
+
+```
+<AIFAB_DATA_DIR>/
+├── diagnostics/<task_id>/trace.jsonl     # raw AI generation trace (JSONL, flushed)
+└── files/<task_id>/
+    ├── final/{part.stl, part.step, drawing.dxf, drawing.svg, drawing.pdf,
+    │           drawing_qa.json, mbd.json}
+    └── <attempt-tag>/{part.stl, part.step, drawing.*, drawing_qa.json, mbd.json,
+                       material.json, result.json}
+```
+
+### 15.8 Roadmap gaps (not claimed as done)
+
+- Automatic multi-section views / broken-out sections for arbitrary parts;
+  A—A main section + projections only.
+- Full GD&T semantic binding across every tolerance type and tolerance
+  stack-up analysis; current frames are generated from deterministic rules.
+- Enterprise standard library (materials/tolerances/roughness/processes) and
+  human sign-off workflow; QA gate + DFM are automated checks, not a substitute
+  for a process engineer's approval.
+- Diagnostics traces are kept only for the latest generation of each task.

@@ -278,3 +278,46 @@ Versions are pinned in `backend/requirements.txt` and
 5. **Run the tests.** `cd backend; .venv\Scripts\python -m pytest` runs the
    offline suite. `tests/test_sim_live.py` runs an opt-in round trip against a
    real sim when `AIFAB_TEST_SIM_URL` is set.
+
+---
+
+## Round-2 additions (2026-12-29)
+
+- **MBD-driven drawing + QA gate + DFM**: the LLM still only writes the
+  build123d script + descriptive `PARAMS` (including `material` and
+  `assumptions`); all PMI is derived deterministically from the real
+  OpenCASCADE B-rep inside the trusted CAD worker (`brep_features.py`,
+  `mbd.py`, `dfm.py`, `qa.py`, `drawing.py`, `pdf_export.py`). No LLM is
+  involved in dimensions, tolerances, roughness, datum selection or QA. The QA
+  gate (14 checks) blocks publishing drawing files when mandatory annotations,
+  bindings, title block, weight/hash consistency or artifact checks fail;
+  DFM checks report hole edge/spacing/deep-hole/slenderness/tolerance issues
+  and material/clamping hints (warnings never block; DFM errors do).
+- **Materials**: 10 common machining materials (GB standards, density, heat
+  treatment/hardness, surface treatment) selectable in the UI or auto-detected
+  from the prompt; default 45钢. Weight = volume × density (rounded 3 dp).
+- **LLM provider compatibility**: any OpenAI-compatible endpoint; URL
+  normalization, local/private no-key endpoints, payload compatibility ladder
+  (400/422 only), tolerant response/SSE parsing, redacted errors,
+  `POST /api/settings/llm/test`, and reasoning-only token-budget escalation.
+  New tests: `backend/tests/test_llm_client.py` (107 tests, mocked transports;
+  no real keys/network).
+- **AI generation diagnostics export**: full per-task trace (`trace.jsonl`)
+  and JSON / Markdown / ZIP exports plus all-task ZIP; API keys are scrubbed
+  from trace, diagnostics JSON, Markdown and every ZIP entry; only
+  `has_api_key` + masked hint are ever present. New tests:
+  `backend/tests/test_diagnostics.py` (18 tests).
+- **New third-party libraries**: `reportlab==5.2.0` (vector PDF drawing export
+  using the built-in `STSong-Light` Chinese CID font) and explicit
+  `ezdxf==1.4.5` (DXF export + audit) — both listed in
+  `backend/requirements.txt`; licenses: reportlab BSD-3-Clause, ezdxf MIT.
+- **Desktop launcher**: startup fixed so only the small loading popup is shown
+  until WebView2 has finished navigating; the main window is guarded against
+  premature visibility.
+- **Verification snapshot**: backend pytest suite (all tests) — see the
+  repository's final test log; frontend `npm run build` + headless Chrome
+  mock suites + real packaged desktop E2E (materials, GB drawing modal with QA
+  panel, PDF/MBD/QA downloads, AI log export, settings presets/connection test,
+  live Doubao generation with reasoning-only recovery). The honest limits of
+  the sandbox and of the MBD/DXF/PDF outputs are unchanged and documented in
+  `docs/architecture.md` §15.8.

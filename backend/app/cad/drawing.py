@@ -1,67 +1,97 @@
-"""Engineering drawing export (DXF + SVG) for build123d parts.
+"""GB-style mechanical engineering drawing export (DXF + SVG) for build123d parts.
 
-Trusted module used by the CAD worker after the STL/STEP export. It produces an
-A4 landscape sheet (297 x 210 mm, model units = mm) with:
+Trusted module used by the CAD worker after the STL/STEP export (it never runs
+inside the restricted namespace). It produces an A4 landscape sheet
+(297 x 210 mm, model units = mm, white background) laid out in GB first-angle
+projection (第一角画法):
 
-  * FRONT (look from -Y, up +Z), TOP (from +Z, above FRONT), RIGHT (from +X,
-    right of FRONT) arranged in third-angle projection plus an ISO view
-    (from (1, -1, 0.8)) in the top-right corner;
-  * hidden lines dashed, overall dimensions (X/Z on FRONT, Y on TOP) with
-    extension lines, filled arrow heads and text from the real bounding box;
-  * a sheet border/margin and a title block (app/title, part name, projection,
-    units, auto-fit scale, sheet, date, generator note).
+  * 主视图 upper-left (plan view for prismatic plate parts, axial elevation for
+    rotational parts); a hatched full section A—A (real BRep cut, 45 degree
+    hatch) below it aligned in X; the 左视图 (left elevation / end view with
+    concentric circles) right of the section aligned in Z; an isometric 轴测图
+    in the top-right cell;
+  * overall dimensions for all three extents (长/宽/高 or 总长 + Ø) with
+    GB/T 1804-m tolerances, feature dimensions and leader callouts (bores,
+    hole groups / PCD, stepped shaft journals, keyway, fins, housing);
+  * dash-dot centerlines on layer CENTER through bores, hole groups and shaft
+    axes, plus pitch circles;
+  * GB/T 131 surface roughness ticks (Ra1.6 / Ra3.2 / Ra6.3) and the top-right
+    general note "其余 Ra12.5";
+  * vector-drawn geometric tolerance frames (coaxiality, circular runout,
+    flatness, parallelism, perpendicularity, position) and datum symbols A/B/C;
+  * a 技术要求 block (material-aware) and a Chinese GB title block (零件名称,
+    图号, 材料, 比例, 数量, 重量, 单位, 投影, 设计, 绘图, 审核, 批准, 日期, 页次)
+    with the first-angle projection symbol.
+
+The same sheet primitives are emitted to DXF (ezdxf, R2010, `$INSUNITS=4`,
+layers OUTLINE / HIDDEN / CENTER / DIM / TEXT / BORDER / HATCH, CJK text style
+using simsun.ttc) and to SVG. Only the standard library, ezdxf and build123d
+are required; both files are written directly inside `out_dir`.
 
 Linework comes from build123d's hidden-line removal (`Shape.drawing_view`, the
-0.15 replacement for `project_to_viewport`; `project_to_viewport` is used when
-`drawing_view` is missing). If HLR fails for a view, that view falls back to a
-plain orthographic wireframe projection of `part.edges()`.
+0.15 replacement for `project_to_viewport`). If HLR fails for a view, that view
+falls back to a plain orthographic wireframe projection of `part.edges()`. If
+the section cut fails, the lower view falls back to a plain elevation.
 
-The same sheet primitives are emitted to DXF (ezdxf, layers OUTLINE / HIDDEN /
-DIM / TEXT / BORDER) and to SVG. Only the standard library, build123d and
-ezdxf are used; both files are written directly inside `out_dir`.
+MBD mode (Phase 2a)
+-------------------
+``export_engineering_drawing(..., mbd=<model>, pdf=True)`` switches the composer
+from the legacy PARAMS-driven annotations to the semantic MBD model produced by
+``mbd.build_mbd`` (itself derived from the real B-rep via ``brep_features``):
+
+  * title block identity/date/weight come from ``mbd.traceability`` (drawing
+    number, revision, generated_at, mass) so the sheet, MBD and QA agree;
+  * hole callouts, hole-group callouts and locating info (hole pitch, PCD,
+    edge distances) are generated from the MBD ``hole_group`` /
+    ``hole_position`` entries, so parts whose PARAMS the legacy extractor does
+    not understand still get complete hole annotation;
+  * datum symbols, GD&T feature control frames and roughness assignments are
+    driven by ``mbd.pmi`` (datums, gdt, roughness); a plate-thickness dimension
+    is added when it differs from the overall Z dimension;
+  * a truthful ``manifest`` describing exactly what was drawn (views with real
+    sheet bboxes, dimensions, roughness, GD&T, datums, tech requirements, title
+    block) is recorded while composing and returned as ``info["manifest"]``
+    for the QA gate (``qa.run_qa_gate``).  Targets are real MBD feature ids and
+    anchors are real sheet-mm coordinates.
+  * ``pdf=True`` additionally renders the same ``_Sheet`` primitives to
+    ``drawing.pdf`` via ``pdf_export.export_sheet_pdf`` (reportlab).
+
+Without ``mbd`` the composer keeps its legacy behaviour (no manifest, no PDF)
+so existing callers/tests stay valid.
 """
 from __future__ import annotations
 
 import math
+import re
 import xml.sax.saxutils as saxutils
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from ezdxf.enums import TextEntityAlignment
 
+# --------------------------------------------------------------------------- sheet constants
+
 SHEET_W = 297.0
 SHEET_H = 210.0
 SHEET_NAME = "A4"
-TITLE_LINE = "VIRTUAL PATH AI-FAB \u00b7 ENGINEERING DRAWING"
-NOTE_LINE = "Generated by virtual-path-ai-fab"
+FOOTER_TEXT = "AI 生成工程图 · 仅供设计参考 · Generated by Virtual Path AI-Fab"
 
-# Sheet frame (mm, origin bottom-left). Outer trim at a 5 mm margin, drawing
-# frame at 10 mm; the title block sits in the bottom-right corner.
+# Outer trim at a 5 mm margin, drawing frame at 10 mm (origin bottom-left).
 TRIM_RECT = (5.0, 5.0, 292.0, 205.0)
 FRAME_RECT = (10.0, 10.0, 287.0, 200.0)
-TITLE_BLOCK = (159.0, 10.0, 287.0, 44.0)
+TITLE_BLOCK = (159.0, 10.0, 287.0, 54.0)       # 128 x 44 mm
+TECH_BLOCK = (159.0, 55.5, 287.0, 102.5)       # 128 x 47 mm, above title block
+ISO_CELL = (161.0, 106.0, 285.0, 190.0)        # isometric view cell (top right)
+GENERAL_RA_POS = (283.5, 196.2)                # "其余 Ra12.5" top-right note
 
-# View cells (x0, y0, x1, y1) in sheet mm. FRONT/TOP share the left column so
-# their X axes line up; RIGHT shares the FRONT row so their Z axes line up.
-CELL_FRONT = (12.0, 45.0, 154.0, 116.0)
-CELL_TOP = (12.0, 120.0, 154.0, 196.0)
-CELL_RIGHT = (156.0, 45.0, 284.0, 116.0)
-CELL_ISO = (156.0, 120.0, 284.0, 196.0)
-
-# View geometry anchor bands (sheet mm). One uniform scale fits all views here.
-VIEW_X0 = 28.0            # left edge of FRONT and TOP (third-angle alignment)
-VIEW_X_MAX = 148.0        # max right edge -> width_x * scale <= 120
-FRONT_Y0 = 56.0           # bottom of FRONT (X dimension sits below at y=47)
-FRONT_Y_MAX = 107.0       # -> height_z * scale <= 51
-TOP_Y0 = 127.0            # bottom of TOP (aligned above FRONT)
-TOP_Y_MAX = 187.0         # -> depth_y * scale <= 60
-RIGHT_X_MID = 220.0       # RIGHT view centred horizontally in its cell
-RIGHT_HALF_W = 58.0       # -> depth_y * scale <= 116
-ISO_CX = 220.0            # ISO view centre
-ISO_CY = 155.5
-ISO_HALF_W = 58.0
-ISO_HALF_H = 31.0
+# Orthographic zone (left of the title/tech block column).
+OX0, OX1 = 13.0, 156.0
+OY0, OY1 = 12.0, 197.0
+PAD_L, PAD_R, PAD_T, PAD_B = 12.0, 5.0, 8.0, 18.0
+GAP_X, GAP_Y = 12.0, 20.0
+COL_RIGHT = OX1 - 1.0
 
 # Nice drawing scales: (model -> sheet factor, label). Largest fitting wins.
 _SCALES: tuple[tuple[float, str], ...] = (
@@ -78,18 +108,37 @@ _SCALES: tuple[tuple[float, str], ...] = (
     (0.2, "1:5"),
     (0.1, "1:10"),
     (0.05, "1:20"),
+    (1.0 / 40.0, "1:40"),
     (0.02, "1:50"),
     (0.01, "1:100"),
     (0.005, "1:200"),
 )
 
-# View definitions: (name, direction from part centre to viewpoint, up vector).
-_VIEW_DEFS: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float]], ...] = (
-    ("FRONT", (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),
-    ("TOP", (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),
-    ("RIGHT", (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),
-    ("ISO", (1.0, -1.0, 0.8), (0.0, 0.0, 1.0)),
-)
+# Default material (45 steel) used when the caller passes nothing.
+_DEFAULT_MATERIAL: dict[str, Any] = {
+    "id": "45",
+    "name": "45钢",
+    "category": "优质碳素结构钢",
+    "standard": "GB/T 699-2015",
+    "density_g_cm3": 7.85,
+    "heat_treatment": "调质处理",
+    "hardness": "HBW 217-255",
+    "surface_treatment": "发黑处理（防锈）",
+    "source": "default",
+}
+
+PART_NAMES: dict[str, str] = {
+    "square_flange": "方形法兰盘",
+    "large_flange": "大型法兰盘",
+    "flanged_bushing": "法兰轴套",
+    "l_bracket": "L 型支架",
+    "bushing": "轴套",
+    "stepped_shaft": "阶梯轴",
+    "heat_sink": "散热器",
+    "bearing_block": "轴承座",
+    "plate": "平板",
+    "part": "零件",
+}
 
 _TS_LINE = (0.0, 1.0)
 _TS_ARC = tuple(i / 24.0 for i in range(25))
@@ -100,7 +149,61 @@ Polyline = list[Vec2]
 Poly3 = list[tuple[float, float, float]]
 
 
-# --------------------------------------------------------------------------- primitives
+# --------------------------------------------------------------------------- text metrics
+
+
+def _char_w(ch: str, h: float) -> float:
+    if ord(ch) >= 0x2E80:
+        return 1.0 * h
+    if ch in "±×ØΦ":
+        return 0.82 * h
+    if ch in "—":
+        return 1.0 * h
+    if ch in "ilI.,:;|'! ":
+        return 0.33 * h
+    if ch in "mwMW":
+        return 0.78 * h
+    if ch.isupper():
+        return 0.66 * h
+    return 0.57 * h
+
+
+def _text_w(text: str, h: float) -> float:
+    return sum(_char_w(ch, h) for ch in str(text))
+
+
+def _fit_font(text: str, max_w: float, preferred: float, minimum: float = 1.5) -> float:
+    """Largest font height <= preferred whose estimated width fits `max_w`."""
+    width = _text_w(text, preferred)
+    if width <= max_w or width <= 0:
+        return preferred
+    return max(minimum, preferred * max_w / width)
+
+
+def _wrap_text(text: str, height: float, max_width: float) -> list[str]:
+    lines: list[str] = []
+    current = ""
+    for ch in str(text):
+        if ch == "\n":
+            lines.append(current)
+            current = ""
+            continue
+        trial = current + ch
+        if current and _text_w(trial, height) > max_width:
+            if ch in "，。；、：）】》”’！？;,.):":
+                lines.append(trial)
+                current = ""
+            else:
+                lines.append(current)
+                current = ch
+        else:
+            current = trial
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+# --------------------------------------------------------------------------- sheet primitives
 
 
 class _Sheet:
@@ -109,6 +212,8 @@ class _Sheet:
     def __init__(self) -> None:
         self.outline: list[Polyline] = []
         self.hidden: list[Polyline] = []
+        self.center: list[Polyline] = []
+        self.hatch: list[tuple[Vec2, Vec2]] = []
         self.dim_lines: list[tuple[Vec2, Vec2]] = []
         self.arrows: list[tuple[Vec2, Vec2, Vec2]] = []
         self.border_lines: list[tuple[Vec2, Vec2]] = []
@@ -116,7 +221,7 @@ class _Sheet:
 
     def add_text(
         self,
-        text: str,
+        text: Any,
         x: float,
         y: float,
         height: float,
@@ -126,8 +231,11 @@ class _Sheet:
         muted: bool = False,
         bold: bool = False,
     ) -> None:
+        value = str(text if text is not None else "")
+        if not value:
+            return
         self.texts.append({
-            "s": text,
+            "s": value,
             "x": float(x),
             "y": float(y),
             "height": float(height),
@@ -137,16 +245,33 @@ class _Sheet:
             "bold": bool(bold),
         })
 
-    def rect(self, x0: float, y0: float, x1: float, y1: float) -> None:
-        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-        for i in range(4):
-            self.border_lines.append((pts[i], pts[(i + 1) % 4]))
 
-    def hline(self, x0: float, x1: float, y: float) -> None:
-        self.border_lines.append(((x0, y), (x1, y)))
+def _seg(sheet: _Sheet, a: Vec2, b: Vec2) -> None:
+    if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9:
+        sheet.dim_lines.append(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
 
-    def vline(self, x: float, y0: float, y1: float) -> None:
-        self.border_lines.append(((x, y0), (x, y1)))
+
+def _poly_segs(sheet: _Sheet, pts: Sequence[Vec2], closed: bool = False) -> None:
+    for a, b in zip(pts, pts[1:]):
+        _seg(sheet, a, b)
+    if closed and len(pts) >= 3:
+        _seg(sheet, pts[-1], pts[0])
+
+
+def _rect_segs(x0: float, y0: float, x1: float, y1: float) -> list[tuple[Vec2, Vec2]]:
+    pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    return [(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+
+
+def _rect(sheet: _Sheet, x0: float, y0: float, x1: float, y1: float) -> None:
+    sheet.border_lines.extend(_rect_segs(x0, y0, x1, y1))
+
+
+def _circle_pts(cx: float, cy: float, r: float, n: int = 48) -> Polyline:
+    return [
+        (cx + r * math.cos(2.0 * math.pi * i / n), cy + r * math.sin(2.0 * math.pi * i / n))
+        for i in range(n + 1)
+    ]
 
 
 # --------------------------------------------------------------------------- geometry helpers
@@ -167,6 +292,15 @@ def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]
     )
 
 
+def _frame_axes(direction: Sequence[float], up: Sequence[float]) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Screen right and up axes for a camera at `direction` (from part to eye)."""
+    d = _norm(direction)
+    u = _norm(up)
+    right = _norm(_cross(u, d))
+    v_up = _cross(d, right)
+    return right, v_up
+
+
 def _polyline_length(poly: Sequence[Vec2]) -> float:
     total = 0.0
     for (ax, ay), (bx, by) in zip(poly, poly[1:]):
@@ -175,7 +309,7 @@ def _polyline_length(poly: Sequence[Vec2]) -> float:
 
 
 def _sample_edge(edge: Any) -> Poly3 | None:
-    """Sample one build123d Edge into 3D points (view/sheet coordinate frame)."""
+    """Sample one build123d Edge into 3D points."""
     try:
         geom = getattr(getattr(edge, "geom_type", None), "name", "") or str(getattr(edge, "geom_type", ""))
     except Exception:
@@ -204,7 +338,6 @@ def _sample_edge(edge: Any) -> Poly3 | None:
 
 
 def _collect_wireframe(part: Any) -> list[Poly3]:
-    """3D sample polylines of every edge (fallback when HLR is unavailable)."""
     polys: list[Poly3] = []
     try:
         edges = list(part.edges())
@@ -217,8 +350,13 @@ def _collect_wireframe(part: Any) -> list[Poly3]:
     return polys
 
 
-def _hlr_polygons(part: Any, center: tuple[float, float, float], direction: tuple[float, float, float], up: tuple[float, float, float]) -> tuple[list[Polyline], list[Polyline]]:
-    """Hidden-line-removed 2D polylines (visible, hidden) for one view."""
+def _hlr_polygons(
+    part: Any,
+    center: tuple[float, float, float],
+    direction: tuple[float, float, float],
+    up: tuple[float, float, float],
+) -> tuple[list[Polyline], list[Polyline]]:
+    """Hidden-line-removed 2D polylines (visible, hidden) in view coordinates."""
     viewpoint = (center[0] + direction[0], center[1] + direction[1], center[2] + direction[2])
     drawing_view = getattr(part, "drawing_view", None)
     if callable(drawing_view):
@@ -246,18 +384,13 @@ def _wireframe_polygons(
     direction: tuple[float, float, float],
     up: tuple[float, float, float],
 ) -> list[Polyline]:
-    d = _norm(direction)
-    right = _norm(_cross(up, d))
-    v_up = _cross(d, right)
+    right, v_up = _frame_axes(direction, up)
     polys: list[Polyline] = []
     for pts in wire:
         poly: Polyline = []
         for (x, y, z) in pts:
             dx, dy, dz = x - center[0], y - center[1], z - center[2]
-            poly.append((
-                dx * right[0] + dy * right[1] + dz * right[2],
-                dx * v_up[0] + dy * v_up[1] + dz * v_up[2],
-            ))
+            poly.append((dx * right[0] + dy * right[1] + dz * right[2], dx * v_up[0] + dy * v_up[1] + dz * v_up[2]))
         if _polyline_length(poly) > 1e-6:
             polys.append(poly)
     return polys
@@ -323,42 +456,620 @@ def _clip_polyline(points: Sequence[Vec2], rect: tuple[float, float, float, floa
     return result
 
 
-# --------------------------------------------------------------------------- dimensions
+def _closed_circles(polys: Sequence[Polyline], min_r: float = 0.01) -> list[tuple[float, float, float]]:
+    """Detect closed circular polylines (e.g. full HLR circles) as (cx, cy, r)."""
+    found: list[tuple[float, float, float]] = []
+    for poly in polys:
+        n = len(poly)
+        if n < 20:
+            continue
+        if math.hypot(poly[0][0] - poly[-1][0], poly[0][1] - poly[-1][1]) > 0.05:
+            continue
+        pts = poly[:-1]
+        cx = sum(p[0] for p in pts) / len(pts)
+        cy = sum(p[1] for p in pts) / len(pts)
+        rs = [math.hypot(p[0] - cx, p[1] - cy) for p in pts]
+        r = sum(rs) / len(rs)
+        if r < min_r:
+            continue
+        if max(abs(value - r) for value in rs) > max(0.02, 0.03 * r):
+            continue
+        total = 0.0
+        prev: float | None = None
+        for p in pts + [pts[0]]:
+            ang = math.atan2(p[1] - cy, p[0] - cx)
+            if prev is not None:
+                delta = ang - prev
+                while delta > math.pi:
+                    delta -= 2.0 * math.pi
+                while delta < -math.pi:
+                    delta += 2.0 * math.pi
+                total += delta
+            prev = ang
+        if abs(abs(total) - 2.0 * math.pi) > 0.25:
+            continue
+        found.append((cx, cy, r))
+    return found
 
 
-def _add_arrow(sheet: _Sheet, tip: Vec2, base_dx: float, base_dy: float, head_len: float = 2.6, head_half: float = 0.45) -> None:
-    """Filled triangular arrow head; `tip` is the point, base centre is tip + base offset."""
-    bx, by = tip[0] + base_dx, tip[1] + base_dy
-    length = math.hypot(base_dx, base_dy) or 1.0
-    nx, ny = -base_dy / length, base_dx / length
-    p1 = (bx + nx * head_half, by + ny * head_half)
-    p2 = (bx - nx * head_half, by - ny * head_half)
-    sheet.arrows.append((tip, p1, p2))
+# --------------------------------------------------------------------------- views & sections
 
 
-def _h_dim(sheet: _Sheet, x1: float, x2: float, y_obj: float, value: float, offset: float = 8.0) -> None:
-    """Horizontal dimension below the object (extension lines, line, arrows, text)."""
-    dim_y = y_obj - offset
-    sheet.dim_lines.append(((x1, y_obj - 1.5), (x1, dim_y - 1.5)))
-    sheet.dim_lines.append(((x2, y_obj - 1.5), (x2, dim_y - 1.5)))
-    sheet.dim_lines.append(((x1, dim_y), (x2, dim_y)))
-    _add_arrow(sheet, (x1, dim_y), 2.6, 0.0)
-    _add_arrow(sheet, (x2, dim_y), -2.6, 0.0)
-    sheet.add_text(f"{value:.1f}", (x1 + x2) / 2.0, dim_y + 1.0, 2.6, anchor="center")
+@dataclass
+class _View:
+    key: str
+    direction: tuple[float, float, float]
+    up: tuple[float, float, float]
+    center: tuple[float, float, float]
+    visible: list[Polyline] = field(default_factory=list)
+    hidden: list[Polyline] = field(default_factory=list)
+    rings: list[list[list[Polyline]]] = field(default_factory=list)
+    bounds: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+    mapper: Any = None
+    sheet_outline: list[Polyline] = field(default_factory=list)
+    sheet_hidden: list[Polyline] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.d = _norm(self.direction)
+        self.u = _norm(self.up)
+        self.right, self.v = _frame_axes(self.d, self.u)
+
+    def project(self, p3: Sequence[float]) -> Vec2:
+        dx, dy, dz = p3[0] - self.center[0], p3[1] - self.center[1], p3[2] - self.center[2]
+        return (
+            dx * self.right[0] + dy * self.right[1] + dz * self.right[2],
+            dx * self.v[0] + dy * self.v[1] + dz * self.v[2],
+        )
+
+    def set_mapper(self, origin_x: float, origin_y: float, u_ref: float, v_ref: float, scale: float) -> None:
+        self.mapper = lambda u, v: (origin_x + (u - u_ref) * scale, origin_y + (v - v_ref) * scale)
+
+    def map_sheet(self, u: float, v: float) -> Vec2:
+        return self.mapper(u, v)
+
+    def world_to_sheet(self, p3: Sequence[float]) -> Vec2:
+        u, v = self.project(p3)
+        return self.mapper(u, v)
+
+    def map_polys(self, polys: Sequence[Polyline]) -> list[Polyline]:
+        mapper = self.mapper
+        return [[mapper(u, v) for (u, v) in poly] for poly in polys]
+
+    def sheet_bounds(self) -> tuple[float, float, float, float]:
+        u0, v0, u1, v1 = self.bounds
+        x0, y0 = self.mapper(u0, v0)
+        x1, y1 = self.mapper(u1, v1)
+        return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)
 
 
-def _v_dim(sheet: _Sheet, x_obj: float, y1: float, y2: float, value: float, offset: float = 9.0) -> None:
-    """Vertical dimension left of the object (text rotated 90 degrees)."""
-    dim_x = x_obj - offset
-    sheet.dim_lines.append(((x_obj - 1.5, y1), (dim_x - 1.2, y1)))
-    sheet.dim_lines.append(((x_obj - 1.5, y2), (dim_x - 1.2, y2)))
-    sheet.dim_lines.append(((dim_x, y1), (dim_x, y2)))
-    _add_arrow(sheet, (dim_x, y1), 0.0, 2.6)
-    _add_arrow(sheet, (dim_x, y2), 0.0, -2.6)
-    sheet.add_text(f"{value:.1f}", dim_x - 1.3, (y1 + y2) / 2.0, 2.4, anchor="center", rotation=90.0)
+def _build_view(
+    part: Any,
+    key: str,
+    direction: tuple[float, float, float],
+    up: tuple[float, float, float],
+    center: tuple[float, float, float],
+    corners: Sequence[tuple[float, float, float]],
+    wire_cache: list[list[Poly3]],
+) -> _View:
+    view = _View(key=key, direction=direction, up=up, center=center)
+    visible: list[Polyline] = []
+    hidden: list[Polyline] = []
+    try:
+        visible, hidden = _hlr_polygons(part, center, view.d, view.u)
+    except Exception:
+        visible, hidden = [], []
+    if not visible:
+        if not wire_cache:
+            wire_cache.append(_collect_wireframe(part))
+        try:
+            visible = _wireframe_polygons(wire_cache[0], center, view.d, view.u)
+        except Exception:
+            visible = []
+        hidden = []
+    if not visible:
+        raise RuntimeError(f"no linework could be projected for the {key} view")
+    view.visible, view.hidden = visible, hidden
+    pts: list[Vec2] = [view.project(p) for p in corners]
+    for poly in visible + hidden:
+        pts.extend(poly)
+    view.bounds = _extents([[p] for p in pts])
+    return view
 
 
-# --------------------------------------------------------------------------- title block
+def _apply_section(part: Any, view: _View, plane_kind: str, keep_side: str) -> bool:
+    """Replace `view` with a real cut view (HLR of the half part + section face rings)."""
+    try:
+        from build123d import Keep, Plane, section  # imported lazily (already loaded in the worker)
+
+        plane = Plane.XZ if plane_kind == "XZ" else Plane.YZ
+        keep = Keep.BOTTOM if keep_side == "BOTTOM" else Keep.TOP
+        cut = part.split(plane, keep=keep)
+        visible, hidden = _hlr_polygons(cut, view.center, view.d, view.u)
+        if not visible:
+            return False
+        sec = section(part, section_by=plane)
+        faces: list[list[list[Polyline]]] = []
+        for face in sec.faces():
+            face_rings: list[list[Polyline]] = []
+            wires = [face.outer_wire()] + list(face.inner_wires())
+            for wire in wires:
+                ring_polys: list[Polyline] = []
+                for edge in wire.edges():
+                    pts = _sample_edge(edge)
+                    if not pts:
+                        continue
+                    ring_polys.append([view.project(p) for p in pts])
+                if ring_polys:
+                    face_rings.append(ring_polys)
+            if face_rings:
+                faces.append(face_rings)
+        if not faces:
+            return False
+    except Exception:
+        return False
+    pts: list[Vec2] = []
+    for poly in visible + hidden:
+        pts.extend(poly)
+    for face in faces:
+        for ring in face:
+            for poly in ring:
+                pts.extend(poly)
+    u0, v0, u1, v1 = view.bounds
+    try:
+        fu0, fv0, fu1, fv1 = _extents([[p] for p in pts])
+        view.bounds = (min(u0, fu0), min(v0, fv0), max(u1, fu1), max(v1, fv1))
+    except ValueError:
+        pass
+    view.visible, view.hidden, view.rings = visible, hidden, faces
+    return True
+
+
+def _hatch_faces(
+    faces: Sequence[Sequence[Sequence[Polyline]]],
+    spacing: float = 2.2,
+    max_segments: int = 520,
+) -> list[tuple[Vec2, Vec2]]:
+    """45 degree section hatch: even-odd crossing pairs against all ring segments (sheet space)."""
+    segments: list[tuple[Vec2, Vec2]] = []
+    for face in faces:
+        edges: list[tuple[Vec2, Vec2]] = []
+        xs: list[float] = []
+        ys: list[float] = []
+        for ring in face:
+            for poly in ring:
+                for a, b in zip(poly, poly[1:]):
+                    if abs(a[0] - b[0]) + abs(a[1] - b[1]) > 1e-6:
+                        edges.append((a, b))
+                        xs.append(a[0])
+                        ys.append(a[1])
+        if not edges:
+            continue
+        xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+        offset = (ymin - xmax) + spacing * 0.5137
+        c_max = ymax - xmin
+        while offset <= c_max:
+            hits: list[tuple[float, float, float]] = []
+            for (ax, ay), (bx, by) in edges:
+                da = ay - ax - offset
+                db = by - bx - offset
+                if (da > 0.0) != (db > 0.0):
+                    t = da / (da - db)
+                    hits.append((t, ax + t * (bx - ax), ay + t * (by - ay)))
+            hits.sort(key=lambda item: item[0])
+            if len(hits) % 2 == 1:
+                hits = hits[:-1]
+            for i in range(0, len(hits), 2):
+                _, x1, y1 = hits[i]
+                _, x2, y2 = hits[i + 1]
+                if math.hypot(x2 - x1, y2 - y1) > 0.08:
+                    segments.append(((x1, y1), (x2, y2)))
+                    if len(segments) >= max_segments:
+                        return segments
+            offset += spacing
+    return segments
+
+
+# --------------------------------------------------------------------------- annotation primitives
+
+
+def _arrow(sheet: _Sheet, tip: Vec2, from_pt: Vec2, *, length: float = 2.4, half: float = 0.42) -> None:
+    """Filled arrow head with its tip at `tip`, coming from `from_pt`."""
+    dx, dy = tip[0] - from_pt[0], tip[1] - from_pt[1]
+    dist = math.hypot(dx, dy)
+    if dist <= 1e-9:
+        return
+    ux, uy = dx / dist, dy / dist
+    bx, by = tip[0] - ux * length, tip[1] - uy * length
+    nx, ny = -uy * half, ux * half
+    sheet.arrows.append((tip, (bx + nx, by + ny), (bx - nx, by - ny)))
+
+
+def _h_dim(
+    sheet: _Sheet,
+    x1: float,
+    x2: float,
+    y_obj: float,
+    dim_y: float,
+    text: str,
+    *,
+    font: float = 2.5,
+    arrows_outside: bool | None = None,
+) -> None:
+    if x1 > x2:
+        x1, x2 = x2, x1
+    sgn = -1.0 if dim_y < y_obj else 1.0
+    for x in (x1, x2):
+        _seg(sheet, (x, y_obj + sgn * 0.8), (x, dim_y + sgn * 1.9))
+    span = x2 - x1
+    outside = (span < 10.5) if arrows_outside is None else arrows_outside
+    if outside:
+        lx1, lx2 = x1 - 4.2, x2 + 4.2
+    else:
+        lx1, lx2 = x1, x2
+    _seg(sheet, (lx1, dim_y), (lx2, dim_y))
+    if outside:
+        _arrow(sheet, (x1, dim_y), (x1 - 10.0, dim_y))
+        _arrow(sheet, (x2, dim_y), (x2 + 10.0, dim_y))
+    else:
+        _arrow(sheet, (x1, dim_y), (x2, dim_y))
+        _arrow(sheet, (x2, dim_y), (x1, dim_y))
+    label = str(text)
+    label_h = _fit_font(label, max(span - 1.0, 12.0), font, 1.9)
+    sheet.add_text(label, (x1 + x2) / 2.0, dim_y + 1.75, label_h, anchor="center")
+
+
+def _v_dim(
+    sheet: _Sheet,
+    y1: float,
+    y2: float,
+    x_obj: float,
+    dim_x: float,
+    text: str,
+    *,
+    font: float = 2.5,
+    text_side: str = "left",
+) -> None:
+    if y1 > y2:
+        y1, y2 = y2, y1
+    sgn = 1.0 if dim_x > x_obj else -1.0
+    for y in (y1, y2):
+        _seg(sheet, (x_obj + sgn * 0.8, y), (dim_x + sgn * 1.9, y))
+    span = y2 - y1
+    outside = span < 10.5
+    if outside:
+        ly1, ly2 = y1 - 4.2, y2 + 4.2
+    else:
+        ly1, ly2 = y1, y2
+    _seg(sheet, (dim_x, ly1), (dim_x, ly2))
+    if outside:
+        _arrow(sheet, (dim_x, y1), (dim_x, y1 - 10.0))
+        _arrow(sheet, (dim_x, y2), (dim_x, y2 + 10.0))
+    else:
+        _arrow(sheet, (dim_x, y1), (dim_x, y2))
+        _arrow(sheet, (dim_x, y2), (dim_x, y1))
+    label = str(text)
+    label_h = _fit_font(label, max(span - 1.0, 12.0), font, 1.9)
+    tx = dim_x - 1.75 if text_side == "left" else dim_x + 1.75
+    sheet.add_text(label, tx, (y1 + y2) / 2.0, label_h, anchor="center", rotation=90.0)
+
+
+def _leader(sheet: _Sheet, target: Vec2, elbow: Vec2, text_x: float, text_y: float, lines: Sequence[str], *, font: float = 2.4, anchor: str = "left") -> float:
+    """Leader: arrow at target -> elbow -> short shoulder, text block left/right aligned at (text_x, text_y).
+
+    `text_y` is the vertical centre of the first text line. Returns the total block width.
+    """
+    shoulder_end = (text_x - 0.9, text_y) if anchor == "left" else (text_x + 0.9, text_y)
+    _seg(sheet, target, elbow)
+    _seg(sheet, elbow, shoulder_end)
+    _arrow(sheet, target, elbow, length=2.2, half=0.4)
+    width = 0.0
+    for index, line in enumerate(lines):
+        ly = text_y - index * 3.65
+        sheet.add_text(line, text_x, ly, font, anchor=anchor)
+        width = max(width, _text_w(line, font))
+    return width
+
+
+def _view_label(sheet: _Sheet, x: float, y: float, zh: str, en: str | None = None, *, zh_h: float = 3.1, en_h: float = 1.65) -> float:
+    sheet.add_text(zh, x, y, zh_h, anchor="left", bold=True)
+    if en:
+        sheet.add_text(en, x + _text_w(zh, zh_h) + 1.4, y - 0.25, en_h, anchor="left", muted=True)
+    return _text_w(zh, zh_h)
+
+
+# --------------------------------------------------------------------------- GD&T (vector symbols)
+
+
+def _draw_gdt_symbol(sheet: _Sheet, kind: str, cx: float, cy: float, size: float = 3.0) -> None:
+    """Vector-drawn GB/ISO geometric tolerance symbol centred at (cx, cy)."""
+    u = size / 3.0
+
+    def p(x: float, y: float) -> Vec2:
+        return (cx + x * u, cy + y * u)
+
+    def line(x1: float, y1: float, x2: float, y2: float) -> None:
+        _seg(sheet, p(x1, y1), p(x2, y2))
+
+    def circ(r: float, n: int = 22) -> None:
+        pts = [p(r * math.cos(2 * math.pi * i / n), r * math.sin(2 * math.pi * i / n)) for i in range(n + 1)]
+        _poly_segs(sheet, pts)
+
+    if kind == "coaxiality":
+        circ(1.25)
+        circ(0.5)
+    elif kind == "runout":
+        line(-1.15, -1.15, 1.15, 1.15)
+        _arrow(sheet, p(1.2, 1.2), p(-1.15, -1.15), length=1.25 * u, half=0.46 * u)
+    elif kind == "total_runout":
+        line(-1.35, -0.75, 0.75, 1.35)
+        _arrow(sheet, p(0.8, 1.4), p(-1.35, -0.75), length=1.15 * u, half=0.42 * u)
+        line(-0.75, -1.35, 1.35, 0.75)
+        _arrow(sheet, p(1.4, 0.8), p(-0.75, -1.35), length=1.15 * u, half=0.42 * u)
+    elif kind == "flatness":
+        _poly_segs(sheet, [p(-1.35, -0.62), p(0.28, -0.62), p(1.35, 0.62), p(-0.28, 0.62)], closed=True)
+    elif kind == "parallelism":
+        line(-0.95, -1.15, -0.1, 1.15)
+        line(0.25, -1.15, 1.1, 1.15)
+    elif kind == "perpendicularity":
+        line(-1.15, -0.95, 1.15, -0.95)
+        line(0.0, -0.95, 0.0, 1.2)
+    elif kind == "position":
+        circ(0.85)
+        line(-1.35, 0.0, 1.35, 0.0)
+        line(0.0, -1.35, 0.0, 1.35)
+    elif kind == "circularity":
+        circ(1.1)
+    elif kind == "cylindricity":
+        circ(0.72)
+        line(-1.2, -1.1, -0.35, 1.1)
+        line(0.35, -1.1, 1.2, 1.1)
+    elif kind == "symmetry":
+        line(-1.2, 0.88, 1.2, 0.88)
+        line(-0.62, 0.0, 0.62, 0.0)
+        line(-1.2, -0.88, 1.2, -0.88)
+    elif kind == "straightness":
+        line(-1.25, 0.0, 1.25, 0.0)
+    elif kind == "angularity":
+        line(-1.2, -0.9, 1.15, -0.9)
+        line(-1.2, -0.9, 0.55, 1.05)
+    else:  # pragma: no cover - defensive default: profile of a surface (arc)
+        pts = [p(1.2 * math.cos(math.pi * i / 12.0), -0.4 + 1.2 * math.sin(math.pi * i / 12.0)) for i in range(13)]
+        _poly_segs(sheet, pts)
+
+
+def _fcf(sheet: _Sheet, x: float, y: float, kind: str, value: str, datums: Sequence[str] = (), *, h: float = 5.2, font: float = 2.3) -> float:
+    """Feature control frame with bottom-left corner at (x, y); returns its width."""
+    sym_w = h + 0.7
+    val_w = max(sym_w, _text_w(value, font) + 2.8)
+    dat_w = 4.9
+    total_w = sym_w + val_w + dat_w * len(datums)
+    _poly_segs(sheet, [(x, y), (x + total_w, y), (x + total_w, y + h), (x, y + h)], closed=True)
+    _seg(sheet, (x + sym_w, y), (x + sym_w, y + h))
+    _draw_gdt_symbol(sheet, kind, x + sym_w / 2.0, y + h / 2.0, size=h * 0.58)
+    sheet.add_text(value, x + sym_w + val_w / 2.0, y + h / 2.0, font, anchor="center")
+    cx = x + sym_w + val_w
+    for datum in datums:
+        _seg(sheet, (cx, y), (cx, y + h))
+        sheet.add_text(datum, cx + dat_w / 2.0, y + h / 2.0, font, anchor="center")
+        cx += dat_w
+    return total_w
+
+
+def _datum(sheet: _Sheet, x: float, y: float, letter: str, dx: float, dy: float, *, stem: float = 2.2, box: float = 4.8, font: float = 2.7) -> tuple[float, float, float, float]:
+    """Datum feature symbol: filled triangle touching (x, y) + stem + boxed letter."""
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy, ux
+    tri_h, half = 2.4, 1.5
+    bx, by = x + ux * tri_h, y + uy * tri_h
+    sheet.arrows.append(((x, y), (bx + nx * half, by + ny * half), (bx - nx * half, by - ny * half)))
+    sx, sy = bx + ux * stem, by + uy * stem
+    cx, cy = sx + ux * (box / 2.0), sy + uy * (box / 2.0)
+    _seg(sheet, (bx, by), (sx, sy))
+    x0, y0, x1, y1 = cx - box / 2.0, cy - box / 2.0, cx + box / 2.0, cy + box / 2.0
+    _poly_segs(sheet, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)], closed=True)
+    sheet.add_text(letter, cx, cy, font, anchor="center", bold=True)
+    return x0, y0, x1, y1
+
+
+def _roughness(sheet: _Sheet, x: float, y: float, label: str, *, h: float = 3.2, angle: float = 0.0, bar: bool = True, font: float = 2.2) -> float:
+    """GB/T 131 roughness tick (vector) with its tip at (x, y) on the surface; returns width."""
+    rad = math.radians(angle)
+    ca, sa = math.cos(rad), math.sin(rad)
+
+    def tp(lx: float, ly: float) -> Vec2:
+        return (x + lx * ca - ly * sa, y + lx * sa + ly * ca)
+
+    tip = tp(0.0, 0.0)
+    long_end = tp(0.5 * h, 0.866 * h)
+    short_end = tp(-0.29 * h, 0.5 * h)
+    _seg(sheet, tip, long_end)
+    _seg(sheet, tip, short_end)
+    if bar:
+        _seg(sheet, short_end, tp(0.289 * h, 0.5 * h))
+    tx, ty = tp(0.62 * h + 0.85, 0.54 * h)
+    sheet.add_text(label, tx, ty, font, anchor="left", rotation=angle)
+    return 0.62 * h + 0.85 + _text_w(label, font)
+
+
+def _roughness_leader(sheet: _Sheet, target: Vec2, x: float, y: float, label: str, elbow: Vec2 | None = None, **kwargs: Any) -> float:
+    """Roughness tick placed at (x, y) whose tip is connected to `target` by a leader with arrow."""
+    pts: list[Vec2] = [(x, y)]
+    if elbow is not None:
+        pts.append(elbow)
+    pts.append(target)
+    for a, b in zip(pts, pts[1:]):
+        _seg(sheet, a, b)
+    _arrow(sheet, target, pts[-2], length=2.2, half=0.4)
+    return _roughness(sheet, x, y, label, **kwargs)
+
+
+# --------------------------------------------------------------------------- parameter / feature extraction
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    if isinstance(value, str):
+        match = re.search(r"-?\d+(?:\.\d+)?", value.replace(",", "."))
+        if match:
+            try:
+                number = float(match.group(0))
+            except ValueError:
+                return None
+            return number if math.isfinite(number) else None
+    return None
+
+
+def _param(low: dict[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = _as_float(low.get(key))
+        if value is not None and value > 0:
+            return value
+    return None
+
+
+_BORE_KEYS = (
+    "center_bore_d_mm", "centre_bore_d_mm", "center_bore_mm", "centre_bore_mm", "center_hole_d_mm",
+    "centre_hole_d_mm", "bore_d_mm", "bore_d", "bore_diameter_mm", "inner_d_mm", "inner_d",
+    "inner_diameter_mm", "center_bore_d", "centre_bore_d", "center_hole_d", "centre_hole_d",
+)
+_PCD_KEYS = (
+    "bolt_circle_d_mm", "bolt_circle_mm", "bolt_circle_d", "bolt_circle_diameter_mm", "bolt_pcd_mm",
+    "bolt_pcd", "mount_hole_pcd_mm", "mount_hole_pcd", "mounting_hole_pcd_mm", "mounting_hole_pcd",
+    "pcd_mm", "pcd", "hole_pcd_mm", "pitch_circle_d_mm", "hole_circle_d_mm", "hole_circle_d",
+)
+_HOLE_GROUP_VARIANTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("corner", ("corner_hole", "corner_holes", "corner")),
+    ("mount", ("mount_hole", "mounting_hole", "mount_holes", "mounting_holes")),
+    ("bolt", ("bolt_hole", "bolt_holes", "flange_hole", "flange_holes")),
+    ("hole", ("hole", "holes")),
+)
+
+
+def _thread_diameter(spec: str | None) -> float | None:
+    if not spec:
+        return None
+    match = re.match(r"(?i)^\s*m\s*(\d+(?:\.\d+)?)", str(spec))
+    return float(match.group(1)) if match else None
+
+
+def _extract_holes(low: dict[str, Any]) -> list[dict[str, Any]]:
+    groups: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    global_pcd = _param(low, *_PCD_KEYS)
+    for prefix, variants in _HOLE_GROUP_VARIANTS:
+        for var in variants:
+            count: int | None = None
+            for suffix in ("_count", "_qty", "_number", "_num"):
+                key = var + suffix
+                if key not in low:
+                    continue
+                raw = low[key]
+                if isinstance(raw, list):
+                    count = len(raw)
+                else:
+                    number = _as_float(raw)
+                    count = int(number) if number is not None and number >= 1 else None
+                if count:
+                    break
+            if not count:
+                continue
+            spec: str | None = None
+            for key in (var + "_spec", var + "_thread", var + "_tap", var, var + "_type"):
+                raw = low.get(key)
+                if isinstance(raw, str) and raw.strip():
+                    text = raw.strip()
+                    if re.match(r"(?i)^m\s*\d", text) or "Ø" in text or "Φ" in text:
+                        spec = text
+                        break
+            dia = _param(
+                low, var + "_d_mm", var + "_diameter_mm", var + "_dia_mm", var + "_d", var + "_diameter",
+                var + "_hole_d_mm", var + "_hole_diameter_mm",
+            )
+            pcd = _param(low, var + "_pcd_mm", var + "_pcd", var + "_pitch_circle_d_mm", var + "_bolt_circle_d_mm") or global_pcd
+            inset = _param(low, var + "_inset_mm", var + "_inset", "hole_inset_mm", "hole_inset")
+            signature = (prefix, count, (spec or "").upper(), dia, pcd)
+            if signature in seen:
+                continue
+            seen.add(signature)
+            groups.append({
+                "prefix": prefix,
+                "count": int(count),
+                "spec": spec,
+                "dia": dia,
+                "pcd": pcd,
+                "inset": inset,
+                "label": "通孔" if prefix == "hole" else "安装孔",
+                "nominal_d": _thread_diameter(spec) or dia,
+            })
+            break
+    return groups
+
+
+def _extract_features(params: dict[str, Any], shape_key: str) -> dict[str, Any]:
+    low = {str(key).lower(): value for key, value in params.items()}
+    feat: dict[str, Any] = {"shape": shape_key}
+    feat["bore_d"] = _param(low, *_BORE_KEYS)
+    feat["holes"] = _extract_holes(low)
+    feat["pcd"] = _param(low, *_PCD_KEYS)
+    feat["outer_d"] = _param(low, "outer_d_mm", "outer_d", "outer_diameter_mm", "od_mm", "od", "outer_dia_mm")
+    feat["inner_d"] = feat["bore_d"]
+    feat["length"] = _param(low, "length_mm", "length", "total_length_mm", "total_length", "height_mm")
+    feat["size"] = _param(low, "size_mm", "size", "plate_size_mm", "outer_size_mm", "square_mm", "width_mm")
+    feat["thickness"] = _param(low, "thickness_mm", "thickness", "plate_thickness_mm")
+    feat["base_length"] = _param(low, "base_length_mm", "base_length", "length_mm", "length")
+    feat["base_width"] = _param(low, "base_width_mm", "base_width", "width_mm", "width")
+    feat["upright_height"] = _param(low, "upright_height_mm", "upright_height", "upright_h_mm", "total_height_mm", "height_mm")
+    feat["hole_inset"] = _param(low, "hole_inset_mm", "hole_inset", "mount_hole_inset_mm", "mounting_hole_inset_mm")
+
+    # stepped shaft
+    total = _param(low, "total_length_mm", "total_length", "shaft_length_mm", "length_mm", "length")
+    end_d = _param(low, "end_d_mm", "end_d", "end_diameter_mm", "journal_d_mm", "shaft_end_d_mm")
+    mid_d = _param(low, "mid_d_mm", "mid_d", "mid_diameter_mm", "middle_d_mm", "center_d_mm", "centre_d_mm")
+    mid_len = _param(low, "mid_length_mm", "mid_length", "mid_len_mm", "middle_length_mm")
+    feat["step"] = (
+        {"total": total, "end_d": end_d, "mid_d": mid_d, "mid_len": mid_len}
+        if (total and end_d and mid_d and mid_len and 0 < mid_len < total) else None
+    )
+
+    # keyway
+    kw = _param(low, "keyway_width_mm", "keyway_width", "keyway_w_mm", "keyway_w")
+    kd = _param(low, "keyway_depth_mm", "keyway_depth", "keyway_d_mm", "keyway_d")
+    kl = _param(low, "keyway_length_mm", "keyway_length", "keyway_l_mm", "keyway_l")
+    feat["keyway"] = (kw, kd, kl) if (kw and kd and kl) else None
+
+    # flange + boss
+    flange_d = _param(low, "flange_d_mm", "flange_d", "flange_diameter_mm", "flange_od_mm")
+    flange_t = _param(low, "flange_t_mm", "flange_thickness_mm", "flange_t", "flange_thickness")
+    boss_d = _param(low, "boss_d_mm", "boss_d", "boss_diameter_mm", "boss_od_mm")
+    boss_len = _param(low, "boss_length_mm", "boss_length", "boss_len_mm", "boss_len", "boss_h_mm", "hub_length_mm")
+    feat["boss"] = (
+        {"flange_d": flange_d, "flange_t": flange_t, "boss_d": boss_d, "boss_len": boss_len}
+        if (boss_d and (boss_len or flange_d)) else None
+    )
+
+    # heat sink fins
+    fin_count = _param(low, "fin_count", "fins", "fin_number", "fin_qty", "fin_num")
+    fin_h = _param(low, "fin_height_mm", "fin_height", "fin_h_mm")
+    fin_t = _param(low, "fin_thickness_mm", "fin_thickness", "fin_t_mm")
+    feat["fins"] = (int(fin_count), fin_t, fin_h) if (fin_count and fin_h and fin_t) else None
+
+    # bearing housing
+    housing_od = _param(low, "housing_od_mm", "housing_od", "housing_d_mm", "housing_diameter_mm", "housing_d")
+    housing_len = _param(low, "housing_length_mm", "housing_length", "housing_len_mm", "housing_len")
+    base_t = _param(low, "base_thickness_mm", "base_thickness", "base_t_mm", "base_t")
+    feat["bearing"] = (
+        {"od": housing_od, "len": housing_len, "base_t": base_t, "bore_d": feat["bore_d"]}
+        if housing_od else None
+    )
+    return feat
+
+
+# --------------------------------------------------------------------------- family / axis / material helpers
 
 
 def _clean_label(value: Any, limit: int = 32, fallback: str = "part") -> str:
@@ -367,45 +1078,2181 @@ def _clean_label(value: Any, limit: int = 32, fallback: str = "part") -> str:
     return (text[:limit].strip() or fallback)
 
 
-def _title_block(sheet: _Sheet, part_name: str, scale_label: str) -> None:
-    x0, y0, x1, y1 = TITLE_BLOCK
-    sheet.rect(x0, y0, x1, y1)
-    y_head, y_part, y_mid, y_low = y1 - 7.0, y1 - 15.5, y1 - 23.0, y1 - 29.0
-    sheet.hline(x0, x1, y_head)
-    sheet.hline(x0, x1, y_part)
-    sheet.hline(x0, x1, y_mid)
-    sheet.hline(x0, x1, y_low)
-    x_mid1, x_mid2 = x0 + 46.0, x0 + 72.0
-    sheet.vline(x_mid1, y_mid, y_part)
-    sheet.vline(x_mid2, y_mid, y_part)
-    x_low = x0 + 44.0
-    sheet.vline(x_low, y_low, y_mid)
+def _normalize_material(material: Any) -> dict[str, Any]:
+    spec = dict(_DEFAULT_MATERIAL)
+    if isinstance(material, dict):
+        for key in spec:
+            value = material.get(key)
+            if value not in (None, ""):
+                spec[key] = value
+    try:
+        density = float(spec["density_g_cm3"])
+    except (TypeError, ValueError):
+        density = 7.85
+    if not math.isfinite(density) or density <= 0:
+        density = 7.85
+    spec["density_g_cm3"] = density
+    return spec
 
-    left = x0 + 2.5
 
-    def cell(x: float, top: float, bottom: float, label: str, value: str, value_h: float = 2.5) -> None:
-        sheet.add_text(label, x, top - 1.7, 1.4, muted=True)
-        sheet.add_text(value, x, bottom + 1.9, value_h, bold=True)
+_ROTATIONAL_TOKENS = frozenset({
+    "ring", "shaft", "sleeve", "bushing", "cylinder", "disc", "disk", "coupling", "pin",
+    "spindle", "axle", "roller", "hub", "pulley",
+})
+_ROTATIONAL_SUBSTRINGS = ("shaft", "sleeve", "bushing", "coupling", "spindle", "cylinder")
+_ROTATIONAL_CHARS = ("轴", "套", "环", "柱")
 
-    sheet.add_text(TITLE_LINE, left, y1 - 4.4, 2.4, bold=True)
-    sheet.add_text("PART NAME", left, y_head - 1.4, 1.4, muted=True)
-    sheet.add_text(part_name, left, y_part + 2.0, 3.4, bold=True)
 
-    cell(left, y_part, y_mid, "PROJECTION", "THIRD ANGLE")
-    cell(x_mid1 + 2.5, y_part, y_mid, "UNITS", "mm")
-    cell(x_mid2 + 2.5, y_part, y_mid, "SCALE", scale_label)
+def _is_rotational(shape_key: str) -> bool:
+    """Rotational families follow GB shaft/sleeve layout; 轴承/bearing parts stay prismatic."""
+    text = (shape_key or "").lower()
+    if not text:
+        return False
+    if "轴承" in text or "bearing" in text:
+        return False
+    if any(ch in text for ch in _ROTATIONAL_CHARS):
+        return True
+    tokens = [token for token in re.split(r"[^a-z0-9]+", text) if token]
+    if any(token in _ROTATIONAL_TOKENS for token in tokens):
+        return True
+    return any(word in text for word in _ROTATIONAL_SUBSTRINGS)
 
-    cell(left, y_mid, y_low, "SHEET", SHEET_NAME)
-    cell(x_low + 2.5, y_mid, y_low, "DATE", datetime.now().strftime("%Y-%m-%d"))
 
-    sheet.add_text(NOTE_LINE, left, y0 + 1.7, 1.7, muted=True)
+def _rotation_axis(part: Any, dims: tuple[float, float, float]) -> str:
+    """Pick the revolution axis from circular edges (normal vote), falling back to the longest extent."""
+    votes = {"X": 0.0, "Y": 0.0, "Z": 0.0}
+    try:
+        edges = list(part.edges())
+    except Exception:
+        edges = []
+    for edge in edges:
+        try:
+            geom = getattr(getattr(edge, "geom_type", None), "name", "") or str(getattr(edge, "geom_type", ""))
+            if geom != "CIRCLE":
+                continue
+            p0 = edge.position_at(0.0)
+            p1 = edge.position_at(0.2)
+            p2 = edge.position_at(0.45)
+            ax, ay, az = p1.X - p0.X, p1.Y - p0.Y, p1.Z - p0.Z
+            bx, by, bz = p2.X - p0.X, p2.Y - p0.Y, p2.Z - p0.Z
+            nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+            length = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if length < 1e-9:
+                continue
+            comps = {"X": abs(nx / length), "Y": abs(ny / length), "Z": abs(nz / length)}
+            axis = max(comps, key=comps.get)
+            if comps[axis] > 0.98:
+                votes[axis] += float(getattr(edge, "length", 1.0) or 1.0)
+        except Exception:
+            continue
+    best = max(votes, key=votes.get)
+    if votes[best] > 0:
+        return best
+    return max(zip(("X", "Y", "Z"), dims), key=lambda item: item[1])[0]
+
+
+_FAMILY_FRAMES: dict[str, dict[str, Any]] = {
+    "prismatic": {
+        "main": ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0)),      # plan: u=+X, v=+Y
+        "lower": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),     # front elevation: u=+X, v=+Z
+        "side": ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),      # left elevation: u=-Y, v=+Z
+        "plane": "XZ",
+        "keep": "BOTTOM",                                  # keep y >= 0, eye at -Y
+    },
+    "rotational": {},
+}
+_ROT_FRAMES: dict[str, dict[str, Any]] = {
+    "Z": {
+        "main": ((0.0, 1.0, 0.0), (1.0, 0.0, 0.0)),       # axis +Z to the right, +X up
+        "side": ((0.0, 0.0, -1.0), (1.0, 0.0, 0.0)),      # left end view: u=+Y, v=+X
+        "plane": "XZ",
+        "keep": "TOP",                                     # keep y <= 0, eye at +Y
+    },
+    "X": {
+        "main": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),      # axis +X to the right, +Z up
+        "side": ((-1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),      # left end view: u=-Y, v=+Z
+        "plane": "XZ",
+        "keep": "BOTTOM",                                  # keep y >= 0, eye at -Y
+    },
+    "Y": {
+        "main": ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)),       # axis +Y to the right, +Z up
+        "side": ((0.0, -1.0, 0.0), (0.0, 0.0, 1.0)),      # left end view: u=+X, v=+Z
+        "plane": "YZ",
+        "keep": "BOTTOM",                                  # keep x <= 0, eye at +X
+    },
+}
+_ISO_FRAME = ((1.0, -1.0, 0.8), (0.0, 0.0, 1.0))
+
+
+# --------------------------------------------------------------------------- number formatting
+
+
+def _dim_value(v: float) -> str:
+    if abs(v - round(v)) < 1e-6:
+        return str(int(round(v)))
+    return f"{v:.1f}"
+
+
+def _tol_m(v: float) -> float:
+    """GB/T 1804-m general tolerance (mm) for a nominal size."""
+    value = abs(v)
+    if value <= 6.0:
+        return 0.1
+    if value <= 30.0:
+        return 0.2
+    if value <= 120.0:
+        return 0.3
+    if value <= 400.0:
+        return 0.5
+    if value <= 1000.0:
+        return 0.8
+    return 1.2
+
+
+def _tol_text(v: float) -> str:
+    return f"{_dim_value(v)} ±{_tol_m(v):.1f}"
+
+
+def _fmt_plain(v: float) -> str:
+    if abs(v - round(v)) < 1e-6:
+        return str(int(round(v)))
+    return f"{v:.1f}"
+
+
+# --------------------------------------------------------------------------- drawing context
+
+
+class _Drawing:
+    def __init__(
+        self,
+        part: Any,
+        *,
+        part_name: str,
+        params: dict[str, Any] | None,
+        material: dict[str, Any] | None,
+        metrics: dict[str, Any] | None,
+        task_id: str | None,
+        date: str | None,
+        mbd: dict[str, Any] | None = None,
+    ) -> None:
+        self.part = part
+        self.sheet = _Sheet()
+        self.params = dict(params) if isinstance(params, dict) else {}
+        self.metrics = dict(metrics) if isinstance(metrics, dict) else {}
+        self.material = _normalize_material(material)
+        self.task_id = task_id
+        self.mbd: dict[str, Any] | None = mbd if isinstance(mbd, dict) else None
+        self.date_str = date if isinstance(date, str) and date.strip() else datetime.now().strftime("%Y-%m-%d")
+        raw_name = _clean_label(part_name or "part", limit=40)
+        shape_param = self.params.get("shape")
+        self.shape_key = _clean_label(shape_param if isinstance(shape_param, str) and shape_param.strip() else raw_name, limit=40).lower()
+        self.raw_label = _clean_label(shape_param if isinstance(shape_param, str) and shape_param.strip() else raw_name, limit=32)
+        self.display_zh = PART_NAMES.get(self.shape_key, _clean_label(self.raw_label, limit=24))
+
+        bbox = part.bounding_box()
+        size = bbox.size
+        center_vec = bbox.center()
+        self.dims = (float(size.X), float(size.Y), float(size.Z))
+        self.center = (float(center_vec.X), float(center_vec.Y), float(center_vec.Z))
+        self.density = float(self.material["density_g_cm3"])
+        self.mass_kg = self._mass_kg()
+        self.family = "rotational" if _is_rotational(self.shape_key) else "prismatic"
+        self.drawing_number = _drawing_number(self.task_id)
+        self.revision = "A"
+
+        # ---- MBD context (authoritative when the worker supplies a semantic model)
+        self.mbd_trace: dict[str, Any] = {}
+        self.mbd_pmi: dict[str, Any] = {}
+        self._mbd_by_kind: dict[str, list[dict[str, Any]]] = {}
+        self._mbd_ids: set[str] = set()
+        self.mbd_datums: list[dict[str, Any]] = []
+        self.mbd_gdt: list[dict[str, Any]] = []
+        self.mbd_hole_groups: list[dict[str, Any]] = []
+        self.mbd_dims: list[dict[str, Any]] = []
+        self.mbd_roughness: list[dict[str, Any]] = []
+        self._mbd_hole_by_id: dict[str, dict[str, Any]] = {}
+        if self.mbd is not None:
+            self._init_mbd_context()
+        self.axis = _rotation_axis(part, self.dims) if self.family == "rotational" else None
+        self.feat = _extract_features(self.params, self.shape_key)
+        self.has_params = bool(self.params)
+
+        # truthful manifest (recorded while composing) — only in MBD mode
+        self.manifest: dict[str, Any] | None = None
+        self._dim_seq = 0
+        self._rough_seq = 0
+        self._gdt_seq = 0
+        self._cells: dict[str, tuple[float, float, float, float]] = {}
+        self._iso_cell: tuple[float, float, float, float] = (ISO_CELL[0], ISO_CELL[1], ISO_CELL[2], ISO_CELL[3] + 4.0)
+        self._drawn_tech_items: list[str] = []
+        if self.mbd is not None:
+            self.manifest = {
+                "sheet": {
+                    "width": SHEET_W, "height": SHEET_H, "unit": "mm",
+                    "scale": self.scale if hasattr(self, "scale") else 1.0, "scale_label": "1:1",
+                    "projection": "first_angle", "frame": list(FRAME_RECT), "title_block": list(TITLE_BLOCK),
+                },
+                "views": [],
+                "annotations": {
+                    "dimensions": [], "roughness": [], "gdt": [], "datums": [],
+                    "tech_requirements": [], "title_block": {}, "general_notes": {},
+                },
+            }
+
+        # views & layout (filled by _layout)
+        self.main: _View | None = None
+        self.lower: _View | None = None
+        self.side: _View | None = None
+        self.iso: _View | None = None
+        self.has_section = False
+        self.lower_is_section = False
+        self.side_in_lower = True
+        self.scale = 1.0
+        self.scale_label = "1:1"
+        self.x_main0 = self.x_main1 = 0.0
+        self.y_main0 = self.y_main1 = 0.0
+        self.y_low0 = self.y_low_top = 0.0
+        self.x_side0 = self.x_side1 = 0.0
+
+    # ------------------------------------------------------------------ mass
+
+    def _mass_kg(self) -> float | None:
+        raw = self.metrics.get("mass_kg")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return round(float(raw), 3)
+        volume = self.metrics.get("volume_mm3")
+        if isinstance(volume, (int, float)) and not isinstance(volume, bool) and volume > 0:
+            return round(float(volume) * self.density / 1e6, 3)
+        return None
+
+    # ------------------------------------------------------------------ MBD context & manifest
+
+    def _init_mbd_context(self) -> None:
+        """Pull the semantic MBD model into convenient lookups; MBD overrides family/title data."""
+        mbd = self.mbd or {}
+        self.mbd_trace = mbd.get("traceability") if isinstance(mbd.get("traceability"), dict) else {}
+        self.mbd_pmi = mbd.get("pmi") if isinstance(mbd.get("pmi"), dict) else {}
+        fam = self.mbd_trace.get("family")
+        if fam in ("prismatic", "rotational"):
+            self.family = fam
+        tr_no = self.mbd_trace.get("drawing_number")
+        if isinstance(tr_no, str) and tr_no.strip():
+            self.drawing_number = tr_no.strip()
+        rev = self.mbd_trace.get("revision")
+        if isinstance(rev, str) and rev.strip():
+            self.revision = rev.strip()
+        gen = self.mbd_trace.get("generated_at")
+        if isinstance(gen, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", gen):
+            self.date_str = gen
+        mbd_mass = self.mbd_trace.get("mass_kg")
+        if isinstance(mbd_mass, (int, float)) and not isinstance(mbd_mass, bool) and math.isfinite(float(mbd_mass)):
+            self.mass_kg = round(float(mbd_mass), 3)
+        for feat in mbd.get("features") or []:
+            if not isinstance(feat, dict) or not isinstance(feat.get("id"), str):
+                continue
+            self._mbd_by_kind.setdefault(str(feat.get("kind")), []).append(feat)
+            self._mbd_ids.add(feat["id"])
+        if isinstance(mbd.get("feature_index"), dict):
+            self._mbd_ids.update(k for k in mbd["feature_index"] if isinstance(k, str))
+        self.mbd_datums = [d for d in (self.mbd_pmi.get("datums") or []) if isinstance(d, dict)]
+        self.mbd_gdt = [t for t in (self.mbd_pmi.get("gdt") or []) if isinstance(t, dict)]
+        self.mbd_dims = [d for d in (self.mbd_pmi.get("dimensions") or []) if isinstance(d, dict)]
+        self.mbd_roughness = [r for r in (self.mbd_pmi.get("roughness") or []) if isinstance(r, dict)]
+        self.mbd_hole_groups = sorted(
+            [f for f in self._mbd_by_kind.get("hole_group", []) if isinstance(f.get("id"), str)],
+            key=lambda g: g["id"],
+        )
+        for feat in self._mbd_by_kind.get("hole", []):
+            if isinstance(feat.get("id"), str):
+                self._mbd_hole_by_id[feat["id"]] = feat
+
+    def _m_dim(self, kind: str, targets: Sequence[str], text: str, *, axis: str | None = None,
+               value: float | None = None, anchor_sheet: Vec2 | None = None, view: str | None = "main",
+               group_id: str | None = None, value_type: str | None = None) -> None:
+        if self.manifest is None:
+            return
+        valid = [t for t in targets if isinstance(t, str) and (not self._mbd_ids or t in self._mbd_ids)]
+        if not valid:
+            return
+        self._dim_seq += 1
+        entry: dict[str, Any] = {
+            "id": f"D-{self._dim_seq:02d}", "kind": kind,
+            "targets": list(dict.fromkeys(valid)), "text": str(text),
+        }
+        if axis is not None:
+            entry["axis"] = str(axis)
+        if value is not None and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value)):
+            entry["value"] = round(float(value), 4)
+        if group_id is not None:
+            entry["group_id"] = group_id
+        if value_type is not None:
+            entry["value_type"] = value_type
+        if anchor_sheet is not None:
+            entry["anchor_sheet"] = [round(float(anchor_sheet[0]), 2), round(float(anchor_sheet[1]), 2)]
+        if view is not None:
+            entry["view"] = view
+        self.manifest["annotations"]["dimensions"].append(entry)
+
+    def _m_roughness(self, value: str, target: Any, anchor_sheet: Vec2, view: str | None = "main") -> None:
+        if self.manifest is None or not isinstance(target, str) or not target:
+            return
+        if self._mbd_ids and target not in self._mbd_ids:
+            return
+        self._rough_seq += 1
+        entry: dict[str, Any] = {
+            "id": f"R-{self._rough_seq:02d}", "value": str(value), "target": target,
+            "anchor_sheet": [round(float(anchor_sheet[0]), 2), round(float(anchor_sheet[1]), 2)],
+        }
+        if view is not None:
+            entry["view"] = view
+        self.manifest["annotations"]["roughness"].append(entry)
+
+    def _m_gdt(self, characteristic: str, tolerance: Any, datums: Sequence[str], targets: Sequence[str],
+               anchor_sheet: Vec2, view: str | None = "main") -> None:
+        if self.manifest is None:
+            return
+        valid = [t for t in targets if isinstance(t, str) and (not self._mbd_ids or t in self._mbd_ids)]
+        if not valid:
+            return
+        self._gdt_seq += 1
+        entry: dict[str, Any] = {
+            "id": f"T-{self._gdt_seq:02d}", "characteristic": str(characteristic),
+            "tolerance": tolerance, "datums": [str(d) for d in datums if isinstance(d, str) and d.strip()],
+            "targets": list(dict.fromkeys(valid)),
+            "anchor_sheet": [round(float(anchor_sheet[0]), 2), round(float(anchor_sheet[1]), 2)],
+        }
+        if view is not None:
+            entry["view"] = view
+        self.manifest["annotations"]["gdt"].append(entry)
+
+    def _m_datum(self, label: str, target: Any, anchor_sheet: Vec2, view: str | None = "main") -> None:
+        if self.manifest is None or not isinstance(target, str) or not target:
+            return
+        if self._mbd_ids and target not in self._mbd_ids:
+            return
+        entry: dict[str, Any] = {
+            "label": str(label), "target": target,
+            "anchor_sheet": [round(float(anchor_sheet[0]), 2), round(float(anchor_sheet[1]), 2)],
+        }
+        if view is not None:
+            entry["view"] = view
+        self.manifest["annotations"]["datums"].append(entry)
+
+    def _mbd_datum(self, label: str) -> dict[str, Any] | None:
+        for d in self.mbd_datums:
+            if d.get("label") == label:
+                return d
+        return None
+
+    def _mbd_gdt_first(self, characteristic: str) -> dict[str, Any] | None:
+        for t in self.mbd_gdt:
+            if t.get("characteristic") == characteristic:
+                return t
+        return None
+
+    def _axis_targets(self, axis_idx: int) -> list[str]:
+        """MBD feature ids reaching the axis-aligned bbox extremes (planes first, else cylinders)."""
+        faces = self._mbd_by_kind.get("plane", [])
+        cyls = self._mbd_by_kind.get("cylinder", [])
+        bb_min = self.center[axis_idx] - self.dims[axis_idx] / 2.0
+        bb_max = self.center[axis_idx] + self.dims[axis_idx] / 2.0
+        out: list[str] = []
+        for sign, coord in ((-1, bb_min), (1, bb_max)):
+            cands = []
+            for p in faces:
+                normal, point = p.get("normal"), p.get("point")
+                if (isinstance(normal, list) and len(normal) == 3 and isinstance(point, list) and len(point) == 3
+                        and float(normal[axis_idx]) * sign >= 0.995 and abs(float(point[axis_idx]) - coord) <= 0.05):
+                    cands.append(p)
+            if cands:
+                out.append(max(cands, key=lambda p: (float(p.get("area") or 0.0), p["id"]))["id"])
+                continue
+            ccands = []
+            for c in cyls:
+                bb = c.get("bbox") if isinstance(c.get("bbox"), dict) else {}
+                edge = bb.get("min") if sign < 0 else bb.get("max")
+                if isinstance(edge, list) and len(edge) == 3 and abs(float(edge[axis_idx]) - coord) <= 0.05:
+                    ccands.append(c)
+            if ccands:
+                out.append(max(ccands, key=lambda c: (float(c.get("area") or 0.0), c["id"]))["id"])
+        if not out:
+            pool = faces or cyls
+            if pool:
+                out.append(max(pool, key=lambda p: (float(p.get("area") or 0.0), p["id"]))["id"])
+        return list(dict.fromkeys(out))
+
+    def _mbd_top_plane_id(self) -> str | None:
+        for d in self.mbd_dims:
+            if d.get("kind") == "thickness":
+                tids = [t for t in (d.get("targets") or []) if isinstance(t, str) and t in self._mbd_ids]
+                if len(tids) >= 2:
+                    return tids[1]
+        planes = [p for p in self._mbd_by_kind.get("plane", []) if isinstance(p.get("normal"), list) and len(p["normal"]) == 3]
+        ups = [p for p in planes if float(p["normal"][2]) >= 0.995]
+        ups.sort(key=lambda p: (0 if p.get("role_hint") == "top" else 1, -float(p.get("area") or 0.0), p["id"]))
+        return ups[0]["id"] if ups else None
+
+    def _mbd_side_plane_id(self) -> str | None:
+        b = self._mbd_datum("B")
+        if b and isinstance(b.get("target"), str) and b["target"] in self._mbd_ids:
+            return b["target"]
+        planes = [p for p in self._mbd_by_kind.get("plane", []) if isinstance(p.get("normal"), list) and len(p["normal"]) == 3]
+        sides = [p for p in planes if abs(float(p["normal"][2])) < 0.2]
+        return max(sides, key=lambda p: (float(p.get("area") or 0.0), p["id"]))["id"] if sides else None
+
+    def _param_group_header(self, group: dict[str, Any]) -> str:
+        count = group["count"]
+        spec = group.get("spec")
+        dia = group.get("dia")
+        label = group.get("label") or "安装孔"
+        if spec and re.match(r"(?i)^m\s*\d", str(spec)):
+            spec_clean = re.sub(r"\s+", "", str(spec)).upper().replace("X", "×")
+            if "-" not in spec_clean and "×" not in spec_clean:
+                spec_clean += "-6H"
+            return f"{count}×{spec_clean} {label}"
+        if dia:
+            return f"{count}×Ø{_fmt_plain(dia)} {label}"
+        return f"{count}×{label}"
+
+    def _mbd_param_group_match(self, g: dict[str, Any]) -> dict[str, Any] | None:
+        """Legacy PARAMS hole group that describes the same B-rep hole group (count + diameter + PCD)."""
+        diameter = float(g.get("diameter") or 0.0)
+        count = int(g.get("count") or 0)
+        g_pcd = g.get("pcd")
+        for pg in self.feat.get("holes") or []:
+            if int(pg.get("count") or 0) != count:
+                continue
+            dia = pg.get("dia")
+            nominal = pg.get("nominal_d")
+            ok = False
+            if dia is not None and abs(float(dia) - diameter) <= 0.05:
+                ok = True
+            elif nominal is not None and abs(float(nominal) - diameter) <= 0.65:
+                ok = True
+            if not ok:
+                continue
+            if g_pcd is not None and pg.get("pcd") is not None and abs(float(pg["pcd"]) - float(g_pcd)) > 0.05:
+                continue
+            return pg
+        return None
+
+    def _mbd_group_header(self, g: dict[str, Any]) -> tuple[str, bool]:
+        pg = self._mbd_param_group_match(g)
+        if pg is not None:
+            return self._param_group_header(pg), True
+        gid = g.get("id")
+        for d in self.mbd_dims:
+            if d.get("kind") == "hole_group" and d.get("group_id") == gid:
+                text = str(d.get("text") or "").strip()
+                if text:
+                    return text.split("（", 1)[0].strip(), False
+        count = int(g.get("count") or 0)
+        dia = float(g.get("diameter") or 0.0)
+        prefix = f"{count}×" if count > 1 else ""
+        return f"{prefix}Ø{_fmt_plain(dia)} 通孔", False
+
+    def _mbd_group_roughness(self, g: dict[str, Any]) -> str | None:
+        """MBD roughness value for a hole group (prismatic: target = group id; rotational: target = cylinder id)."""
+        candidates: list[Any] = [g.get("id")]
+        for hid in g.get("hole_ids") or []:
+            hole = self._mbd_hole_by_id.get(hid)
+            if hole and isinstance(hole.get("cylinder_id"), str):
+                candidates.append(hole["cylinder_id"])
+        for target in candidates:
+            for r in self.mbd_roughness:
+                if r.get("target") == target and isinstance(r.get("value"), str) and r["value"]:
+                    return r["value"]
+        return None
+
+    def _mbd_group_locating(self, g: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+        """Compact locating lines + manifest specs from the MBD hole_position dimensions of a group."""
+        gid = g.get("id")
+        hp = [d for d in self.mbd_dims if d.get("kind") == "hole_position" and d.get("group_id") == gid]
+        pcd = [d for d in hp if d.get("value_type") == "pcd"]
+        pitches = [d for d in hp if d.get("value_type") in ("pitch_x", "pitch_y")]
+        edges = [d for d in hp if d.get("value_type") == "edge_distance"]
+        lines: list[str] = []
+        specs: list[dict[str, Any]] = []
+
+        def spec_from(d: dict[str, Any], text: str, value_type: str) -> dict[str, Any]:
+            targets = [gid] + [t for t in (d.get("targets") or []) if isinstance(t, str) and t != gid]
+            return {"value_type": value_type, "value": float(d.get("value") or 0.0),
+                    "axis": d.get("axis"), "text": text, "targets": targets}
+
+        if pcd:
+            d = pcd[0]
+            value = float(d.get("value") or 0.0)
+            text = f"分度圆 Ø{_fmt_plain(value)} 均布"
+            lines.append(text)
+            specs.append(spec_from(d, text, "pcd"))
+            return lines, specs
+        if pitches:
+            px = next((d for d in pitches if d.get("value_type") == "pitch_x"), None)
+            py = next((d for d in pitches if d.get("value_type") == "pitch_y"), None)
+            if px is not None and py is not None:
+                vx, vy = float(px.get("value") or 0.0), float(py.get("value") or 0.0)
+                lines.append(f"孔距 {_fmt_plain(vx)}×{_fmt_plain(vy)}")
+                specs.append(spec_from(px, f"X 间距 {_fmt_plain(vx)}", "pitch_x"))
+                specs.append(spec_from(py, f"Y 间距 {_fmt_plain(vy)}", "pitch_y"))
+            elif px is not None:
+                vx = float(px.get("value") or 0.0)
+                text = f"孔距 {_fmt_plain(vx)}"
+                lines.append(text)
+                specs.append(spec_from(px, text, "pitch_x"))
+            elif py is not None:
+                vy = float(py.get("value") or 0.0)
+                text = f"孔距 {_fmt_plain(vy)}"
+                lines.append(text)
+                specs.append(spec_from(py, text, "pitch_y"))
+        for d in edges:
+            raw_text = str(d.get("text") or "").strip()
+            if raw_text.startswith("孔中心距"):
+                text = "距" + raw_text[len("孔中心距"):]
+            else:
+                text = raw_text or f"边距 {_fmt_plain(float(d.get('value') or 0.0))}"
+            lines.append(text)
+            specs.append(spec_from(d, text, "edge_distance"))
+        return lines, specs
+
+    def _mbd_group_target_prismatic(self, g: dict[str, Any], circles_sheet: Sequence[tuple[float, float, float]],
+                                    side_circles_sheet: Sequence[tuple[float, float, float]]) -> tuple[Vec2 | None, str]:
+        if self.main is None:
+            return None, "main"
+        diameter = float(g.get("diameter") or 0.0)
+        positions = g.get("positions") or []
+        if positions:
+            pos = max(positions, key=lambda p: (float(p[0]) + float(p[1]), float(p[0]), float(p[1])))
+            sx, sy = self.main.map_sheet(float(pos[0]) - self.center[0], float(pos[1]) - self.center[1])
+            r_sheet = diameter / 2.0 * self.scale
+            tol_r = max(1.0, 0.25 * diameter * self.scale)
+            matched = [c for c in circles_sheet
+                       if abs(2.0 * c[2] - diameter * self.scale) <= tol_r
+                       and math.hypot(c[0] - sx, c[1] - sy) <= max(1.8, 0.7 * r_sheet + 1.0)]
+            if matched:
+                ccx, ccy, cr = min(matched, key=lambda c: math.hypot(c[0] - sx, c[1] - sy))
+            else:
+                ccx, ccy, cr = sx, sy, r_sheet
+            ang = math.radians(38.0)
+            return (ccx + cr * math.cos(ang), ccy + cr * math.sin(ang)), "main"
+        if side_circles_sheet and diameter > 0:
+            diam_s = diameter * self.scale
+            errs = [abs(2.0 * r - diam_s) for (_, _, r) in side_circles_sheet]
+            idx = min(range(len(errs)), key=lambda i: errs[i])
+            if errs[idx] <= max(1.2, 0.12 * diam_s):
+                ccx, ccy, cr = side_circles_sheet[idx]
+                ang = math.radians(-35.0)
+                return (ccx + cr * math.cos(ang), ccy + cr * math.sin(ang)), "left"
+        return self.main.map_sheet(0.0, 0.0), "main"
+
+    def _mbd_prismatic_plan(self, circles_sheet: Sequence[tuple[float, float, float]],
+                            side_circles_sheet: Sequence[tuple[float, float, float]]) -> list[dict[str, Any]]:
+        plan: list[dict[str, Any]] = []
+        for g in self.mbd_hole_groups:
+            header, matched = self._mbd_group_header(g)
+            loc_lines, loc_specs = self._mbd_group_locating(g)
+            rv = self._mbd_group_roughness(g)
+            lines = [header] + list(loc_lines) + ([f"孔壁 {rv}"] if rv else [])
+            target, view = self._mbd_group_target_prismatic(g, circles_sheet, side_circles_sheet)
+            plan.append({"group": g, "header": header, "lines": lines, "locating": loc_specs,
+                         "roughness": rv, "target": target, "view": view, "matched": matched})
+        return plan
+
+    def _mbd_group_target_rotational(self, g: dict[str, Any], circles_sheet: Sequence[tuple[float, float, float]],
+                                     scx: float, scy: float) -> Vec2 | None:
+        diameter = float(g.get("diameter") or 0.0)
+        if g.get("pattern") == "polar" and g.get("pcd") is not None:
+            r_pcd = float(g["pcd"]) / 2.0 * self.scale
+            ang = math.radians(45.0)
+            return (scx + r_pcd * math.cos(ang), scy + r_pcd * math.sin(ang))
+        diam_s = diameter * self.scale
+        matching = [c for c in circles_sheet if abs(2.0 * c[2] - diam_s) <= max(1.0, 0.2 * diam_s)]
+        if matching:
+            ccx, ccy, cr = min(matching, key=lambda c: math.hypot(c[0] - scx, c[1] - scy))
+            ang = math.radians(-38.0)
+            return (ccx + cr * math.cos(ang), ccy + cr * math.sin(ang))
+        return (scx, scy)
+
+    def _mbd_rotational_plan(self, circles_sheet: Sequence[tuple[float, float, float]],
+                             scx: float, scy: float) -> list[dict[str, Any]]:
+        plan: list[dict[str, Any]] = []
+        for g in self.mbd_hole_groups:
+            header, matched = self._mbd_group_header(g)
+            loc_lines, loc_specs = self._mbd_group_locating(g)
+            rv = self._mbd_group_roughness(g)
+            target = self._mbd_group_target_rotational(g, circles_sheet, scx, scy)
+            lines_base = [header] + list(loc_lines)
+            rough_arrow: Vec2 | None = None
+            diameter = float(g.get("diameter") or 0.0)
+            diam_s = diameter * self.scale
+            if g.get("pattern") == "polar" and g.get("pcd"):
+                r_pcd = float(g["pcd"]) / 2.0 * self.scale
+                ang = math.radians(232.0)
+                rough_arrow = (scx + r_pcd * math.cos(ang), scy + r_pcd * math.sin(ang))
+            else:
+                matching = [c for c in circles_sheet if abs(2.0 * c[2] - diam_s) <= max(1.0, 0.2 * diam_s)]
+                if matching:
+                    ccx, ccy, cr = min(matching, key=lambda c: math.hypot(c[0] - scx, c[1] - scy))
+                    ang = math.radians(-72.0)
+                    rough_arrow = (ccx + cr * math.cos(ang), ccy + cr * math.sin(ang))
+            plan.append({"group": g, "header": header, "lines_base": lines_base,
+                         "lines": lines_base + ([f"孔壁 {rv}"] if rv else []), "locating": loc_specs,
+                         "roughness": rv, "target": target, "view": "left", "matched": matched,
+                         "rough_arrow": rough_arrow})
+        return plan
+
+    def _mbd_section_face_roughness(self) -> tuple[str | None, str]:
+        axis_idx = {"X": 0, "Y": 1, "Z": 2}[(self.axis or "Z").upper()]
+        planes = [p for p in self._mbd_by_kind.get("plane", [])
+                  if isinstance(p.get("normal"), list) and len(p["normal"]) == 3
+                  and isinstance(p.get("centroid"), list) and len(p["centroid"]) == 3]
+        aligned = [p for p in planes if abs(float(p["normal"][axis_idx])) >= 0.995]
+        if not aligned:
+            return None, "Ra3.2"
+        end_plane = min(aligned, key=lambda p: (float(p["centroid"][axis_idx]), -float(p.get("area") or 0.0), p["id"]))
+        label = "Ra3.2"
+        for r in self.mbd_roughness:
+            if r.get("target") == end_plane["id"] and isinstance(r.get("value"), str) and r["value"]:
+                label = r["value"]
+                break
+        return end_plane["id"], label
+
+    def _mbd_record_overall_prismatic(self, mx0: float, mx1: float, my0: float, my1: float,
+                                      ly0: float, ly1: float, lx1: float) -> None:
+        X, Y, Z = self.dims
+        self._m_dim("overall", self._axis_targets(0), _tol_text(X), axis="x", value=X,
+                    anchor_sheet=((mx0 + lx1) / 2.0, ly0 - 6.4), view="main")
+        self._m_dim("overall", self._axis_targets(1), _tol_text(Y), axis="y", value=Y,
+                    anchor_sheet=(mx0 - 8.6, (my0 + my1) / 2.0), view="main")
+        self._m_dim("overall", self._axis_targets(2), _tol_text(Z), axis="z", value=Z,
+                    anchor_sheet=(mx0 - 8.6, (ly0 + ly1) / 2.0), view="main")
+
+    def _mbd_record_overall_rotational(self, mx0: float, mx1: float, my0: float, my1: float,
+                                       ly0: float) -> None:
+        axis_idx = {"X": 0, "Y": 1, "Z": 2}[(self.axis or "Z").upper()]
+        W, H = mx1 - mx0, my1 - my0
+        dia_text = f"Ø{_fmt_plain(H / self.scale)}" if self.scale else f"Ø{_fmt_plain(max(self.dims))}"
+        length_text = f"总长 {_tol_text(W / self.scale)}" if self.scale else "总长"
+        for i in range(3):
+            if i == axis_idx:
+                continue
+            self._m_dim("overall", self._axis_targets(i), dia_text, axis="xyz"[i], value=self.dims[i],
+                        anchor_sheet=(mx0 - 8.8, (my0 + my1) / 2.0), view="main")
+        self._m_dim("overall", self._axis_targets(axis_idx), length_text, axis="xyz"[axis_idx],
+                    value=self.dims[axis_idx], anchor_sheet=((mx0 + mx1) / 2.0, ly0 - 8.0), view="main")
+
+    def _mbd_thickness_dim(self, lx1: float, ly0: float) -> None:
+        """Bind the MBD plate-thickness dim: reuse the Z overall dim or draw a thickness dim on the section."""
+        th_dims = [d for d in self.mbd_dims if d.get("kind") == "thickness"]
+        if not th_dims:
+            return
+        d = th_dims[0]
+        th = d.get("value")
+        targets = [t for t in (d.get("targets") or []) if isinstance(t, str) and t in self._mbd_ids]
+        if not isinstance(th, (int, float)) or isinstance(th, bool) or not targets:
+            return
+        th = float(th)
+        axis_name = str(d.get("axis") or "z")
+        if axis_name == "z" and abs(th - self.dims[2]) <= 0.05:
+            # the drawn Z overall dimension IS the plate thickness: bind it as the thickness dim too
+            self._m_dim("thickness", targets, _tol_text(th), axis="z", value=th,
+                        anchor_sheet=(self.x_main0 - 8.6, (self.y_low0 + self.y_low_top) / 2.0), view="lower")
+            return
+        y0 = self.y_low0
+        y1 = y0 + th * self.scale
+        if y1 - y0 < 0.6:
+            return
+        dim_x = min(lx1 + 5.6, OX1 - 1.0)
+        if dim_x <= lx1 + 2.0:
+            return
+        _v_dim(self.sheet, y0, y1, lx1, dim_x, _dim_value(th), font=2.2)
+        self._m_dim("thickness", targets, _dim_value(th), axis=axis_name, value=th,
+                    anchor_sheet=(dim_x, (y0 + y1) / 2.0), view="lower")
+
+    def _mbd_prismatic_datums_gdt(self, *, side: _View | None, mx0: float, mx1: float, my0: float, my1: float,
+                                  ly0: float, ly1: float) -> None:
+        sheet = self.sheet
+        dA, dB, dC = self._mbd_datum("A"), self._mbd_datum("B"), self._mbd_datum("C")
+        # datum A on the bottom edge of the side view (lower-right)
+        if dA is not None and side is not None:
+            sw = self.x_side1 - self.x_side0
+            x_d = self.x_side0 + 0.17 * sw
+            _datum(sheet, x_d, ly0, "A", 0.0, -1.0, stem=2.0)
+            self._m_datum("A", dA.get("target"), (x_d, ly0), view="left")
+            flat = self._mbd_gdt_first("flatness")
+            if flat is not None and not (flat.get("datums") or []):
+                tol_text = str(flat.get("tolerance"))
+                fcf_w = 5.2 + 0.7 + max(5.9, _text_w(tol_text, 2.3) + 2.8)
+                x_fcf = min(self.x_side1 + 2.0, COL_RIGHT + 1.0) - fcf_w
+                x_fcf = max(x_fcf, x_d + 2.4 + 1.6)
+                y_fcf = ly0 - 9.9
+                _fcf(sheet, x_fcf, y_fcf, "flatness", tol_text)
+                lead_x = min(max(x_fcf + 2.6, self.x_side0 + 1.0), self.x_side1 - 1.0)
+                _seg(sheet, (lead_x, y_fcf + 5.2), (lead_x, ly0))
+                _arrow(sheet, (lead_x, ly0), (lead_x, y_fcf + 5.2), length=2.0, half=0.38)
+                self._m_gdt("flatness", flat.get("tolerance"), [], flat.get("targets") or [], (lead_x, ly0), view="left")
+        # datum B on the right side face, datum C on the front face (plan edges)
+        if dB is not None:
+            y_b = my0 + 0.30 * (my1 - my0)
+            _datum(sheet, mx1, y_b, "B", 1.0, 0.0, stem=2.0)
+            self._m_datum("B", dB.get("target"), (mx1, y_b), view="main")
+        if dC is not None:
+            x_c = mx0 + 0.22 * (mx1 - mx0)
+            _datum(sheet, x_c, my0, "C", 0.0, -1.0, stem=2.0)
+            self._m_datum("C", dC.get("target"), (x_c, my0), view="main")
+        # parallelism w.r.t. A above the lower-left view
+        par = self._mbd_gdt_first("parallelism")
+        if par is not None:
+            datums = tuple(str(x) for x in (par.get("datums") or []))
+            value = str(par.get("tolerance"))
+            fcf_par_w = 5.2 + 0.7 + max(5.9, _text_w(value, 2.3) + 2.8) + 4.9 * len(datums)
+            view_w = self.x_low1 - self.x_main0
+            if view_w >= max(34.0, fcf_par_w):
+                x_par = self.x_low1 - fcf_par_w
+                y_par = ly1 + 1.7
+            else:
+                x_par = max(self.x_main0, self.x_low1 - fcf_par_w)
+                y_par = ly1 + 9.0
+            _fcf(sheet, x_par, y_par, "parallelism", value, datums)
+            lead_x = min(max(x_par + 3.0, self.x_main0 + 1.0), self.x_low1 - 1.0)
+            _seg(sheet, (lead_x, y_par), (lead_x, ly1))
+            _arrow(sheet, (lead_x, ly1), (lead_x, y_par), length=2.0, half=0.38)
+            self._m_gdt("parallelism", par.get("tolerance"), list(datums), par.get("targets") or [],
+                        (lead_x, ly1), view="lower")
+        # perpendicularity above the side view (lower-right), preferring the item on datum C (right edge)
+        perps = [t for t in self.mbd_gdt if t.get("characteristic") == "perpendicularity"]
+        if perps and side is not None:
+            c_target = dC.get("target") if dC else None
+            perp = perps[0]
+            for cand in perps:
+                if c_target and c_target in (cand.get("targets") or []):
+                    perp = cand
+                    break
+            datums = tuple(str(x) for x in (perp.get("datums") or []))
+            value = str(perp.get("tolerance"))
+            fcf_perp_w = 5.2 + 0.7 + max(5.9, _text_w(value, 2.3) + 2.8) + 4.9 * len(datums)
+            s_w = self.x_side1 - self.x_side0
+            if s_w >= max(34.0, fcf_perp_w):
+                x_perp = self.x_side1 + 2.0 - fcf_perp_w
+                y_perp = ly1 + 1.7
+            else:
+                x_perp = max(self.x_side0 - 2.0, self.x_side1 + 2.0 - fcf_perp_w)
+                x_perp = max(min(x_perp, COL_RIGHT + 1.0 - fcf_perp_w), OX0 + 1.0)
+                y_perp = ly1 + 9.0
+            _fcf(sheet, x_perp, y_perp, "perpendicularity", value, datums)
+            y_t = ly1 - min(7.0, max(2.5, 0.35 * (ly1 - ly0)))
+            elbow = (self.x_side1 + 2.8, y_t)
+            _seg(sheet, (x_perp, y_perp + 0.6), elbow)
+            _seg(sheet, elbow, (self.x_side1, y_t))
+            _arrow(sheet, (self.x_side1, y_t), elbow, length=2.0, half=0.38)
+            self._m_gdt("perpendicularity", perp.get("tolerance"), list(datums), perp.get("targets") or [],
+                        (self.x_side1, y_t), view="left")
+
+    def _mbd_rotational_top_row(self, mx0: float, mx1: float, my0: float, my1: float, ly0: float, ly1: float,
+                                side: _View | None, W: float) -> None:
+        sheet = self.sheet
+        dA, dB = self._mbd_datum("A"), self._mbd_datum("B")
+        main_target: Any = dA.get("target") if dA else None
+        if not isinstance(main_target, str) or not main_target:
+            bosses = [c for c in self._mbd_by_kind.get("cylinder", []) if c.get("cylinder_kind") == "boss"]
+            main_target = max(bosses, key=lambda c: (float(c.get("length") or 0.0), float(c.get("diameter") or 0.0)))["id"] if bosses else None
+        rv = "Ra1.6"
+        for r in self.mbd_roughness:
+            if r.get("target") == main_target and isinstance(r.get("value"), str) and r["value"]:
+                rv = r["value"]
+                break
+        occupied: list[tuple[float, float]] = []
+        if dA is not None:
+            x_a = mx0 + 0.075 * W
+            _datum(sheet, x_a, my1, "A", 0.0, 1.0, stem=2.1)
+            self._m_datum("A", dA.get("target"), (x_a, my1), view="main")
+            occupied.append((x_a - 3.0, x_a + 3.0))
+        if dB is not None:
+            x_b = mx0 + 0.925 * W
+            _datum(sheet, x_b, my1, "B", 0.0, 1.0, stem=2.1)
+            self._m_datum("B", dB.get("target"), (x_b, my1), view="main")
+            occupied.append((x_b - 3.0, x_b + 3.0))
+        tiny = W < 34.0
+        if not tiny:
+            x_r1 = mx0 + 0.17 * W
+            _roughness(sheet, x_r1, my1, rv, h=3.1, font=2.2)
+            self._m_roughness(rv, main_target, (x_r1, my1), view="main")
+            if W >= 58.0:
+                x_r2 = mx0 + 0.66 * W
+                _roughness(sheet, x_r2, my1, rv, h=3.1, font=2.2)
+                self._m_roughness(rv, main_target, (x_r2, my1), view="main")
+        elif side is not None:
+            scx = (self.x_side0 + self.x_side1) / 2.0
+            scircles = _closed_circles(side.visible)
+            top_y = ly1
+            if scircles:
+                outer = max(scircles, key=lambda c: c[2])
+                top_y = side.map_sheet(outer[0], outer[1])[1] + outer[2] * self.scale
+            _roughness(sheet, scx, top_y, rv, h=3.0, font=2.1)
+            self._m_roughness(rv, main_target, (scx, top_y), view="left")
+
+    def _mbd_rotational_fcf_row(self, mx0: float, W: float, my0: float, ly1: float, main: _View) -> None:
+        sheet = self.sheet
+        y_fcf = ly1 + 10.3
+        cursor_x = mx0 + 0.06 * W
+        runout = self._mbd_gdt_first("runout")
+        conc = self._mbd_gdt_first("concentricity")
+        if runout is not None:
+            datums = tuple(str(d) for d in (runout.get("datums") or []))
+            value = str(runout.get("tolerance"))
+            w = 5.9 + max(5.9, _text_w(value, 2.3) + 2.8) + 4.9 * len(datums)
+            _fcf(sheet, cursor_x, y_fcf, "runout", value, datums)
+            tx = mx0 + 0.24 * W
+            target = (tx, self._edge_y(main.sheet_outline, tx, pick_max=False, default=my0))
+            lead_x = min(max(target[0], cursor_x + 1.5), cursor_x + w - 1.5)
+            _seg(sheet, (lead_x, y_fcf + 5.2), target)
+            _arrow(sheet, target, (lead_x, y_fcf + 5.2), length=2.1, half=0.4)
+            self._m_gdt("runout", runout.get("tolerance"), list(datums), runout.get("targets") or [],
+                        target, view="main")
+            cursor_x += w + 4.0
+        if conc is not None:
+            datums = tuple(str(d) for d in (conc.get("datums") or []))
+            value = str(conc.get("tolerance"))
+            w = 5.9 + max(5.9, _text_w(value, 2.3) + 2.8) + 4.9 * len(datums)
+            _fcf(sheet, cursor_x, y_fcf, "coaxiality", value, datums)
+            tx = mx0 + 0.46 * W
+            target = (tx, self._edge_y(main.sheet_outline, tx, pick_max=False, default=my0))
+            lead_x = min(max(target[0], cursor_x + 1.5), cursor_x + w - 1.5)
+            _seg(sheet, (lead_x, y_fcf + 5.2), target)
+            _arrow(sheet, target, (lead_x, y_fcf + 5.2), length=2.1, half=0.4)
+            self._m_gdt("concentricity", conc.get("tolerance"), list(datums), conc.get("targets") or [],
+                        target, view="main")
+
+    def _view_bounds_of(self, view: _View) -> list[float] | None:
+        xs: list[float] = []
+        ys: list[float] = []
+        for poly in list(view.sheet_outline) + list(view.sheet_hidden):
+            for x, y in poly:
+                xs.append(x)
+                ys.append(y)
+        if not xs:
+            return None
+        return [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+
+    def _record_views(self) -> None:
+        if self.manifest is None:
+            return
+        views: list[dict[str, Any]] = []
+
+        def add(vid: str, label: str, cell: Sequence[float], view: _View | None) -> None:
+            if view is None:
+                return
+            views.append({
+                "id": vid, "label": label, "cell": [round(float(c), 2) for c in cell],
+                "geometry_count": int(len(view.sheet_outline) + len(view.sheet_hidden)),
+                "bbox_on_sheet": self._view_bounds_of(view),
+                "hidden_count": int(len(view.sheet_hidden)),
+            })
+
+        add("main", "主视图", self._cells.get("main", (OX0, self.y_low_top + 1.0, OX1, OY1)), self.main)
+        if self._lower_left is not None and self._lower_right is not None:
+            low_cell = self._cells.get("lower", (OX0, OY0, self.x_side0 - 1.0, self.y_main0 - 1.0))
+            side_cell = self._cells.get("side", (self.x_side0, OY0, OX1, self.y_main0 - 1.0))
+            if self.family == "prismatic":
+                low_id, low_label = ("section", "A—A 剖视图") if self.lower_is_section else ("top", "俯视图")
+            else:
+                low_id, low_label = ("front", "主视图") if not self.lower_is_section else ("section", "A—A 剖视图")
+            add(low_id, low_label, low_cell, self._lower_left)
+            add("left", "左视图", side_cell, self._lower_right)
+        elif self._lower_left is not None:
+            low_cell = self._cells.get("lower", (OX0, OY0, OX1, self.y_main0 - 1.0))
+            add("left", "左视图", low_cell, self._lower_left)
+        add("iso", "轴测图", self._iso_cell, self.iso)
+        self.manifest["views"] = views
+
+    def _finalize_manifest(self) -> None:
+        if self.manifest is None:
+            return
+        self.manifest["sheet"].update({
+            "scale": float(self.scale), "scale_label": self.scale_label,
+            "projection": "first_angle", "unit": "mm",
+            "width": SHEET_W, "height": SHEET_H,
+            "frame": list(FRAME_RECT), "title_block": list(TITLE_BLOCK),
+        })
+        self.manifest["annotations"]["tech_requirements"] = list(self._drawn_tech_items)
+        self.manifest["annotations"]["general_notes"] = {
+            "roughness": "其余 Ra12.5",
+            "linear_tolerance": "GB/T 1804-m",
+            "geometric_tolerance": "GB/T 1184-K",
+            "projection": "第一角画法",
+        }
+        self._record_views()
+
+    # ------------------------------------------------------------------ views & layout
+
+    def _layout(self) -> None:
+        dims, center = self.dims, self.center
+        corners = [
+            (center[0] + sx * dims[0] / 2.0, center[1] + sy * dims[1] / 2.0, center[2] + sz * dims[2] / 2.0)
+            for sx in (-1.0, 1.0) for sy in (-1.0, 1.0) for sz in (-1.0, 1.0)
+        ]
+        wire_cache: list[list[Poly3]] = []
+        if self.family == "prismatic":
+            spec = _FAMILY_FRAMES["prismatic"]
+            main_d, main_u = spec["main"]
+            lower_d, lower_u = spec["lower"]
+            side_d, side_u = spec["side"]
+            self.main = _build_view(self.part, "main", main_d, main_u, center, corners, wire_cache)
+            self.lower = _build_view(self.part, "lower", lower_d, lower_u, center, corners, wire_cache)
+            self.has_section = _apply_section(self.part, self.lower, spec["plane"], spec["keep"])
+            self.lower_is_section = self.has_section
+            self.side = _build_view(self.part, "side", side_d, side_u, center, corners, wire_cache)
+            self.side_in_lower = True
+        else:
+            spec = _ROT_FRAMES[self.axis or "Z"]
+            main_d, main_u = spec["main"]
+            side_d, side_u = spec["side"]
+            self.main = _build_view(self.part, "main", main_d, main_u, center, corners, wire_cache)
+            self.lower = _build_view(self.part, "lower", main_d, main_u, center, corners, wire_cache)
+            self.has_section = _apply_section(self.part, self.lower, spec["plane"], spec["keep"])
+            self.lower_is_section = self.has_section
+            self.side = _build_view(self.part, "side", side_d, side_u, center, corners, wire_cache)
+            self.side_in_lower = self.has_section
+        iso_d, iso_u = _ISO_FRAME
+        self.iso = _build_view(self.part, "iso", iso_d, iso_u, center, corners, wire_cache)
+
+        main, lower, side = self.main, self.lower, self.side
+        m_u0, m_v0, m_u1, m_v1 = main.bounds
+        l_u0, l_v0, l_u1, l_v1 = lower.bounds
+        s_u0, s_v0, s_u1, s_v1 = side.bounds
+
+        upper_anchor = main  # upper view that pairs with lower-left in u
+        lower_left = lower
+        if self.side_in_lower:
+            lower_left = lower
+            lower_right: _View | None = side
+            u0, u1 = min(m_u0, l_u0), max(m_u1, l_u1)
+            lv0, lv1 = min(l_v0, s_v0), max(l_v1, s_v1)
+            side_w = (s_u1 - s_u0)
+            s_u_ref = s_u0
+        else:
+            # rotational without a section: the end view sits lower-left, lower-right stays empty.
+            lower_left = side
+            lower_right = None
+            upper_anchor = main
+            u0, u1 = side.bounds[0], side.bounds[2]
+            lv0, lv1 = side.bounds[1], side.bounds[3]
+            side_w = 0.0
+            s_u_ref = side.bounds[0]
+        self._lower_left = lower_left
+        self._lower_right = lower_right
+        main_h = m_v1 - m_v0
+        lower_h = lv1 - lv0
+        left_w = (u1 - u0) if self.side_in_lower else (m_u1 - m_u0)
+        gap_x = GAP_X if lower_right is not None else 0.0
+
+        avail_w = (OX1 - OX0) - PAD_L - PAD_R
+        avail_h = (OY1 - OY0) - PAD_T - PAD_B
+        factor, label = _SCALES[-1]
+        for candidate, candidate_label in _SCALES:
+            fw = (left_w + side_w) * candidate + gap_x
+            fh = (main_h + lower_h) * candidate + GAP_Y
+            if fw <= avail_w + 1e-6 and fh <= avail_h + 1e-6:
+                factor, label = candidate, candidate_label
+                break
+        self.scale, self.scale_label = factor, label
+        fw = (left_w + side_w) * factor + gap_x
+        fh = (main_h + lower_h) * factor + GAP_Y
+        self.footprint = (fw, fh)
+
+        self.x_main0 = OX0 + PAD_L + max(0.0, (avail_w - fw) / 2.0)
+        y_main_top = OY1 - PAD_T - max(0.0, (avail_h - fh) / 2.0)
+        self.y_main1 = y_main_top
+        self.y_main0 = y_main_top - main_h * factor
+        self.y_low_top = self.y_main0 - GAP_Y
+        self.y_low0 = self.y_low_top - lower_h * factor
+        self.x_side0 = self.x_main0 + left_w * factor + GAP_X
+        self.x_side1 = self.x_side0 + side_w * factor
+
+        main.set_mapper(self.x_main0, self.y_main0, u0, m_v0, factor)
+        if self.side_in_lower:
+            lower.set_mapper(self.x_main0, self.y_low0, u0, lv0, factor)
+            side.set_mapper(self.x_side0, self.y_low0, s_u_ref, lv0, factor)
+            self.x_main1 = self.x_main0 + (m_u1 - u0) * factor
+            self.x_low1 = self.x_main0 + (l_u1 - u0) * factor
+        else:
+            side.set_mapper(self.x_main0, self.y_low0, s_u_ref, lv0, factor)
+            self.x_main1 = self.x_main0 + (m_u1 - m_u0) * factor
+            self.x_low1 = self.x_side1
+            lower.mapper = main.mapper  # unused duplicate
+        if lower_right is not None:
+            self.x_main1_side = self.x_side1; self.x_low1 = self.x_main0 + (l_u1 - u0) * factor
+        self._emit_linework()
+        self._layout_iso()
+        # section hatch slightly denser than the default for readability on A4
+
+    def _emit_linework(self) -> None:
+        sheet = self.sheet
+        cells = {
+            "main": (OX0, self.y_low_top + 1.0, OX1, OY1),
+            "lower": (OX0, OY0, (self.x_side0 - 1.0) if self._lower_right is not None else OX1, self.y_main0 - 1.0),
+            "side": (self.x_side0, OY0, OX1, self.y_main0 - 1.0),
+        }
+        self._cells = dict(cells)
+        for key, view in (("main", self.main), ("lower", self._lower_left), ("side", self._lower_right)):
+            if view is None:
+                continue
+            cell = cells[key]
+            for poly in view.visible:
+                mapped = view.map_polys([poly])[0]
+                for piece in _clip_polyline(mapped, cell):
+                    sheet.outline.append(piece)
+                    view.sheet_outline.append(piece)
+            if not (self.has_section and key == "lower"):
+                # GB sections omit hidden lines (hidden edges behind the cutting plane).
+                for poly in view.hidden:
+                    mapped = view.map_polys([poly])[0]
+                    for piece in _clip_polyline(mapped, cell):
+                        sheet.hidden.append(piece)
+                        view.sheet_hidden.append(piece)
+        if self.has_section and self.lower.rings:
+            mapped_faces: list[list[list[Polyline]]] = []
+            for face in self.lower.rings:
+                mapped_face: list[list[Polyline]] = []
+                for ring in face:
+                    mapped_face.append([self.lower.map_polys([poly])[0] for poly in ring])
+                mapped_faces.append(mapped_face)
+            sheet.hatch.extend(_hatch_faces(mapped_faces, spacing=2.0))
+
+    def _layout_iso(self) -> None:
+        iso = self.iso
+        x0, y0, x1, y1 = ISO_CELL
+        iso_u0, iso_v0, iso_u1, iso_v1 = iso.bounds
+        iso_w, iso_h = iso_u1 - iso_u0, iso_v1 - iso_v0
+        avail_w, avail_h = (x1 - x0) - 10.0, (y1 - y0) - 12.0
+        s_iso = self.scale
+        if iso_w * s_iso > avail_w + 1e-6 or iso_h * s_iso > avail_h + 1e-6:
+            s_iso = _SCALES[-1][0]
+            for candidate, _ in _SCALES:
+                if iso_w * candidate <= avail_w + 1e-6 and iso_h * candidate <= avail_h + 1e-6:
+                    s_iso = candidate
+                    break
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0 - 2.0
+        iso.set_mapper(cx - (iso_u0 + iso_u1) / 2.0 * s_iso, cy - (iso_v0 + iso_v1) / 2.0 * s_iso, 0.0, 0.0, s_iso)
+        cell = (x0, y0, x1, y1 + 4.0)
+        self._iso_cell = cell
+        for poly in iso.visible:
+            mapped = iso.map_polys([poly])[0]
+            for piece in _clip_polyline(mapped, cell):
+                self.sheet.outline.append(piece)
+                iso.sheet_outline.append(piece)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _edge_y(self, polys: Sequence[Polyline], x: float, pick_max: bool = True, window: float = 0.0, default: float | None = None) -> float | None:
+        """Interpolated outline height(s) at sheet x (robust for long 2-point edge segments)."""
+        hits: list[float] = []
+        for poly in polys:
+            for (x1, y1), (x2, y2) in zip(poly, poly[1:]):
+                lo, hi = (x1, x2) if x1 <= x2 else (x2, x1)
+                if lo - window > x or hi + window < x:
+                    continue
+                if abs(x2 - x1) <= 1e-9:
+                    hits.extend((y1, y2))
+                else:
+                    t = min(1.0, max(0.0, (x - x1) / (x2 - x1)))
+                    hits.append(y1 + t * (y2 - y1))
+        if not hits:
+            return default
+        return max(hits) if pick_max else min(hits)
+
+    def _draw_main_centerlines_from_circles(self) -> None:
+        view = self.main
+        sheet = self.sheet
+        circles = _closed_circles(view.visible)
+        mapped = []
+        for (cu, cv, r) in circles:
+            cx, cy = view.map_sheet(cu, cv)
+            mapped.append((cx, cy, r * self.scale))
+        groups: list[tuple[float, float, float, int]] = []  # (cx, cy, rmax, count)
+        for (cx, cy, r_s) in mapped:
+            for index, (gx, gy, gr, count) in enumerate(groups):
+                if math.hypot(cx - gx, cy - gy) <= 0.35:
+                    groups[index] = (gx, gy, max(gr, r_s), count + 1)
+                    break
+            else:
+                groups.append((cx, cy, r_s, 1))
+        long_count = 0
+        short_count = 0
+        for (cx, cy, r_s, _count) in sorted(groups, key=lambda item: item[2], reverse=True):
+            if r_s >= 3.8:
+                if long_count >= 6:
+                    continue
+                long_count += 1
+                ext = r_s + 2.6
+                sheet.center.append([(cx - ext, cy), (cx + ext, cy)])
+                sheet.center.append([(cx, cy - ext), (cx, cy + ext)])
+            elif r_s >= 0.75:
+                if short_count >= 28:
+                    continue
+                short_count += 1
+                ext = r_s + 1.1
+                sheet.center.append([(cx - ext, cy), (cx + ext, cy)])
+                sheet.center.append([(cx, cy - ext), (cx, cy + ext)])
+
+    # ------------------------------------------------------------------ compose
+
+    def compose(self) -> None:
+        self._layout()
+        self._draw_frame_skeleton()
+        self._draw_general_roughness()
+        self._draw_title_block()
+        self._draw_tech_requirements()
+        if self.family == "prismatic":
+            self._annotate_prismatic()
+        else:
+            self._annotate_rotational()
+        if self.manifest is not None:
+            self._finalize_manifest()
+
+    # ------------------------------------------------------------------ frame, footer, general Ra
+
+    def _draw_frame_skeleton(self) -> None:
+        sheet = self.sheet
+        _rect(sheet, *TRIM_RECT)
+        _rect(sheet, *FRAME_RECT)
+        # footer inside the frame, bottom-left
+        sheet.add_text(FOOTER_TEXT, FRAME_RECT[0] + 2.0, FRAME_RECT[1] + 1.2, 1.75, anchor="left", muted=True)
+
+    def _draw_general_roughness(self) -> None:
+        sheet = self.sheet
+        x, y = GENERAL_RA_POS
+        label = "其余 Ra12.5"
+        font = 2.55
+        h = 3.3
+        w_label = _text_w(label, font)
+        tick_w = 0.62 * h + 0.9
+        start = x - (tick_w + 0.7 + w_label)
+        tip = (start, y - 0.62 * h)
+        long_end = (tip[0] + 0.5 * h, tip[1] + 0.866 * h)
+        short_end = (tip[0] - 0.29 * h, tip[1] + 0.5 * h)
+        _seg(sheet, tip, long_end)
+        _seg(sheet, tip, short_end)
+        _seg(sheet, short_end, (tip[0] + 0.289 * h, tip[1] + 0.5 * h))
+        sheet.add_text(label, start + tick_w + 0.7, y, font, anchor="left")
+
+    # ------------------------------------------------------------------ title block
+
+    def _draw_title_block(self) -> None:
+        sheet = self.sheet
+        x0, y0, x1, y1 = TITLE_BLOCK
+        c0, c1, c2, c3, c4, c5, c6 = x0, x0 + 13.0, x0 + 65.0, x0 + 77.0, x0 + 100.0, x0 + 111.0, x1
+        rows = [y1 - i * 8.8 for i in range(6)]  # r0 (top) .. r5 (bottom = y0)
+
+        _rect(sheet, x0, y0, x1, y1)
+        for y in rows[1:-1]:
+            _seg(sheet, (x0, y), (x1, y))
+
+        def vline(x: float, row_top_index: int, row_bottom_index: int) -> None:
+            _seg(sheet, (x, rows[row_bottom_index]), (x, rows[row_top_index]))
+
+        def label_cell(xa: float, xb: float, top: float, bottom: float, text: str) -> None:
+            sheet.add_text(text, (xa + xb) / 2.0, (top + bottom) / 2.0, 2.15, anchor="center", muted=True)
+
+        def value_cell(xa: float, xb: float, top: float, bottom: float, text: str, *, preferred: float = 2.6, bold: bool = False, muted: bool = False) -> None:
+            cy = (top + bottom) / 2.0
+            h = _fit_font(text, (xb - xa) - 2.4, preferred, 1.35)
+            sheet.add_text(text, (xa + xb) / 2.0, cy, h, anchor="center", bold=bold, muted=muted)
+
+        # Row 1: 零件名称 | value | 图号 | value (span c3..c6)
+        vline(c1, 0, 1); vline(c2, 0, 1); vline(c3, 0, 1)
+        label_cell(c0, c1, rows[0], rows[1], "零件名称")
+        name_top, name_bottom = rows[0], rows[1]
+        if self.display_zh != self.raw_label:
+            h_zh = _fit_font(self.display_zh, (c2 - c1) - 2.4, 3.3, 1.6)
+            sheet.add_text(self.display_zh, (c1 + c2) / 2.0, (rows[0] + rows[1]) / 2.0 + 1.55, h_zh, anchor="center", bold=True)
+            h_raw = _fit_font(self.raw_label, (c2 - c1) - 2.4, 1.5, 1.0)
+            sheet.add_text(self.raw_label, (c1 + c2) / 2.0, (rows[0] + rows[1]) / 2.0 - 2.25, h_raw, anchor="center", muted=True)
+        else:
+            h_zh = _fit_font(self.display_zh, (c2 - c1) - 2.4, 3.2, 1.5)
+            sheet.add_text(self.display_zh, (c1 + c2) / 2.0, (rows[0] + rows[1]) / 2.0, h_zh, anchor="center", bold=True)
+        label_cell(c2, c3, rows[0], rows[1], "图号")
+        rev_text = f"版本 {self.revision}"
+        rev_w = _text_w(rev_text, 1.7)
+        no_x1 = c6 - rev_w - 2.6
+        no_text = self.drawing_number
+        h_no = _fit_font(no_text, (no_x1 - c3) - 1.6, 2.5, 1.35)
+        sheet.add_text(no_text, (c3 + no_x1) / 2.0, (rows[0] + rows[1]) / 2.0, h_no, anchor="center")
+        sheet.add_text(rev_text, c6 - 1.8, (rows[0] + rows[1]) / 2.0, 1.7, anchor="right", muted=True)
+
+        # Row 2: 材料 | value (2 lines) | 比例 | value | 数量 | value
+        vline(c1, 1, 2); vline(c2, 1, 2); vline(c3, 1, 2); vline(c4, 1, 2); vline(c5, 1, 2)
+        label_cell(c0, c1, rows[1], rows[2], "材料")
+        mat_name = str(self.material.get("name") or "")
+        mat_std = str(self.material.get("standard") or "")
+        cy_mat = (rows[1] + rows[2]) / 2.0
+        h_name = _fit_font(mat_name, (c2 - c1) - 2.4, 2.45, 1.5)
+        if mat_std:
+            sheet.add_text(mat_name, (c1 + c2) / 2.0, cy_mat + 1.5, h_name, anchor="center", bold=True)
+            h_std = _fit_font(mat_std, (c2 - c1) - 2.4, 1.65, 1.0)
+            sheet.add_text(mat_std, (c1 + c2) / 2.0, cy_mat - 2.0, h_std, anchor="center", muted=True)
+        else:
+            sheet.add_text(mat_name, (c1 + c2) / 2.0, cy_mat, h_name, anchor="center", bold=True)
+        label_cell(c2, c3, rows[1], rows[2], "比例")
+        value_cell(c3, c4, rows[1], rows[2], self.scale_label, preferred=2.6)
+        label_cell(c4, c5, rows[1], rows[2], "数量")
+        value_cell(c5, c6, rows[1], rows[2], "1", preferred=2.6)
+
+        # Row 3: 设计 | value | 审核 | — | 日期 | value
+        vline(c1, 2, 3); vline(c2, 2, 3); vline(c3, 2, 3); vline(c4, 2, 3); vline(c5, 2, 3)
+        label_cell(c0, c1, rows[2], rows[3], "设计")
+        value_cell(c1, c2, rows[2], rows[3], "Virtual Path AI-Fab", preferred=2.4)
+        label_cell(c2, c3, rows[2], rows[3], "审核")
+        value_cell(c3, c4, rows[2], rows[3], "—", preferred=2.6)
+        label_cell(c4, c5, rows[2], rows[3], "日期")
+        value_cell(c5, c6, rows[2], rows[3], self.date_str, preferred=2.15)
+
+        # Row 4: 绘图 | value | 批准 | — | 页次 | 共 1 张 第 1 张
+        vline(c1, 3, 4); vline(c2, 3, 4); vline(c3, 3, 4); vline(c4, 3, 4); vline(c5, 3, 4)
+        label_cell(c0, c1, rows[3], rows[4], "绘图")
+        value_cell(c1, c2, rows[3], rows[4], "Virtual Path AI-Fab", preferred=2.4)
+        label_cell(c2, c3, rows[3], rows[4], "批准")
+        value_cell(c3, c4, rows[3], rows[4], "—", preferred=2.6)
+        label_cell(c4, c5, rows[3], rows[4], "页次")
+        value_cell(c5, c6, rows[3], rows[4], "共 1 张 第 1 张", preferred=1.95)
+
+        # Row 5: 投影 | symbol + 第一角画法 | 重量 | value | 单位 | mm
+        vline(c1, 4, 5); vline(c2, 4, 5); vline(c3, 4, 5); vline(c4, 4, 5); vline(c5, 4, 5)
+        label_cell(c0, c1, rows[4], rows[5], "投影")
+        cy5 = (rows[4] + rows[5]) / 2.0
+        self._draw_projection_symbol(c1 + 5.2, cy5)
+        proj_text = "第一角画法"
+        h_proj = _fit_font(proj_text, (c2 - c1) - 15.5, 2.45, 1.6)
+        sheet.add_text(proj_text, c1 + 12.3, cy5, h_proj, anchor="left")
+        label_cell(c2, c3, rows[4], rows[5], "重量")
+        mass_text = f"{self.mass_kg:.2f} kg" if self.mass_kg is not None and self.mass_kg >= 0.1 else (
+            f"{self.mass_kg:.3f} kg" if self.mass_kg is not None else "—"
+        )
+        value_cell(c3, c4, rows[4], rows[5], mass_text, preferred=2.45)
+        label_cell(c4, c5, rows[4], rows[5], "单位")
+        value_cell(c5, c6, rows[4], rows[5], "mm", preferred=2.6)
+
+        if self.manifest is not None:
+            self.manifest["annotations"]["title_block"] = {
+                "part_name": self.raw_label,
+                "drawing_number": self.drawing_number,
+                "revision": self.revision,
+                "material": mat_name,
+                "scale": self.scale_label,
+                "quantity": 1,
+                "mass_kg": round(self.mass_kg, 3) if self.mass_kg is not None else None,
+                "date": self.date_str,
+                "projection": "first_angle",
+                "unit": "mm",
+                "design": "Virtual Path AI-Fab",
+            }
+
+    def _draw_projection_symbol(self, cx: float, cy: float) -> None:
+        """First-angle symbol: frustum (large end left) + concentric circles on the right."""
+        sheet = self.sheet
+        top1, bot1 = cy + 3.0, cy - 3.0     # large end (left)
+        top2, bot2 = cy + 1.5, cy - 1.5     # small end (right)
+        x_left, x_right = cx - 5.2, cx - 0.8
+        _poly_segs(sheet, [(x_left, top1), (x_right, top2), (x_right, bot2), (x_left, bot1)], closed=True)
+        _seg(sheet, (x_left - 0.7, cy), (cx + 5.0, cy))
+        circ_cx = cx + 2.2
+        sheet.dim_lines.extend(zip(_circle_pts(circ_cx, cy, 3.0, 28), _circle_pts(circ_cx, cy, 3.0, 28)[1:]))
+        sheet.dim_lines.extend(zip(_circle_pts(circ_cx, cy, 1.5, 24), _circle_pts(circ_cx, cy, 1.5, 24)[1:]))
+        # vertical centreline of the circles
+        sheet.center.append([(circ_cx, cy - 3.8), (circ_cx, cy + 3.8)])
+
+    # ------------------------------------------------------------------ technical requirements
+
+    def _requirement_items(self) -> list[str]:
+        material = self.material
+        mat_line = f"材料：{material.get('name')}（{material.get('standard')}）；{material.get('heat_treatment')}"
+        hardness = str(material.get("hardness") or "").strip()
+        if hardness and hardness not in ("—", "-", "不适用", "N/A"):
+            mat_line += f"；硬度 {hardness}"
+        mat_line += "。"
+        family_line = (
+            "各轴颈及内孔对基准 A-B 的圆跳动/同轴度应符合图样要求。"
+            if self.family == "rotational"
+            else "以底面 A 为基准加工，未注垂直度、平行度按 GB/T 1184-K 执行。"
+        )
+        last = "零件加工后应清洗干净，防锈包装"
+        if self.mass_kg is not None:
+            last += f"；重量约 {self.mass_kg:.2f} kg。"
+        else:
+            last += "。"
+        return [
+            mat_line,
+            "未注圆角半径 R2，未注倒角 C1（锐边倒钝、去毛刺）。",
+            "未注尺寸公差按 GB/T 1804-m；未注几何公差按 GB/T 1184-K。",
+            f"表面处理：{material.get('surface_treatment')}；表面不得有划伤、锈蚀、毛刺。",
+            family_line,
+            last,
+        ]
+
+    def _draw_tech_requirements(self) -> None:
+        sheet = self.sheet
+        x0, y0, x1, y1 = TECH_BLOCK
+        _rect(sheet, x0, y0, x1, y1)
+        heading_h = 3.2
+        sheet.add_text("技术要求", x0 + 4.5, y1 - 5.0, heading_h, anchor="left", bold=True)
+        items = self._requirement_items()
+        number_x = x0 + 4.5
+        text_x = x0 + 10.2
+        max_w = (x1 - 4.0) - text_x
+        top = y1 - 10.6
+        bottom = y0 + 2.6
+        chosen: tuple[float, float, list[list[str]]] | None = None
+        for font, line_h in ((2.3, 4.05), (2.1, 3.7), (1.95, 3.4), (1.8, 3.15)):
+            wrapped = [_wrap_text(item, font, max_w) for item in items]
+            total = sum(len(lines) for lines in wrapped)
+            if top - (total - 1) * line_h - font / 2.0 >= bottom:
+                chosen = (font, line_h, wrapped)
+                break
+        if chosen is None:
+            font, line_h = 1.8, 3.15
+            wrapped = [_wrap_text(item, font, max_w) for item in items]
+            chosen = (font, line_h, wrapped)
+        font, line_h, wrapped = chosen
+        y_cursor = top
+        drawn_items: list[str] = []
+        for index, lines in enumerate(wrapped):
+            if y_cursor - font / 2.0 < bottom - 0.2:
+                break
+            sheet.add_text(f"{index + 1}.", number_x, y_cursor, font, anchor="left")
+            drawn_items.append(items[index])
+            for line in lines:
+                if y_cursor - font / 2.0 < bottom - 0.6:
+                    break
+                sheet.add_text(line, text_x, y_cursor, font, anchor="left")
+                y_cursor -= line_h
+        self._drawn_tech_items = drawn_items
+        if self.manifest is not None:
+            self.manifest["annotations"]["tech_requirements"] = list(drawn_items)
+
+    # ------------------------------------------------------------------ view labels
+
+    def _draw_view_labels(self) -> None:
+        sheet = self.sheet
+        if self.family == "prismatic":
+            _view_label(sheet, self.x_main0, self.y_main1 + 2.9, "主视图", "MAIN VIEW")
+        else:
+            _view_label(sheet, self.x_main0, self.y_main1 + 11.9, "主视图", "MAIN VIEW")
+        if self.lower_is_section and self.side_in_lower:
+            _view_label(sheet, self.x_main0, self.y_low_top + 2.9, "A—A", "剖视图")
+        elif self.family == "rotational" and not self.side_in_lower:
+            _view_label(sheet, self.x_main0, self.y_low_top + 2.9, "左视图", "LEFT VIEW")
+        else:
+            _view_label(sheet, self.x_main0, self.y_low_top + 2.9, "俯视图", "ELEVATION")
+        if self._lower_right is not None:
+            if self.family == "rotational":
+                _view_label(sheet, self.x_side0, self.y_low_top + 4.9, "左视图", "LEFT VIEW")
+            else:
+                _view_label(sheet, self.x_side0, self.y_low_top + 2.9, "左视图", "LEFT VIEW")
+        _view_label(sheet, ISO_CELL[0] + 1.5, 192.0, "轴测图", "ISOMETRIC")
+
+    # ------------------------------------------------------------------ prismatic annotations
+
+    def _annotate_prismatic(self) -> None:
+        sheet = self.sheet
+        feat = self.feat
+        X, Y, Z = self.dims
+        mx0, mx1, my0, my1 = self.x_main0, self.x_main1, self.y_main0, self.y_main1
+        lx1 = self.x_low1
+        ly0, ly1 = self.y_low0, self.y_low_top
+        lower = self._lower_left
+        side = self._lower_right
+        self._draw_view_labels()
+
+        # --- overall dimensions (三向总体尺寸 with GB/T 1804-m tolerances)
+        _h_dim(sheet, mx0, lx1, ly0, ly0 - 6.4, _tol_text(X), font=2.6)
+        _v_dim(sheet, my0, my1, mx0, mx0 - 8.6, _tol_text(Y), font=2.6)
+        _v_dim(sheet, ly0, ly1, mx0, mx0 - 8.6, _tol_text(Z), font=2.6)
+        if self.manifest is not None:
+            self._mbd_record_overall_prismatic(mx0, mx1, my0, my1, ly0, ly1, lx1)
+            self._mbd_thickness_dim(lx1, ly0)
+
+        # --- centerlines (plan + side circles)
+        self._draw_main_centerlines_from_circles()
+        if side is not None:
+            self._side_centerlines(side)
+
+        # --- PCD pitch circle on the plan
+        pcd = feat.get("pcd")
+        if pcd and self.main is not None:
+            cx, cy = self.main.map_sheet(0.0, 0.0)
+            r_s = pcd / 2.0 * self.scale
+            if r_s >= 2.0:
+                sheet.center.append(_circle_pts(cx, cy, r_s, 64))
+
+        my_cx = (mx0 + mx1) / 2.0
+        my_cy = (my0 + my1) / 2.0
+        main_circles = _closed_circles(self.main.visible) if self.main is not None else []
+
+        def main_circle_sheet() -> list[tuple[float, float, float]]:
+            return [(*self.main.map_sheet(cu, cv), r * self.scale) for (cu, cv, r) in main_circles]
+
+        def main_world(x: float, y: float) -> Vec2:
+            return self.main.map_sheet(x - self.center[0], y - self.center[1])
+
+        # --- callout stack to the right of the main view (upper-right free area)
+        stack_right = COL_RIGHT
+        stack_top = min(OY1 - 4.0, my1 + 21.0)
+        stack_bottom = ly1 + 10.0
+        cursor = stack_top
+        bore = feat.get("bore_d")
+        holes = feat.get("holes") or []
+
+        def next_item_height(n_lines: int) -> float:
+            return 3.65 * n_lines + 1.6
+
+        def push_text(target: Vec2, lines: Sequence[str], font: float = 2.35) -> bool:
+            nonlocal cursor
+            width = max(_text_w(line, font) for line in lines)
+            x_start = stack_right - width
+            block_h = next_item_height(len(lines))
+            if cursor - block_h < stack_bottom or x_start < mx1 + 5.0:
+                return False
+            y_first = cursor - 1.7
+            elbow_x = max(x_start - 4.0, mx1 + 2.8)
+            _leader(sheet, target, (elbow_x, y_first), x_start, y_first, lines, font=font, anchor="left")
+            cursor -= block_h + 1.1
+            return True
+
+        def push_fcf(target: Vec2, kind: str, value: str, datums: Sequence[str]) -> bool:
+            nonlocal cursor
+            sym_w = 5.2 + 0.7
+            val_w = max(sym_w, _text_w(value, 2.3) + 2.8)
+            width = sym_w + val_w + 4.9 * len(datums)
+            x_start = stack_right - width
+            if cursor - 5.2 < stack_bottom or x_start < mx1 + 5.0:
+                return False
+            y_bottom = cursor - 5.2
+            _fcf(sheet, x_start, y_bottom, kind, value, datums)
+            mid_y = y_bottom + 2.6
+            elbow_x = max(x_start - 4.0, mx1 + 2.8)
+            _seg(sheet, target, (elbow_x, mid_y))
+            _seg(sheet, (elbow_x, mid_y), (x_start, mid_y))
+            _arrow(sheet, target, (elbow_x, mid_y), length=2.2, half=0.4)
+            cursor -= 5.2 + 1.4
+            return True
+
+        circles_sheet = main_circle_sheet()
+
+        # side-view circles (e.g. bearing housing) -------------------------------------------------
+        side_circles_sheet = [(*side.map_sheet(cu, cv), r * self.scale) for (cu, cv, r) in _closed_circles(side.visible)] if side is not None else []
+        side_scx = (self.x_side0 + self.x_side1) / 2.0
+        side_scy = (ly0 + ly1) / 2.0
+        bore_on_side: tuple[float, float, float] | None = None
+        if bore and side_circles_sheet:
+            errs = [abs(2.0 * r - bore * self.scale) for (_, _, r) in side_circles_sheet]
+            idx = min(range(len(errs)), key=lambda i: errs[i])
+            if errs[idx] <= max(1.2, 0.12 * bore * self.scale):
+                bore_on_side = side_circles_sheet[idx]
+
+        bore_circle: tuple[float, float, float] | None = None
+        if bore and circles_sheet:
+            errs = [abs(2.0 * r - bore * self.scale) for (_, _, r) in circles_sheet]
+            idx = min(range(len(errs)), key=lambda i: errs[i])
+            if errs[idx] <= max(1.2, 0.12 * bore * self.scale):
+                bore_circle = circles_sheet[idx]
+
+        # 1-3) position FCF + bore / hole-group callouts
+        if self.manifest is None:
+            # legacy PARAMS-driven path (direct export_engineering_drawing calls without MBD)
+            first_group = holes[0] if holes else None
+            if self.has_params and first_group is not None:
+                target = self._hole_target(first_group, "plan")
+                if target is not None:
+                    push_fcf(target, "position", "Ø0.2", ("A", "B", "C"))
+
+            if bore:
+                bore_text = f"Ø{_fmt_plain(bore)} 通孔"
+                if bore_on_side is not None and bore_circle is None:
+                    # bore axis lies in the plan plane (e.g. bearing housing): callout beside the side view
+                    bcx, bcy, br = bore_on_side
+                    target = (bcx + br * math.cos(math.radians(-35.0)), bcy + br * math.sin(math.radians(-35.0)))
+                    room = OX1 - self.x_side1
+                    if room >= 20.0:
+                        tx = self.x_side1 + 4.5
+                        ty = bcy + 0.32 * (ly1 - ly0)
+                        _leader(sheet, target, (tx - 3.5, ty), tx, ty, [bore_text], font=2.35)
+                    else:
+                        tx = max(self.x_side0, min(side_scx - 9.0, COL_RIGHT - _text_w(bore_text, 2.35)))
+                        ty = ly0 - 5.2
+                        elbow = (tx - 3.5, ty)
+                        _leader(sheet, target, elbow, tx, ty, [bore_text], font=2.35)
+                else:
+                    if bore_circle is not None:
+                        bcx, bcy, br = bore_circle
+                    else:
+                        bcx, bcy, br = my_cx, my_cy, bore / 2.0 * self.scale
+                    target = (bcx + br * math.cos(math.radians(32.0)), bcy + br * math.sin(math.radians(32.0)))
+                    push_text(target, [bore_text, "孔壁 Ra3.2"])
+
+            for group in holes:
+                target = self._hole_target(group, "plan")
+                if target is None:
+                    continue
+                lines = self._hole_callout_lines(group) + ["孔壁 Ra3.2"]
+                push_text(target, lines)
+        else:
+            # MBD-driven path: callouts, locating info and roughness bound to B-rep hole groups
+            plan = self._mbd_prismatic_plan(circles_sheet, side_circles_sheet)
+            pos_item = self._mbd_gdt_first("position")
+            if pos_item is not None:
+                pos_gid = (pos_item.get("targets") or [None])[0]
+                pos_plan = next((p for p in plan if p["group"].get("id") == pos_gid), None)
+                target = pos_plan.get("target") if pos_plan is not None else None
+                if target is not None:
+                    datums = tuple(str(d) for d in (pos_item.get("datums") or []))
+                    if push_fcf(target, "position", str(pos_item.get("tolerance")), datums):
+                        self._m_gdt("position", pos_item.get("tolerance"), list(datums),
+                                    pos_item.get("targets") or [], target, view="main")
+            for item in plan:
+                target = item.get("target")
+                if target is None:
+                    continue
+                if not push_text(target, item["lines"]):
+                    continue
+                g = item["group"]
+                gid = g["id"]
+                view = item.get("view", "main")
+                targets = [gid] + [h for h in (g.get("hole_ids") or []) if isinstance(h, str)]
+                self._m_dim("hole_group", targets, item["header"],
+                            value=float(g.get("diameter") or 0.0), group_id=gid,
+                            anchor_sheet=target, view=view)
+                for spec in item["locating"]:
+                    self._m_dim("hole_position", spec["targets"], spec["text"], axis=spec.get("axis"),
+                                value=spec["value"], group_id=gid, value_type=spec["value_type"],
+                                anchor_sheet=target, view=view)
+                if item.get("roughness"):
+                    self._m_roughness(item["roughness"], gid, target, view=view)
+
+        # 4) fins (heat sink)
+        fins = feat.get("fins")
+        if fins:
+            count, thick, height = fins
+            target = (mx0 + 0.60 * (mx1 - mx0), my1)
+            head = f"{count}×鳍片 厚{_fmt_plain(thick)} 高{_fmt_plain(height)} 均布"
+            push_text(target, [head])
+
+        # 5) housing (bearing block)
+        bearing = feat.get("bearing")
+        if bearing and side_circles_sheet:
+            od = bearing.get("od")
+            target = None
+            if od:
+                errs = [abs(2.0 * r - od * self.scale) for (_, _, r) in side_circles_sheet]
+                idx = min(range(len(errs)), key=lambda i: errs[i])
+                if errs[idx] <= max(1.5, 0.15 * od * self.scale):
+                    ocx, ocy, orr = side_circles_sheet[idx]
+                    target = (ocx + orr * math.cos(math.radians(35.0)), ocy + orr * math.sin(math.radians(35.0)))
+                    text = f"Ø{_fmt_plain(od)} 轴壳" + (f" 长{_fmt_plain(bearing['len'])}" if bearing.get("len") else "")
+                    room = OX1 - self.x_side1
+                    if room >= 20.0:
+                        tx = self.x_side1 + 4.5
+                        ty = ocy + 0.62 * (ly1 - ly0) if (ly1 - ly0) > 12 else ocy
+                        _leader(sheet, target, (tx - 3.5, ty), tx, ty, [text], font=2.3)
+                    else:
+                        push_text(target, [text])
+
+        # --- datums & GD&T on the lower views ------------------------------------------------
+        if self.manifest is not None:
+            self._mbd_prismatic_datums_gdt(side=side, mx0=mx0, mx1=mx1, my0=my0, my1=my1, ly0=ly0, ly1=ly1)
+        elif self.has_params:
+            # Datum A on the base face (bottom edge of the left elevation, lower-right view)
+            if side is not None:
+                sw = self.x_side1 - self.x_side0
+                x_d = self.x_side0 + 0.17 * sw
+                _datum(sheet, x_d, ly0, "A", 0.0, -1.0, stem=2.0)
+                fcf_w = 5.2 + 0.7 + max(5.9, _text_w("0.05", 2.3) + 2.8)
+                x_fcf = min(self.x_side1 + 2.0, COL_RIGHT + 1.0) - fcf_w
+                x_fcf = max(x_fcf, x_d + 2.4 + 1.6)
+                y_fcf = ly0 - 9.9
+                _fcf(sheet, x_fcf, y_fcf, "flatness", "0.05")
+                lead_x = min(max(x_fcf + 2.6, self.x_side0 + 1.0), self.x_side1 - 1.0)
+                _seg(sheet, (lead_x, y_fcf + 5.2), (lead_x, ly0))
+                _arrow(sheet, (lead_x, ly0), (lead_x, y_fcf + 5.2), length=2.0, half=0.38)
+            # Datum B on the right side face, datum C on the front face (plan edges)
+            _datum(sheet, mx1, my0 + 0.30 * (my1 - my0), "B", 1.0, 0.0, stem=2.0)
+            _datum(sheet, mx0 + 0.22 * (mx1 - mx0), my0, "C", 0.0, -1.0, stem=2.0)
+            # Parallelism of the top face w.r.t. A (above the lower-left view)
+            fcf_par_w = 5.2 + 0.7 + max(5.9, _text_w("0.05", 2.3) + 2.8) + 4.9
+            view_w = self.x_low1 - self.x_main0
+            if view_w >= 34.0:
+                x_par = self.x_low1 - fcf_par_w
+                y_par = ly1 + 1.7
+                _fcf(sheet, x_par, y_par, "parallelism", "0.05", ("A",))
+                lead_x = min(max(x_par + 3.0, self.x_main0 + 1.0), self.x_low1 - 1.0)
+                _seg(sheet, (lead_x, y_par), (lead_x, ly1))
+                _arrow(sheet, (lead_x, ly1), (lead_x, y_par), length=2.0, half=0.38)
+            else:
+                x_par = max(self.x_main0, self.x_low1 - fcf_par_w)
+                y_par = ly1 + 9.0
+                _fcf(sheet, x_par, y_par, "parallelism", "0.05", ("A",))
+                lead_x = min(max(self.x_low1 - 3.0, self.x_main0 + 1.0), self.x_low1 - 1.0)
+                _seg(sheet, (lead_x, y_par), (lead_x, ly1))
+                _arrow(sheet, (lead_x, ly1), (lead_x, y_par), length=2.0, half=0.38)
+            # Perpendicularity of the side face w.r.t. A (above the side view, lower-right)
+            if side is not None:
+                fcf_perp_w = fcf_par_w
+                s_w = self.x_side1 - self.x_side0
+                if s_w >= 34.0:
+                    x_perp = self.x_side1 + 2.0 - fcf_perp_w
+                    y_perp = ly1 + 1.7
+                else:
+                    x_perp = max(self.x_side0 - 2.0, self.x_side1 + 2.0 - fcf_perp_w)
+                    y_perp = ly1 + 9.0
+                _fcf(sheet, x_perp, y_perp, "perpendicularity", "0.05", ("A",))
+                y_t = ly1 - min(7.0, max(2.5, 0.35 * (ly1 - ly0)))
+                elbow = (self.x_side1 + 2.8, y_t)
+                _seg(sheet, (x_perp, y_perp + 0.6), elbow)
+                _seg(sheet, elbow, (self.x_side1, y_t))
+                _arrow(sheet, (self.x_side1, y_t), elbow, length=2.0, half=0.38)
+
+        # --- roughness (prismatic: hole walls Ra3.2 in the callouts, main faces Ra3.2 / Ra6.3)
+        self._prismatic_roughness()
+
+    def _side_centerlines(self, side: _View) -> None:
+        sheet = self.sheet
+        circles = _closed_circles(side.visible)
+        groups: list[tuple[float, float, float]] = []
+        for (cu, cv, r) in circles:
+            cx, cy = side.map_sheet(cu, cv)
+            r_s = r * self.scale
+            for index, (gx, gy, gr) in enumerate(groups):
+                if math.hypot(cx - gx, cy - gy) <= 0.35:
+                    groups[index] = (gx, gy, max(gr, r_s))
+                    break
+            else:
+                groups.append((cx, cy, r_s))
+        long_count = 0
+        for (cx, cy, r_s) in sorted(groups, key=lambda item: item[2], reverse=True):
+            if r_s >= 3.8:
+                if long_count >= 3:
+                    continue
+                long_count += 1
+                ext = r_s + 2.6
+                sheet.center.append([(cx - ext, cy), (cx + ext, cy)])
+                sheet.center.append([(cx, cy - ext), (cx, cy + ext)])
+            elif r_s >= 0.75:
+                ext = r_s + 1.1
+                sheet.center.append([(cx - ext, cy), (cx + ext, cy)])
+                sheet.center.append([(cx, cy - ext), (cx, cy + ext)])
+
+    def _hole_target(self, group: dict[str, Any], where: str) -> Vec2 | None:
+        """Sheet point (on the plan view) for a hole group leader."""
+        if self.main is None:
+            return None
+        circles = [(*self.main.map_sheet(cu, cv), r * self.scale) for (cu, cv, r) in _closed_circles(self.main.visible)]
+        bore = self.feat.get("bore_d")
+
+        def c2s(x: float, y: float) -> Vec2:
+            return self.main.map_sheet(x - self.center[0], y - self.center[1])
+
+        pcd = group.get("pcd")
+        count = group["count"]
+        if pcd:
+            radius = pcd / 2.0
+            angle = math.radians(45.0)
+            return c2s(radius * math.cos(angle), radius * math.sin(angle))
+        if group["prefix"] == "corner":
+            size = self.feat.get("size")
+            inset = group.get("inset")
+            if size and inset and inset < size / 2.0:
+                return c2s(size / 2.0 - inset, size / 2.0 - inset)
+        # detected circles: prefer circles matching the hole size, excluding the bore
+        target_d = group.get("nominal_d")
+        candidates: list[tuple[float, float, float]] = []
+        for (cx, cy, r_s) in circles:
+            if bore and abs(2.0 * r_s - bore * self.scale) <= max(1.0, 0.1 * bore * self.scale):
+                continue
+            if target_d and abs(2.0 * r_s - target_d * self.scale) > max(1.6, 0.3 * target_d * self.scale):
+                continue
+            candidates.append((cx, cy, r_s))
+        if not candidates and circles:
+            candidates = [c for c in circles if not (bore and abs(2.0 * c[2] - bore * self.scale) <= max(1.0, 0.1 * bore * self.scale))]
+        if candidates:
+            # the top-right-most hole (same hole the position frame points at)
+            cx, cy, r_s = max(candidates, key=lambda c: c[0] + c[1])
+            return (cx + r_s * math.cos(math.radians(40.0)), cy + r_s * math.sin(math.radians(40.0)))
+        # last resort: parametric position
+        base_l = self.feat.get("base_length")
+        base_w = self.feat.get("base_width")
+        inset = group.get("inset") or self.feat.get("hole_inset")
+        if base_l and base_w and inset:
+            return c2s(base_l / 2.0 - inset, base_w / 2.0 - inset)
+        if count:
+            return c2s(self.dims[0] * 0.22, self.dims[1] * 0.22)
+        return None
+
+    def _hole_callout_lines(self, group: dict[str, Any]) -> list[str]:
+        count = group["count"]
+        head = self._param_group_header(group)
+        lines = [head]
+        pcd = group.get("pcd")
+        size = self.feat.get("size")
+        inset = group.get("inset")
+        base_length = self.feat.get("base_length")
+        if pcd:
+            lines.append(f"分度圆 Ø{_fmt_plain(pcd)} 均布")
+        elif group["prefix"] == "corner" and size and inset and inset < size / 2.0:
+            pitch = size - 2.0 * inset
+            lines.append(f"孔距 {_fmt_plain(pitch)}×{_fmt_plain(pitch)}")
+        elif base_length and inset and 0 < inset < base_length / 2.0 and count >= 2:
+            pitch = base_length - 2.0 * inset
+            lines.append(f"孔距 {_fmt_plain(pitch)}")
+        elif count >= 3:
+            lines[0] = head + " 均布"
+        return lines
+
+    def _prismatic_roughness(self) -> None:
+        """Ra ticks on the lower views: Ra3.2 on the machined top face, Ra6.3 on the side face (rotated tick)."""
+        sheet = self.sheet
+        mx0 = self.x_main0
+        lx1 = self.x_low1
+        ly0, ly1 = self.y_low0, self.y_low_top
+        # Ra3.2 tick on the top edge of the main view (machined main face, clear of the label at left).
+        main_w = self.x_main1 - mx0
+        tick_x = min(max(mx0 + 0.72 * main_w, mx0 + 23.0), self.x_main1 - 1.0)
+        tick_y = self._edge_y(self.main.sheet_outline, tick_x, pick_max=True, default=self.y_main1)
+        if main_w >= 8.0 and tick_y is not None:
+            _roughness(sheet, tick_x, tick_y, "Ra3.2", h=3.1, font=2.2)
+            if self.manifest is not None:
+                top_id = self._mbd_top_plane_id()
+                if top_id:
+                    self._m_roughness("Ra3.2", top_id, (tick_x, tick_y), view="main")
+        # Ra6.3 rotated tick on the left edge of the left elevation (vertical side face), extending
+        # into the GAP_X column between the two lower views.
+        if self._lower_right is not None:
+            side_h = ly1 - ly0
+            tick_pos = (self.x_side0, ly0 + 0.55 * side_h)
+            _roughness(sheet, tick_pos[0], tick_pos[1], "Ra6.3", h=3.0, angle=90.0, font=2.1)
+            if self.manifest is not None:
+                side_id = self._mbd_side_plane_id()
+                if side_id:
+                    self._m_roughness("Ra6.3", side_id, tick_pos, view="left")
+        else:
+            target = (lx1, ly0 + 0.45 * (ly1 - ly0))
+            if lx1 + 16.0 <= COL_RIGHT:
+                tick_pos = (lx1 + 5.0, ly0 + 0.72 * (ly1 - ly0))
+                _roughness_leader(sheet, target, tick_pos[0], tick_pos[1], "Ra6.3",
+                                  elbow=(lx1 + 8.0, target[1] + 0.2), h=3.1, font=2.2)
+                if self.manifest is not None:
+                    side_id = self._mbd_side_plane_id()
+                    if side_id:
+                        self._m_roughness("Ra6.3", side_id, tick_pos, view="lower")
+
+    # ------------------------------------------------------------------ rotational annotations
+
+    def _annotate_rotational(self) -> None:
+        sheet = self.sheet
+        feat = self.feat
+        mx0, mx1, my0, my1 = self.x_main0, self.x_main1, self.y_main0, self.y_main1
+        ly0, ly1 = self.y_low0, self.y_low_top
+        W = mx1 - mx0
+        H = my1 - my0
+        cy = (my0 + my1) / 2.0
+        lcy = (ly0 + ly1) / 2.0
+        side = self._lower_right
+        main = self.main
+        self._draw_view_labels()
+
+        # --- centerlines
+        sheet.center.append([(mx0 - 3.2, cy), (mx1 + 3.2, cy)])
+        sheet.center.append([(mx0 - 3.2, lcy), (mx1 + 3.2, lcy)])
+        self._main_outline = main.sheet_outline
+
+        # --- cutting plane marks A-A on the main view
+        if self.has_section:
+            for x_mark in (mx0 - 3.0, mx1 + 3.0):
+                sheet.outline.append([(x_mark, cy - 2.8), (x_mark, cy + 2.8)])
+                sheet.add_text("A", x_mark, cy + 4.4, 2.6, anchor="center", bold=True)
+
+        # --- overall dimensions
+        length_val = W / self.scale
+        _v_dim(sheet, my0, my1, mx0, mx0 - 8.8, f"Ø{_fmt_plain(H / self.scale)}", font=2.7)
+        step = feat.get("step")
+        if step:
+            end_len = (step["total"] - step["mid_len"]) / 2.0
+            f1 = end_len / length_val
+            f2 = (end_len + step["mid_len"]) / length_val
+            x1s, x2s = mx0 + f1 * W, mx0 + f2 * W
+            _h_dim(sheet, mx0, x1s, ly0, ly0 - 5.8, _fmt_plain(end_len), font=2.4)
+            _h_dim(sheet, x1s, x2s, ly0, ly0 - 5.8, _fmt_plain(step["mid_len"]), font=2.4)
+            _h_dim(sheet, x2s, mx1, ly0, ly0 - 5.8, _fmt_plain(end_len), font=2.4)
+            _h_dim(sheet, mx0, mx1, ly0, ly0 - 12.0, f"总长 {_tol_text(length_val)}", font=2.5)
+        else:
+            _h_dim(sheet, mx0, mx1, ly0, ly0 - 6.4, f"总长 {_tol_text(length_val)}", font=2.6)
+        if self.manifest is not None:
+            self._mbd_record_overall_rotational(mx0, mx1, my0, my1, ly0)
+
+        # --- Row T1: datum A, Ra1.6 tick(s), datum B on the top edge of the main view
+        occupied: list[tuple[float, float]] = []
+        if self.manifest is not None:
+            self._mbd_rotational_top_row(mx0, mx1, my0, my1, ly0, ly1, side, W)
+            dA = self._mbd_datum("A")
+            dB = self._mbd_datum("B")
+            # recompute occupied ranges so parameter callouts stay clear of datum boxes / roughness ticks
+            if dA is not None:
+                occupied.append((mx0 + 0.075 * W - 3.0, mx0 + 0.075 * W + 3.0))
+            if dB is not None:
+                occupied.append((mx0 + 0.925 * W - 3.0, mx0 + 0.925 * W + 3.0))
+            if W >= 34.0:
+                occupied.append((mx0 + 0.17 * W - 0.5, mx0 + 0.17 * W + 12.2))
+                if W >= 58.0:
+                    occupied.append((mx0 + 0.66 * W - 0.5, mx0 + 0.66 * W + 12.2))
+        else:
+            x_a = mx0 + 0.075 * W
+            _datum(sheet, x_a, my1, "A", 0.0, 1.0, stem=2.1)
+            x_b = mx0 + 0.925 * W
+            _datum(sheet, x_b, my1, "B", 0.0, 1.0, stem=2.1)
+            occupied = [(x_a - 3.0, x_a + 3.0), (x_b - 3.0, x_b + 3.0)]
+            tiny = W < 34.0
+            if not tiny:
+                x_r1 = mx0 + 0.17 * W
+                _roughness(sheet, x_r1, my1, "Ra1.6", h=3.1, font=2.2)
+                occupied.append((x_r1 - 0.5, x_r1 + 12.2))
+                if W >= 58.0:
+                    x_r2 = mx0 + 0.66 * W
+                    _roughness(sheet, x_r2, my1, "Ra1.6", h=3.1, font=2.2)
+                    occupied.append((x_r2 - 0.5, x_r2 + 12.2))
+            else:
+                # tiny views: put the journal Ra1.6 tick on the outer circle of the end view
+                if side is not None:
+                    scx = (self.x_side0 + self.x_side1) / 2.0
+                    scircles = _closed_circles(side.visible)
+                    top_y = ly1
+                    if scircles:
+                        outer = max(scircles, key=lambda c: c[2])
+                        top_y = side.map_sheet(outer[0], outer[1])[1] + outer[2] * self.scale
+                    _roughness(sheet, scx, top_y, "Ra1.6", h=3.0, font=2.1)
+
+        # --- FCF row in the GAP_Y band (below main, above section label): leaders point UP to bottom edge
+        if self.manifest is not None:
+            self._mbd_rotational_fcf_row(mx0, W, my0, ly1, main)
+        else:
+            y_fcf = ly1 + 10.3
+            fcf_runout_w = 5.9 + max(5.9, _text_w("0.02", 2.3) + 2.8) + 4.9 * 1
+            x_fcf1 = mx0 + 0.06 * W
+            _fcf(sheet, x_fcf1, y_fcf, "runout", "0.02", ("A-B",))
+            target_b1 = (mx0 + 0.24 * W, self._edge_y(main.sheet_outline, mx0 + 0.24 * W, pick_max=False, default=my0))
+            lead_x1 = min(max(target_b1[0], x_fcf1 + 1.5), x_fcf1 + fcf_runout_w - 1.5)
+            _seg(sheet, (lead_x1, y_fcf + 5.2), target_b1)
+            _arrow(sheet, target_b1, (lead_x1, y_fcf + 5.2), length=2.1, half=0.4)
+            fcf_coax_w = 5.9 + max(5.9, _text_w("Ø0.025", 2.3) + 2.8) + 4.9
+            x_fcf2 = x_fcf1 + fcf_runout_w + 4.0
+            _fcf(sheet, x_fcf2, y_fcf, "coaxiality", "Ø0.025", ("A-B",))
+            target_b2 = (mx0 + 0.46 * W, self._edge_y(main.sheet_outline, mx0 + 0.46 * W, pick_max=False, default=my0))
+            lead_x2 = min(max(target_b2[0], x_fcf2 + 1.5), x_fcf2 + fcf_coax_w - 1.5)
+            _seg(sheet, (lead_x2, y_fcf + 5.2), target_b2)
+            _arrow(sheet, target_b2, (lead_x2, y_fcf + 5.2), length=2.1, half=0.4)
+
+        # --- stack of text callouts to the right of the main view
+        stack_x = mx1 + 8.0
+        cursor = min(OY1 - 4.5, my1 + 7.5)
+        stack_bottom = ly1 + 17.5
+
+        def is_free(x: float, margin: float = 0.8) -> bool:
+            return not any(lo - margin <= x <= hi + margin for (lo, hi) in occupied)
+
+        def pick_top_frac(candidates: Sequence[float]) -> float | None:
+            for frac in candidates:
+                if is_free(mx0 + frac * W):
+                    return frac
+            return None
+
+        def push_callout(lines: Sequence[str], target: Vec2) -> None:
+            nonlocal cursor
+            width = max(_text_w(line, 2.35) for line in lines)
+            if cursor - 4.2 < stack_bottom or stack_x + width > COL_RIGHT + 1.0:
+                return
+            ty = cursor - 1.6
+            elbow = (stack_x - 3.2, ty)
+            _leader(sheet, target, elbow, stack_x, ty, lines, font=2.35)
+            cursor -= 3.65 * len(lines) + 1.4
+
+        # keyway callout
+        keyway = feat.get("keyway")
+        if keyway:
+            kw, kd, kl = keyway
+            frac = pick_top_frac((0.50, 0.44, 0.56, 0.38))
+            if frac is not None:
+                tx = mx0 + frac * W
+                ty = self._edge_y(main.sheet_outline, tx, pick_max=True, default=my1)
+                push_callout([f"键槽 {_fmt_plain(kw)}×{_fmt_plain(kd)}×{_fmt_plain(kl)}"], (tx, ty))
+
+        # stepped shaft end journal diameter
+        if step:
+            end_d = step["end_d"]
+            frac = pick_top_frac((0.86, 0.80, 0.74, 0.56, 0.50, 0.44))
+            if frac is not None:
+                tx = mx0 + frac * W
+                ty = self._edge_y(main.sheet_outline, tx, pick_max=True, default=my1)
+                push_callout([f"2×Ø{_fmt_plain(end_d)}"], (tx, ty))
+
+        # flange + boss diameters
+        boss = feat.get("boss")
+        if boss:
+            boss_d = boss.get("boss_d")
+            if boss_d:
+                frac = pick_top_frac((0.74, 0.60, 0.56, 0.80))
+                if frac is not None:
+                    tx = mx0 + frac * W
+                    ty = self._edge_y(main.sheet_outline, tx, pick_max=True, default=my1)
+                    push_callout([f"Ø{_fmt_plain(boss_d)}"], (tx, ty))
+
+        # plain sleeve: outer diameter callout is the left Ø dim; add bore-related values on the end view.
+
+        # --- section A-A roughness on the left end face + optional note on bores
+        # (Ra3.2 on shoulder/face surfaces via leader from the section's left end face)
+        target_face = (mx0, lcy + 0.22 * (ly1 - ly0))
+        tick_x = max(OX0 + 1.6, mx0 - 15.0)
+        if tick_x + 10.0 <= mx0 - 1.0:
+            tick_y = lcy + 0.36 * (ly1 - ly0)
+            if self.manifest is None:
+                _roughness_leader(sheet, target_face, tick_x, tick_y, "Ra3.2", elbow=(tick_x + 4.0, lcy + 0.26 * (ly1 - ly0)), h=3.1, font=2.2)
+            else:
+                face_id, face_ra = self._mbd_section_face_roughness()
+                _roughness_leader(sheet, target_face, tick_x, tick_y, face_ra, elbow=(tick_x + 4.0, lcy + 0.26 * (ly1 - ly0)), h=3.1, font=2.2)
+                if face_id:
+                    self._m_roughness(face_ra, face_id, (tick_x, tick_y), view="lower")
+
+        # --- end view (lower-right)
+        if side is not None:
+            self._annotate_end_view()
+
+    def _annotate_end_view(self) -> None:
+        sheet = self.sheet
+        side = self._lower_right
+        if side is None:
+            return
+        sx0, sx1 = self.x_side0, self.x_side1
+        ly0, ly1 = self.y_low0, self.y_low_top
+        scx = (sx0 + sx1) / 2.0
+        scy = (ly0 + ly1) / 2.0
+        side_h = ly1 - ly0
+        # centerlines
+        sheet.center.append([(sx0 - 2.6, scy), (sx1 + 2.6, scy)])
+        sheet.center.append([(scx, ly0 - 2.4), (scx, ly1 + 2.2)])
+
+        circles = [(*side.map_sheet(cu, cv), r * self.scale) for (cu, cv, r) in _closed_circles(side.visible)]
+        bore = self.feat.get("bore_d")
+        bolt_group = None
+        pcd = self.feat.get("pcd")
+        if self.manifest is None:
+            # PCD circle (bolt circle) from params
+            for group in self.feat.get("holes") or []:
+                if group.get("pcd") and (bolt_group is None or group["prefix"] == "bolt"):
+                    bolt_group = group
+                    pcd = group["pcd"]
+            if pcd:
+                r_s = pcd / 2.0 * self.scale
+                if r_s > 1.0:
+                    sheet.center.append(_circle_pts(scx, scy, r_s, 64))
+        else:
+            # PCD circles of MBD polar hole groups
+            seen_pcd: set[float] = set()
+            for g in self.mbd_hole_groups:
+                if g.get("pattern") == "polar" and g.get("pcd"):
+                    gp = float(g["pcd"])
+                    r_s = gp / 2.0 * self.scale
+                    if r_s > 1.0 and round(gp, 3) not in seen_pcd:
+                        seen_pcd.add(round(gp, 3))
+                        sheet.center.append(_circle_pts(scx, scy, r_s, 64))
+
+        bore_circle: tuple[float, float, float] | None = None
+        if self.manifest is None and bore:
+            if circles:
+                errs = [abs(2.0 * r - bore * self.scale) for (_, _, r) in circles]
+                idx = min(range(len(errs)), key=lambda i: errs[i])
+                if errs[idx] <= max(1.2, 0.12 * bore * self.scale):
+                    bore_circle = circles[idx]
+            if bore_circle is None:
+                bore_circle = (scx, scy, bore / 2.0 * self.scale)
+
+        room_right = OX1 - sx1
+        right_x = sx1 + 5.2
+        below_cursor = ly0 - 5.4
+        frame_bottom = FRAME_RECT[1] + 2.0
+
+        def place_lines(lines: Sequence[str], target: Vec2, *, prefer_right: bool = True, font: float = 2.35) -> bool:
+            nonlocal below_cursor
+            block_w = max(_text_w(line, font) for line in lines)
+            block_h = 3.65 * (len(lines) - 1)
+            if prefer_right and room_right >= 6.0 + block_w:
+                ty = target[1] + 0.18 * side_h
+                ty = min(max(ty, max(ly0 - 2.5, frame_bottom + block_h + 0.5)), min(ly1 + 4.0, OY1 - 3.0 - block_h))
+                _leader(sheet, target, (right_x - 3.2, ty), right_x, ty, lines, font=font)
+                return True
+            tx = max(OX0 + 2.0, min(max(sx0, scx - block_w / 2.0), COL_RIGHT - block_w))
+            ty = max(below_cursor, frame_bottom + block_h + 1.0)
+            _leader(sheet, target, (tx - 3.2, ty), tx, ty, lines, font=font)
+            below_cursor = ty - 3.65 * len(lines) - 0.8
+            return True
+
+        if self.manifest is None:
+            if bore_circle is not None and bore:
+                bcx, bcy, br = bore_circle
+                t1 = (bcx + br * math.cos(math.radians(-38.0)), bcy + br * math.sin(math.radians(-38.0)))
+                place_lines([f"Ø{_fmt_plain(bore)} 通孔"], t1)
+                # bore wall roughness Ra1.6
+                t2 = (bcx + br * math.cos(math.radians(-72.0)), bcy + br * math.sin(math.radians(-72.0)))
+                if room_right >= 26.0:
+                    tick_y = scy - 0.30 * side_h
+                    _roughness_leader(sheet, t2, right_x, tick_y, "Ra1.6", elbow=(right_x, tick_y + 4.6), h=3.0, font=2.15)
+                else:
+                    tx = max(sx0, min(scx - 6.0, COL_RIGHT - 16.0))
+                    tick_y = below_cursor - 1.4
+                    _roughness_leader(sheet, t2, tx, tick_y, "Ra1.6", elbow=(tx, tick_y + 4.4), h=3.0, font=2.15)
+                    below_cursor -= 6.5
+
+            # bolt circle holes callout
+            if bolt_group is not None and pcd:
+                radius = pcd / 2.0
+                angle = math.radians(45.0)
+                target = (scx + radius * self.scale * math.cos(angle), scy + radius * self.scale * math.sin(angle))
+                lines = self._hole_callout_lines(bolt_group)
+                place_lines(lines, target, font=2.25)
+            return
+
+        # ---- MBD mode: callouts, locating info and roughness ticks bound to B-rep hole groups
+        def place_lines_mbd(lines: Sequence[str], target: Vec2, font: float = 2.3) -> bool:
+            nonlocal below_cursor
+            block_w = max(_text_w(line, font) for line in lines)
+            block_h = 3.65 * (len(lines) - 1)
+            if room_right >= 6.0 + block_w:
+                ty = target[1] + 0.18 * side_h
+                ty = min(max(ty, max(ly0 - 2.5, frame_bottom + block_h + 0.5)), min(ly1 + 4.0, OY1 - 3.0 - block_h))
+                _leader(sheet, target, (right_x - 3.2, ty), right_x, ty, lines, font=font)
+                return True
+            # below the end view, left-aligned so roughness ticks can sit to the right without crossings
+            tx = max(OX0 + 2.0, min(sx0 - 2.0, COL_RIGHT - block_w))
+            ty = max(below_cursor, frame_bottom + block_h + 1.0)
+            _leader(sheet, target, (tx - 3.2, ty), tx, ty, lines, font=font)
+            below_cursor = ty - 3.65 * len(lines) - 0.8
+            return True
+
+        plan = self._mbd_rotational_plan(circles, scx, scy)
+        for item in plan:
+            target = item["target"]
+            if target is None:
+                continue
+            g = item["group"]
+            gid = g["id"]
+            place_lines_mbd(item["lines_base"], target)
+            targets = [gid] + [h for h in (g.get("hole_ids") or []) if isinstance(h, str)]
+            self._m_dim("hole_group", targets, item["header"], value=float(g.get("diameter") or 0.0),
+                        group_id=gid, anchor_sheet=target, view="left")
+            for spec in item["locating"]:
+                self._m_dim("hole_position", spec["targets"], spec["text"], axis=spec.get("axis"),
+                            value=spec["value"], group_id=gid, value_type=spec["value_type"],
+                            anchor_sheet=target, view="left")
+            rv = item.get("roughness")
+            arrow_pt = item.get("rough_arrow")
+            tick_pos: Vec2 | None = None
+            if rv and arrow_pt is not None:
+                tx = max(OX0 + 4.0, min(scx - 6.0, COL_RIGHT - 16.0))
+                tick_y = max(below_cursor - 1.4, frame_bottom + 1.2)
+                _roughness_leader(sheet, arrow_pt, tx, tick_y, rv, elbow=(tx, tick_y + 4.4), h=3.0, font=2.15)
+                tick_pos = (tx, tick_y)
+                below_cursor = tick_y - 6.5
+            if rv and tick_pos is not None:
+                self._m_roughness(rv, gid, tick_pos, view="left")
+
+    # ------------------------------------------------------------------ compose annotations
+
+
+def _drawing_number(task_id: str | None) -> str:
+    raw = re.sub(r"[^A-Za-z0-9]", "", str(task_id or "")).upper()
+    if raw.startswith("TSK"):
+        raw = raw[3:]
+    if raw:
+        return f"VP-AIFAB-{raw[:6]}"
+    return "VP-AIFAB-001"
+
+
+# --------------------------------------------------------------------------- public API
+
+
+def export_engineering_drawing(
+    part: Any,
+    out_dir: str | Path,
+    *,
+    part_name: str = "part",
+    params: dict[str, Any] | None = None,
+    material: dict[str, Any] | None = None,
+    metrics: dict[str, Any] | None = None,
+    task_id: str | None = None,
+    date: str | None = None,
+    mbd: dict[str, Any] | None = None,
+    pdf: bool = False,
+) -> dict[str, Any]:
+    """Write `drawing.dxf` + `drawing.svg` (+ `drawing.pdf` when ``pdf=True``) into `out_dir`.
+
+    When ``mbd`` (the semantic model from ``mbd.build_mbd``) is supplied, hole
+    callouts/dimensions, datums, GD&T, roughness and title-block identity are
+    bound to the real B-rep features and a truthful ``manifest`` describing what
+    was drawn is returned under ``info["manifest"]`` (the worker feeds it to the
+    QA gate and strips it from the worker payload).  Without ``mbd`` the legacy
+    PARAMS-driven composition is used unchanged and no manifest is produced.
+
+    Returns {"dxf": "drawing.dxf", "svg": "drawing.svg", "views": 4,
+    "entities": <DXF modelspace entity count>, "sheet": "A4", ...};
+    with ``pdf=True`` also "pdf": "drawing.pdf", "pdf_bytes": n.
+    """
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    drawing = _Drawing(
+        part,
+        part_name=part_name,
+        params=params,
+        material=material,
+        metrics=metrics,
+        task_id=task_id,
+        date=date,
+        mbd=mbd,
+    )
+    drawing.compose()
+
+    dxf_path = out_path / "drawing.dxf"
+    svg_path = out_path / "drawing.svg"
+    entities = _write_dxf(drawing.sheet, dxf_path)
+    _write_svg(drawing.sheet, svg_path)
+    info: dict[str, Any] = {
+        "dxf": "drawing.dxf",
+        "svg": "drawing.svg",
+        "views": 4,
+        "entities": int(entities),
+        "sheet": SHEET_NAME,
+        "scale": drawing.scale_label,
+        "family": drawing.family,
+        "projection": "first-angle",
+    }
+    if drawing.manifest is not None:
+        info["drawing_number"] = drawing.drawing_number
+        info["revision"] = drawing.revision
+        info["manifest"] = drawing.manifest
+    if pdf:
+        try:
+            from .pdf_export import export_sheet_pdf
+        except ImportError:  # worker: cad dir on sys.path
+            from pdf_export import export_sheet_pdf
+        pdf_path = out_path / "drawing.pdf"
+        pdf_bytes = export_sheet_pdf(drawing.sheet, pdf_path)
+        info["pdf"] = "drawing.pdf"
+        info["pdf_bytes"] = int(pdf_bytes)
+    return info
 
 
 # --------------------------------------------------------------------------- SVG writer
 
-
-def _svg_color(muted: bool) -> str:
-    return "#6b7280" if muted else "#0b1526"
+_INK = "#0b1526"
+_DIM_INK = "#1f2937"
+_MUTED = "#4b5563"
+_HIDDEN_INK = "#6b7280"
+_CENTER_INK = "#2f5b9e"
+_HATCH_INK = "#4b5563"
+_SVG_FONT = "'Microsoft YaHei', 'SimHei', 'Noto Sans SC', 'PingFang SC', 'Segoe UI', Arial, sans-serif"
 
 
 def _write_svg(sheet: _Sheet, path: Path) -> None:
@@ -415,42 +3262,62 @@ def _write_svg(sheet: _Sheet, path: Path) -> None:
     def pts_attr(points: Sequence[Vec2]) -> str:
         return " ".join(f"{x:.3f},{sy(y):.3f}" for x, y in points)
 
+    def fmt(v: float) -> str:
+        return f"{v:.3f}"
+
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{SHEET_W:g}mm" height="{SHEET_H:g}mm" '
         f'viewBox="0 0 {SHEET_W:g} {SHEET_H:g}">',
-        "<title>VIRTUAL PATH AI-FAB engineering drawing</title>",
+        "<title>Virtual Path AI-Fab - GB engineering drawing (first-angle)</title>",
         f'<rect x="0" y="0" width="{SHEET_W:g}" height="{SHEET_H:g}" fill="#ffffff"/>',
     ]
 
-    def fmt(v: float) -> str:
-        return f"{v:.2f}"
-
-    parts.append(f'<g id="border" fill="none" stroke="#0b1526" stroke-width="0.35" stroke-linecap="square">')
-    parts.append(f'<rect x="{fmt(TRIM_RECT[0])}" y="{fmt(sy(TRIM_RECT[3]))}" width="{fmt(TRIM_RECT[2] - TRIM_RECT[0])}" height="{fmt(TRIM_RECT[3] - TRIM_RECT[1])}" stroke-width="0.2"/>')
-    parts.append(f'<rect x="{fmt(FRAME_RECT[0])}" y="{fmt(sy(FRAME_RECT[3]))}" width="{fmt(FRAME_RECT[2] - FRAME_RECT[0])}" height="{fmt(FRAME_RECT[3] - FRAME_RECT[1])}" stroke-width="0.5"/>')
+    # border / frame / title grid
+    parts.append(f'<g id="border" fill="none" stroke="{_INK}" stroke-width="0.28" stroke-linecap="square">')
+    parts.append(f'<rect x="{fmt(TRIM_RECT[0])}" y="{fmt(sy(TRIM_RECT[3]))}" width="{fmt(TRIM_RECT[2] - TRIM_RECT[0])}" height="{fmt(TRIM_RECT[3] - TRIM_RECT[1])}" stroke-width="0.18"/>')
+    parts.append(f'<rect x="{fmt(FRAME_RECT[0])}" y="{fmt(sy(FRAME_RECT[3]))}" width="{fmt(FRAME_RECT[2] - FRAME_RECT[0])}" height="{fmt(FRAME_RECT[3] - FRAME_RECT[1])}" stroke-width="0.55"/>')
     for (ax, ay), (bx, by) in sheet.border_lines:
         parts.append(f'<line x1="{fmt(ax)}" y1="{fmt(sy(ay))}" x2="{fmt(bx)}" y2="{fmt(sy(by))}"/>')
     parts.append("</g>")
 
-    parts.append('<g id="hidden" fill="none" stroke="#6b7280" stroke-width="0.2" stroke-dasharray="1.3 0.8" stroke-linecap="butt">')
-    for poly in sheet.hidden:
-        parts.append(f'<polyline points="{pts_attr(poly)}"/>')
-    parts.append("</g>")
+    # section hatch
+    if sheet.hatch:
+        parts.append(f'<g id="hatch" fill="none" stroke="{_HATCH_INK}" stroke-width="0.13" stroke-linecap="butt">')
+        for (ax, ay), (bx, by) in sheet.hatch:
+            parts.append(f'<line x1="{fmt(ax)}" y1="{fmt(sy(ay))}" x2="{fmt(bx)}" y2="{fmt(sy(by))}"/>')
+        parts.append("</g>")
 
-    parts.append('<g id="outline" fill="none" stroke="#0b1526" stroke-width="0.35" stroke-linecap="round" stroke-linejoin="round">')
+    # centerlines (dash-dot)
+    if sheet.center:
+        parts.append(f'<g id="center" fill="none" stroke="{_CENTER_INK}" stroke-width="0.17" stroke-dasharray="5.0 1.1 0.8 1.1" stroke-linecap="butt">')
+        for poly in sheet.center:
+            parts.append(f'<polyline points="{pts_attr(poly)}"/>')
+        parts.append("</g>")
+
+    # hidden lines (dashed, muted)
+    if sheet.hidden:
+        parts.append(f'<g id="hidden" fill="none" stroke="{_HIDDEN_INK}" stroke-width="0.22" stroke-dasharray="1.7 0.9" stroke-linecap="butt">')
+        for poly in sheet.hidden:
+            parts.append(f'<polyline points="{pts_attr(poly)}"/>')
+        parts.append("</g>")
+
+    # visible outlines (thick)
+    parts.append(f'<g id="outline" fill="none" stroke="{_INK}" stroke-width="0.46" stroke-linecap="round" stroke-linejoin="round">')
     for poly in sheet.outline:
         parts.append(f'<polyline points="{pts_attr(poly)}"/>')
     parts.append("</g>")
 
-    parts.append('<g id="dimensions" fill="none" stroke="#6b7280" stroke-width="0.18">')
+    # dimensions, leaders, GD&T frames, datum boxes, roughness ticks
+    parts.append(f'<g id="dimensions" fill="none" stroke="{_DIM_INK}" stroke-width="0.17" stroke-linecap="round" stroke-linejoin="round">')
     for (ax, ay), (bx, by) in sheet.dim_lines:
         parts.append(f'<line x1="{fmt(ax)}" y1="{fmt(sy(ay))}" x2="{fmt(bx)}" y2="{fmt(sy(by))}"/>')
     for tri in sheet.arrows:
-        parts.append(f'<polygon points="{pts_attr(tri)}" fill="#6b7280" stroke="none"/>')
+        parts.append(f'<polygon points="{pts_attr(tri)}" fill="{_DIM_INK}" stroke="none"/>')
     parts.append("</g>")
 
-    parts.append('<g id="text" font-family="Segoe UI, Arial, Helvetica, sans-serif">')
+    # text
+    parts.append(f'<g id="text" font-family="{_SVG_FONT}">')
     svg_anchor = {"left": "start", "center": "middle", "right": "end"}
     for item in sheet.texts:
         x, y = item["x"], sy(item["y"])
@@ -458,15 +3325,15 @@ def _write_svg(sheet: _Sheet, path: Path) -> None:
             f'x="{x:.3f}"',
             f'y="{y:.3f}"',
             f'font-size="{item["height"]:.2f}"',
-            f'fill="{_svg_color(item["muted"])}"',
+            f'fill="{_MUTED if item["muted"] else _INK}"',
             f'text-anchor="{svg_anchor.get(item["anchor"], "start")}"',
+            'dominant-baseline="central"',
         ]
         if item["bold"]:
             attrs.append('font-weight="700"')
         if item["rotation"]:
             attrs.append(f'transform="rotate({-item["rotation"]:g} {x:.3f} {y:.3f})"')
-        text = saxutils.escape(str(item["s"]))
-        parts.append(f'<text {" ".join(attrs)}>{text}</text>')
+        parts.append(f'<text {" ".join(attrs)}>{saxutils.escape(str(item["s"]))}</text>')
     parts.append("</g>")
     parts.append("</svg>")
     path.write_text("\n".join(parts) + "\n", encoding="utf-8")
@@ -476,7 +3343,7 @@ def _write_svg(sheet: _Sheet, path: Path) -> None:
 
 
 def _write_dxf(sheet: _Sheet, path: Path) -> int:
-    import ezdxf  # imported lazily so SVG-only use (tests) stays light
+    import ezdxf  # imported lazily so SVG-only use stays light
 
     doc = ezdxf.new("R2010", setup=True)
     doc.units = ezdxf.units.MM
@@ -488,17 +3355,22 @@ def _write_dxf(sheet: _Sheet, path: Path) -> int:
     doc.header["$LIMMAX"] = (SHEET_W, SHEET_H)
 
     if "AIFAB_DASHED" not in doc.linetypes:
-        doc.linetypes.add("AIFAB_DASHED", pattern=[2.1, 1.3, -0.8], description="Dashed __ __ __", length=2.1)
+        doc.linetypes.add("AIFAB_DASHED", pattern=[2.6, 1.7, -0.9], description="Dashed __ __ __", length=2.6)
+    if "AIFAB_CENTER" not in doc.linetypes:
+        doc.linetypes.add("AIFAB_CENTER", pattern=[7.0, 5.0, -1.1, 0.8, -1.1], description="Dash dot _ . _ .", length=7.0)
     if "AIFAB" not in doc.styles:
-        doc.styles.add("AIFAB", font="arial.ttf")
+        # TrueType CJK font so Chinese renders in AutoCAD / LibreCAD (falls back gracefully).
+        doc.styles.add("AIFAB", font="simsun.ttc")
 
     layers = doc.layers
     for name, color, linetype, lineweight in (
         ("OUTLINE", 7, "Continuous", 50),
         ("HIDDEN", 8, "AIFAB_DASHED", 25),
+        ("CENTER", 5, "AIFAB_CENTER", 18),
         ("DIM", 8, "Continuous", 18),
         ("TEXT", 7, "Continuous", 18),
         ("BORDER", 7, "Continuous", 50),
+        ("HATCH", 9, "Continuous", 13),
     ):
         if name not in layers:
             layers.add(name, color=color, linetype=linetype, lineweight=lineweight)
@@ -517,6 +3389,10 @@ def _write_dxf(sheet: _Sheet, path: Path) -> int:
         add_poly(poly, "OUTLINE")
     for poly in sheet.hidden:
         add_poly(poly, "HIDDEN")
+    for poly in sheet.center:
+        add_poly(poly, "CENTER")
+    for (ax, ay), (bx, by) in sheet.hatch:
+        msp.add_line((r(ax), r(ay)), (r(bx), r(by)), dxfattribs={"layer": "HATCH"})
     for (ax, ay), (bx, by) in sheet.dim_lines:
         msp.add_line((r(ax), r(ay)), (r(bx), r(by)), dxfattribs={"layer": "DIM"})
     for tri in sheet.arrows:
@@ -528,171 +3404,17 @@ def _write_dxf(sheet: _Sheet, path: Path) -> int:
         msp.add_line((r(ax), r(ay)), (r(bx), r(by)), dxfattribs={"layer": "BORDER"})
 
     alignments = {
-        "left": TextEntityAlignment.LEFT,
-        "center": TextEntityAlignment.CENTER,
-        "right": TextEntityAlignment.RIGHT,
+        "left": TextEntityAlignment.MIDDLE_LEFT,
+        "center": TextEntityAlignment.MIDDLE_CENTER,
+        "right": TextEntityAlignment.MIDDLE_RIGHT,
     }
     for item in sheet.texts:
         entity = msp.add_text(
             item["s"],
             height=r(item["height"]),
-            dxfattribs={
-                "layer": "TEXT",
-                "style": "AIFAB",
-                "rotation": r(item["rotation"]),
-            },
+            dxfattribs={"layer": "TEXT", "style": "AIFAB", "rotation": r(item["rotation"])},
         )
-        entity.set_placement((r(item["x"]), r(item["y"])), align=alignments.get(item["anchor"], TextEntityAlignment.LEFT))
+        entity.set_placement((r(item["x"]), r(item["y"])), align=alignments.get(item["anchor"], TextEntityAlignment.MIDDLE_LEFT))
 
     doc.saveas(str(path))
     return len(msp)
-
-
-# --------------------------------------------------------------------------- public API
-
-
-def export_engineering_drawing(part: Any, out_dir: str | Path, part_name: str = "part") -> dict[str, Any]:
-    """Write `drawing.dxf` + `drawing.svg` for a build123d part into `out_dir`.
-
-    Returns {"dxf": "drawing.dxf", "svg": "drawing.svg", "views": 4,
-    "entities": <DXF modelspace entity count>, "sheet": "A4"}.
-    """
-    out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-    display_name = _clean_label(part_name)
-
-    bbox = part.bounding_box()
-    size = bbox.size
-    center_vec = bbox.center()
-    dims = (float(size.X), float(size.Y), float(size.Z))
-    center = (float(center_vec.X), float(center_vec.Y), float(center_vec.Z))
-
-    wire: list[Poly3] = []
-    views: dict[str, dict[str, Any]] = {}
-    for name, direction, up in _VIEW_DEFS:
-        visible: list[Polyline] = []
-        hidden: list[Polyline] = []
-        try:
-            visible, hidden = _hlr_polygons(part, center, direction, up)
-        except Exception:
-            visible, hidden = [], []
-        if not visible:
-            if not wire:
-                wire = _collect_wireframe(part)
-            try:
-                visible = _wireframe_polygons(wire, center, direction, up)
-            except Exception:
-                visible = []
-            hidden = []
-        if not visible:
-            raise RuntimeError(f"no linework could be projected for the {name} view")
-        views[name] = {"visible": visible, "hidden": hidden}
-
-    def bounds(name: str) -> tuple[float, float, float, float]:
-        view = views[name]
-        return _extents(view["visible"] + view["hidden"])
-
-    f = bounds("FRONT")
-    t = bounds("TOP")
-    r = bounds("RIGHT")
-    iso = bounds("ISO")
-
-    # Shared coordinate references so FRONT/TOP share X and FRONT/RIGHT share Z.
-    x_min, x_max = min(f[0], t[0]), max(f[2], t[2])
-    z_min, z_max = min(f[1], r[1]), max(f[3], r[3])
-    wx, wy, wz = x_max - x_min, t[3] - t[1], z_max - z_min
-    iso_w, iso_h = iso[2] - iso[0], iso[3] - iso[1]
-
-    width_avail = VIEW_X_MAX - VIEW_X0
-    front_h_avail = FRONT_Y_MAX - FRONT_Y0
-    top_h_avail = TOP_Y_MAX - TOP_Y0
-    right_w_avail = 2.0 * RIGHT_HALF_W
-    iso_w_avail = 2.0 * ISO_HALF_W
-    iso_h_avail = 2.0 * ISO_HALF_H
-
-    factor, scale_label = _SCALES[-1]
-    for candidate, label in _SCALES:
-        if (
-            wx * candidate <= width_avail + 1e-6
-            and wz * candidate <= front_h_avail + 1e-6
-            and wy * candidate <= top_h_avail + 1e-6
-            and wy * candidate <= right_w_avail + 1e-6
-            and iso_w * candidate <= iso_w_avail + 1e-6
-            and iso_h * candidate <= iso_h_avail + 1e-6
-        ):
-            factor, scale_label = candidate, label
-            break
-
-    def map_front(p: Vec2) -> Vec2:
-        return (VIEW_X0 + (p[0] - x_min) * factor, FRONT_Y0 + (p[1] - z_min) * factor)
-
-    def map_top(p: Vec2) -> Vec2:
-        return (VIEW_X0 + (p[0] - x_min) * factor, TOP_Y0 + (p[1] - t[1]) * factor)
-
-    def map_right(p: Vec2) -> Vec2:
-        u_mid = (r[0] + r[2]) / 2.0
-        return (RIGHT_X_MID + (p[0] - u_mid) * factor, FRONT_Y0 + (p[1] - z_min) * factor)
-
-    iso_mid_u = (iso[0] + iso[2]) / 2.0
-    iso_mid_v = (iso[1] + iso[3]) / 2.0
-
-    def map_iso(p: Vec2) -> Vec2:
-        return (ISO_CX + (p[0] - iso_mid_u) * factor, ISO_CY + (p[1] - iso_mid_v) * factor)
-
-    sheet = _Sheet()
-    layout = (
-        ("FRONT", map_front, CELL_FRONT),
-        ("TOP", map_top, CELL_TOP),
-        ("RIGHT", map_right, CELL_RIGHT),
-        ("ISO", map_iso, CELL_ISO),
-    )
-    for name, mapper, cell in layout:
-        view = views[name]
-        for poly in view["visible"]:
-            mapped = [mapper(p) for p in poly]
-            sheet.outline.extend(_clip_polyline(mapped, cell))
-        for poly in view["hidden"]:
-            mapped = [mapper(p) for p in poly]
-            sheet.hidden.extend(_clip_polyline(mapped, cell))
-
-    # View labels: left-aligned just above each view (clamped inside its cell).
-    fx0, fy0 = VIEW_X0, FRONT_Y0
-    fx1, fy1 = VIEW_X0 + wx * factor, FRONT_Y0 + wz * factor
-    tx0, ty0 = VIEW_X0, TOP_Y0
-    tx1, ty1 = VIEW_X0 + wx * factor, TOP_Y0 + wy * factor
-    rx0, ry1 = RIGHT_X_MID - wy * factor / 2.0, FRONT_Y0 + wz * factor
-    ix0, iy1 = ISO_CX - iso_w * factor / 2.0, ISO_CY + iso_h * factor / 2.0
-    label_positions = (
-        ("FRONT", fx0, fy1, CELL_FRONT),
-        ("TOP", tx0, ty1, CELL_TOP),
-        ("RIGHT", rx0, ry1, CELL_RIGHT),
-        ("ISO", ix0, iy1, CELL_ISO),
-    )
-    for name, lx, view_top, cell in label_positions:
-        ly = min(view_top + 4.5, cell[3] - 3.0)
-        sheet.add_text(name, max(lx, cell[0] + 2.0), ly, 3.0, bold=True)
-
-    # Overall dimensions from the real bounding box.
-    if dims[0] > 0:
-        _h_dim(sheet, fx0, fx1, fy0, dims[0])
-    if dims[2] > 0:
-        _v_dim(sheet, fx0, fy0, fy1, dims[2])
-    if dims[1] > 0:
-        _v_dim(sheet, tx0, ty0, ty1, dims[1])
-
-    # Sheet frame, border and title block.
-    sheet.rect(*TRIM_RECT)
-    sheet.rect(*FRAME_RECT)
-    _title_block(sheet, display_name, scale_label)
-
-    dxf_path = out_path / "drawing.dxf"
-    svg_path = out_path / "drawing.svg"
-    entities = _write_dxf(sheet, dxf_path)
-    _write_svg(sheet, svg_path)
-    return {
-        "dxf": "drawing.dxf",
-        "svg": "drawing.svg",
-        "views": 4,
-        "entities": int(entities),
-        "sheet": SHEET_NAME,
-    }

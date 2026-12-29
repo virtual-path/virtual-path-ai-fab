@@ -62,3 +62,87 @@ export const DEMO_STAGE_INDEX: Record<Stage, number> = {
   simulate: 3,
   report: 4,
 };
+
+// --- Materials ---------------------------------------------------------------
+
+export interface MaterialOption {
+  /** Material id sent to POST /api/generate; empty string = auto-detect. */
+  id: string;
+  name: string;
+}
+
+export const MATERIAL_OPTIONS: readonly MaterialOption[] = [
+  { id: '', name: '自动识别' },
+  { id: '45', name: '45钢' },
+  { id: '40cr', name: '40Cr' },
+  { id: 'q235', name: 'Q235B' },
+  { id: '6061', name: '6061-T6 铝合金' },
+  { id: '7075', name: '7075-T6 铝合金' },
+  { id: '304', name: '304 不锈钢' },
+  { id: '316l', name: '316L 不锈钢' },
+  { id: 'h62', name: 'H62 黄铜' },
+  { id: 'qt500', name: 'QT500-7 球墨铸铁' },
+  { id: '20crmnti', name: '20CrMnTi' },
+];
+
+// --- LLM provider presets (settings panel quick-fill, never auto-applied) -----
+
+export interface LlmProviderPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  hint?: string;
+}
+
+export const LLM_PROVIDER_PRESETS: readonly LlmProviderPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    model: 'deepseek-chat',
+  },
+  {
+    id: 'zhipu',
+    label: '智谱 GLM',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    model: 'glm-4-flash',
+  },
+  {
+    id: 'qwen',
+    label: '通义千问',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen-plus',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi 月之暗面',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'moonshot-v1-8k',
+  },
+  {
+    id: 'siliconflow',
+    label: '硅基流动',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'deepseek-ai/DeepSeek-V3',
+  },
+  {
+    id: 'doubao',
+    label: '豆包·火山方舟',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-seed-1-6',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama 本地',
+    baseUrl: 'http://localhost:11434/v1',
+    model: 'qwen2.5:7b',
+    hint: '本地可免 Key',
+  },
+];

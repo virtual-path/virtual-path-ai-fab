@@ -15,7 +15,7 @@ import {
   type ChatUserItem,
 } from '../chat';
 import { EXAMPLE_PROMPTS } from '../constants';
-import { copyText, fmtInt, fmtNum, fmtPct, paramValueText } from '../format';
+import { copyText, fmtInt, fmtNum, fmtPct, formatMass, paramValueText } from '../format';
 import { useElapsedSeconds } from '../hooks';
 import type {
   GenerateResponse,
@@ -24,6 +24,9 @@ import type {
   SimulateResponse,
 } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
+import { QaBadge, normalizeDrawingQA, truncateText } from './DrawingQa';
+import { TaskLogLinks } from './LogExport';
+import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
   IconAlert,
   IconCheck,
@@ -54,6 +57,8 @@ export interface ChatPanelProps {
   hasProc: boolean;
   hasSim: boolean;
   actions: ChatActions;
+  /** Last known task id in App state; fallback for failed generation items without one. */
+  taskId?: string | null;
 }
 
 // --- Small helpers -----------------------------------------------------------
@@ -283,12 +288,19 @@ function GenResult({
       : 0;
   const m = gen.metrics;
   const bbox = Array.isArray(m?.bbox_mm) && m.bbox_mm.length === 3 ? m.bbox_mm : null;
+  const massText = formatMass(m?.mass_kg);
   const sourceText = gen.source === 'llm' ? 'LLM' : '兜底缓存';
   const [drawingOpen, setDrawingOpen] = useState(false);
-  const { dxfUrl, svgUrl } = pickDrawingUrls(gen);
-  const hasDrawing = !!(dxfUrl || svgUrl);
+  const { dxfUrl, svgUrl, pdfUrl, qaUrl, mbdUrl } = pickDrawingUrls(gen);
+  const hasDrawing = !!(dxfUrl || svgUrl || pdfUrl);
   const drawingError =
     typeof gen.drawing_error === 'string' && gen.drawing_error.trim() ? gen.drawing_error.trim() : '';
+  const qa = normalizeDrawingQA(gen.drawing_qa);
+  const qaFirstError = qa?.firstError ?? '';
+  // When the QA gate blocked publishing, keep the muted note and append the
+  // first QA error (truncated); the full message stays in the title tooltip.
+  const drawingNoteTitle = [drawingError, qaFirstError].filter(Boolean).join('\n');
+  const showDrawingNote = !hasDrawing && (!!drawingError || !!qaFirstError);
 
   return (
     <>
@@ -309,11 +321,20 @@ function GenResult({
           <span className="chat-chip-k">包围盒</span>
           <b>{bbox ? `${bbox.map((v) => fmtBboxDim(Number(v))).join(' × ')} mm` : '—'}</b>
         </span>
+        {massText !== '—' ? (
+          <span className="chat-chip" title="按材料密度与实体体积估算">
+            <span className="chat-chip-k">重量</span>
+            <b>约 {massText}</b>
+          </span>
+        ) : null}
         <span className="chat-chip">
           <span className="chat-chip-k">来源</span>
           <b>{sourceText}</b>
         </span>
       </div>
+
+      <MaterialRow material={gen.material} massKg={m?.mass_kg} variant="chat" />
+      <AssumptionsBlock assumptions={gen.assumptions} variant="chat" />
 
       {retries > 0 ? (
         <div className="chat-note">
@@ -330,7 +351,10 @@ function GenResult({
             <span className="chat-drawing-k">
               <IconDrawing size={12} /> 工程图
             </span>
-            <span className="chat-drawing-sub">A4 · 第三角投影</span>
+            <span className="chat-drawing-head-right">
+              <QaBadge qa={gen.drawing_qa} />
+              <span className="chat-drawing-sub">A4 · 第一角画法</span>
+            </span>
           </div>
           <div className="chat-drawing-row">
             <button
@@ -366,14 +390,28 @@ function GenResult({
                 下载 SVG ↗
               </a>
             ) : null}
+            {pdfUrl ? (
+              <a
+                className="chat-drawing-link"
+                href={pdfUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 PDF 工程图文件"
+              >
+                下载 PDF ↗
+              </a>
+            ) : null}
           </div>
         </div>
       ) : null}
-      {!hasDrawing && drawingError ? (
-        <div className="chat-drawing-note" title={drawingError}>
-          工程图未生成
+      {showDrawingNote ? (
+        <div className="chat-drawing-note" title={drawingNoteTitle}>
+          工程图未生成{qaFirstError ? ` · ${truncateText(qaFirstError, 64)}` : ''}
         </div>
       ) : null}
+
+      <TaskLogLinks taskId={gen.task_id} variant="chat" />
 
       <div className="chat-actions">
         {!hasProc ? (
@@ -401,7 +439,15 @@ function GenResult({
         <DrawingPreviewModal
           svgUrl={svgUrl}
           dxfUrl={dxfUrl}
+          pdfUrl={pdfUrl}
+          qaUrl={qaUrl}
+          mbdUrl={mbdUrl}
+          qa={gen.drawing_qa}
+          drawingError={drawingError}
           taskId={gen.task_id}
+          material={gen.material}
+          massKg={m?.mass_kg}
+          assumptions={gen.assumptions}
           onClose={() => setDrawingOpen(false)}
         />
       ) : null}
@@ -657,16 +703,26 @@ function AssistantMessage({
   hasProc,
   hasSim,
   actions,
+  fallbackTaskId,
 }: {
   item: ChatAssistantItem;
   busy: boolean;
   hasProc: boolean;
   hasSim: boolean;
   actions: ChatActions;
+  fallbackTaskId?: string | null;
 }) {
   const live = item.live;
   const failed = !live && !!item.error;
   const kind = item.kind;
+  // Failed generation cards offer the AI log export when a task id is known
+  // (SSE `task` event, reused task, or App state as a last resort).
+  const failedLogTaskId =
+    failed && kind === 'generate'
+      ? item.taskId !== undefined
+        ? item.taskId
+        : (fallbackTaskId ?? null)
+      : null;
   const title = live || failed ? null : resultTitle(item);
   const llmRunning = item.stages.some((s) => s.key === 'llm' && s.status === 'running');
   const showLiveCode = live && kind === 'generate';
@@ -721,6 +777,7 @@ function AssistantMessage({
                   <pre>{item.errorDetail}</pre>
                 </details>
               ) : null}
+              <TaskLogLinks taskId={failedLogTaskId} variant="error" />
             </div>
           ) : null}
 
@@ -769,12 +826,14 @@ const ChatMessage = memo(function ChatMessage({
   hasProc,
   hasSim,
   actions,
+  fallbackTaskId,
 }: {
   item: ChatItem;
   busy: boolean;
   hasProc: boolean;
   hasSim: boolean;
   actions: ChatActions;
+  fallbackTaskId?: string | null;
 }) {
   if (item.role === 'user') return <UserMessage item={item} />;
   return (
@@ -784,13 +843,21 @@ const ChatMessage = memo(function ChatMessage({
       hasProc={hasProc}
       hasSim={hasSim}
       actions={actions}
+      fallbackTaskId={fallbackTaskId}
     />
   );
 });
 
 // --- Scroll container --------------------------------------------------------
 
-export default function ChatPanel({ items, busy, hasProc, hasSim, actions }: ChatPanelProps) {
+export default function ChatPanel({
+  items,
+  busy,
+  hasProc,
+  hasSim,
+  actions,
+  taskId,
+}: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
   const prevLenRef = useRef(0);
@@ -829,6 +896,7 @@ export default function ChatPanel({ items, busy, hasProc, hasSim, actions }: Cha
           hasProc={hasProc}
           hasSim={hasSim}
           actions={actions}
+          fallbackTaskId={taskId}
         />
       ))}
     </div>

@@ -7,6 +7,8 @@ import string
 from datetime import datetime, timezone
 from typing import Any
 
+from app.materials import estimate_mass_kg, resolve_material
+
 NG_RATE_LIMIT = 0.15
 THROUGHPUT_RATIO_LIMIT = 0.5
 
@@ -21,6 +23,53 @@ class ReportIncomplete(RuntimeError):
 
 def _fmt_pct(value: float) -> str:
     return f"{value * 100:.1f}%"
+
+
+def _qa_count(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    number = float(value)
+    if number != number or number < 0:
+        return 0
+    return int(number)
+
+
+def _drawing_qa_summary(generate: dict[str, Any]) -> dict[str, Any] | None:
+    """Small, report-friendly summary of the compact ``generate["drawing_qa"]`` (None when absent)."""
+    raw = generate.get("drawing_qa")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    status = raw.get("status") if isinstance(raw.get("status"), str) and raw.get("status").strip() else None
+    publishable = raw.get("publishable") if isinstance(raw.get("publishable"), bool) else None
+
+    def _text(key: str) -> str | None:
+        value = raw.get(key)
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
+    summary_raw = raw.get("summary") if isinstance(raw.get("summary"), dict) else {}
+    dfm_raw = raw.get("dfm") if isinstance(raw.get("dfm"), dict) else {}
+    dfm_summary_raw = dfm_raw.get("summary") if isinstance(dfm_raw.get("summary"), dict) else {}
+    errors_raw = raw.get("errors") if isinstance(raw.get("errors"), list) else []
+    errors = [str(item) for item in errors_raw if isinstance(item, str) and item.strip()][:6]
+    return {
+        "status": status,
+        "publishable": publishable,
+        "drawing_number": _text("drawing_number"),
+        "revision": _text("revision"),
+        "generated_at": _text("generated_at"),
+        "geometry_sha256": _text("geometry_sha256"),
+        "summary": {
+            "pass": _qa_count(summary_raw.get("pass")),
+            "warn": _qa_count(summary_raw.get("warn")),
+            "fail": _qa_count(summary_raw.get("fail")),
+        },
+        "dfm": {
+            "error": _qa_count(dfm_summary_raw.get("error")),
+            "warn": _qa_count(dfm_summary_raw.get("warn")),
+            "info": _qa_count(dfm_summary_raw.get("info")),
+        },
+        "errors": errors,
+    }
 
 
 def build_report(task: dict[str, Any]) -> dict[str, Any]:
@@ -69,6 +118,43 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
     }
     generation_source = "LLM" if generation["source"] == "llm" else "cached fallback"
 
+    params = generate.get("params") or {}
+    metrics = generate.get("metrics") or {}
+    raw_material = generate.get("material") if isinstance(generate.get("material"), dict) else None
+    if raw_material and raw_material.get("name"):
+        material_id = raw_material.get("id")
+        material_name = str(raw_material.get("name"))
+        material_standard = raw_material.get("standard")
+        material_source = raw_material.get("source")
+        density = raw_material.get("density_g_cm3")
+    else:
+        # Payloads saved before material tracking fall back to params["material"] / default 45 steel.
+        legacy = params.get("material") if isinstance(params, dict) and isinstance(params.get("material"), str) else None
+        fallback_material = resolve_material(legacy, "")
+        material_id = fallback_material["id"]
+        material_name = fallback_material["name"]
+        material_standard = fallback_material["standard"]
+        material_source = "default"
+        density = fallback_material["density_g_cm3"]
+    part_material = {
+        "id": material_id,
+        "name": material_name,
+        "standard": material_standard,
+        "source": material_source,
+    }
+    raw_mass = metrics.get("mass_kg") if isinstance(metrics, dict) else None
+    if isinstance(raw_mass, bool) or not isinstance(raw_mass, (int, float)):
+        mass_kg = estimate_mass_kg(metrics.get("volume_mm3") if isinstance(metrics, dict) else None, density)
+    else:
+        mass_kg = round(float(raw_mass), 3)
+    raw_assumptions = generate.get("assumptions")
+    assumptions = (
+        [item.strip() for item in raw_assumptions if isinstance(item, str) and item.strip()]
+        if isinstance(raw_assumptions, list)
+        else []
+    )
+    drawing_qa = _drawing_qa_summary(generate)
+
     findings: list[str] = [
         f"Throughput {throughput}/{workpieces} good units with {scrap} scrapped part(s); "
         f"NG rate {_fmt_pct(ng_rate)} (limit {_fmt_pct(NG_RATE_LIMIT)}).",
@@ -84,6 +170,16 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         f"CAD script source: {generation_source}"
         + (f" ({generation['model']}, {generation['retries']} retries)." if generation["retries"] else "."),
     ]
+    material_finding = f"Part material: {material_name}"
+    if material_standard:
+        material_finding += f" ({material_standard})"
+    if isinstance(mass_kg, (int, float)):
+        material_finding += f", estimated mass {mass_kg:.3f} kg"
+    findings.append(material_finding + ".")
+    if assumptions:
+        findings.append(
+            f"{len(assumptions)} design assumption(s) were recorded during CAD generation; review them in the part section."
+        )
     if ng_events:
         stations_with_ng = sorted({str(event["station"]) for event in ng_events})
         findings.append(
@@ -98,6 +194,19 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         findings.append(
             f"Authoritative discrete-event simulation via virtual-path-sim (run {meta.get('run_id')}, "
             f"{meta.get('event_count', len(trace))} trace events)."
+        )
+    if drawing_qa is not None:
+        qa_status = drawing_qa.get("status")
+        qa_label = {"passed": "passed", "warnings": "passed with warnings", "failed": "FAILED"}.get(
+            str(qa_status), str(qa_status or "unknown")
+        )
+        qa_counts = drawing_qa["summary"]
+        qa_dfm = drawing_qa["dfm"]
+        number_text = f" ({drawing_qa['drawing_number']})" if drawing_qa.get("drawing_number") else ""
+        findings.append(
+            f"Engineering drawing QA gate {qa_label}{number_text}: {qa_counts['pass']} passed / "
+            f"{qa_counts['warn']} warning(s) / {qa_counts['fail']} failed checks; DFM {qa_dfm['error']} error / "
+            f"{qa_dfm['warn']} warn / {qa_dfm['info']} info."
         )
 
     suggestions: list[str] = []
@@ -117,6 +226,10 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         suggestions.append(
             "Configure an LLM (any OpenAI-compatible endpoint) to generate part scripts live instead of the cached fallback."
         )
+    if drawing_qa is not None and drawing_qa.get("publishable") is False:
+        suggestions.append(
+            "The engineering drawing QA gate blocked publishing: resolve the failed checks in the QA report and regenerate."
+        )
     if not suggestions:
         suggestions.append("No blocking issues found; freeze parameters and release to the pilot build.")
 
@@ -130,8 +243,15 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
             "step_url": generate.get("step_url"),
             "drawing_dxf_url": generate.get("drawing_dxf_url"),
             "drawing_svg_url": generate.get("drawing_svg_url"),
-            "params": generate.get("params") or {},
-            "metrics": generate.get("metrics") or {},
+            "drawing_pdf_url": generate.get("drawing_pdf_url"),
+            "drawing_qa_url": generate.get("drawing_qa_url"),
+            "mbd_url": generate.get("mbd_url"),
+            "drawing_qa": drawing_qa,
+            "params": params,
+            "metrics": metrics,
+            "material": part_material,
+            "mass_kg": mass_kg,
+            "assumptions": assumptions,
         },
         "generation": generation,
         "process": {
@@ -249,6 +369,13 @@ _HTML_TEMPLATE = string.Template(
   ul.list.ok li::before { color: var(--ok); }
   .drawing-links { padding:11px 8px 7px; border-top:1px solid var(--line); font-size:12.5px; color: var(--muted); }
   .drawing-links a { color: var(--blue); font-weight:700; text-decoration:none; }
+  .qa-line { border-top:none; padding-top:2px; padding-bottom:11px; }
+  .qa-verdict { font-weight:700; }
+  .qa-verdict.ok { color: var(--ok); } .qa-verdict.warn { color: var(--warn); } .qa-verdict.bad { color: var(--bad); }
+  .part-summary { display:flex; flex-wrap:wrap; gap:8px; padding: 12px 8px 4px; }
+  .part-summary .chip { background: var(--blue-soft); border-color: var(--blue-line); color: var(--navy); }
+  .assumptions { padding: 10px 8px 8px; border-top:1px solid var(--line); }
+  .assumptions-title { font-size:11px; font-weight:700; letter-spacing:.08em; color: var(--faint); margin-bottom:8px; }
   .ng { display:flex; flex-wrap:wrap; gap:8px; }
   .ng .chip { font-family: var(--mono); font-weight:500; }
   .ng .chip b { color: var(--bad); }
@@ -318,8 +445,11 @@ _HTML_TEMPLATE = string.Template(
 
   <h2>零件参数</h2>
   <div class="card">
+    $part_summary
     <table><tbody>$param_rows</tbody></table>
+    $assumption_block
     $drawing_links
+    $qa_block
   </div>
 
   <footer>
@@ -398,16 +528,75 @@ def render_report_html(report: dict[str, Any]) -> str:
         f"<tr><td style='color:#66738a;width:46%'>{_esc(key)}</td><td class='mono'>{_esc(value)}</td></tr>"
         for key, value in params.items()
     ) or "<tr><td colspan='2'>—</td></tr>"
+    part = report["part"]
+    part_material = part.get("material") if isinstance(part.get("material"), dict) else {}
+    summary_bits: list[str] = []
+    if part_material.get("name"):
+        material_text = _esc(part_material.get("name"))
+        if part_material.get("standard"):
+            material_text += f"（{_esc(part_material.get('standard'))}）"
+        source_text = {"selected": "手动选择", "detected": "提示词识别", "default": "默认"}.get(
+            str(part_material.get("source")), "默认"
+        )
+        summary_bits.append(f"<span class='chip'>材料 {material_text} · {source_text}</span>")
+    if isinstance(part.get("mass_kg"), (int, float)):
+        summary_bits.append(f"<span class='chip mono'>重量约 {float(part['mass_kg']):.3f} kg</span>")
+    part_summary = f"<div class='part-summary'>{''.join(summary_bits)}</div>" if summary_bits else ""
+    assumptions = part.get("assumptions") or []
+    if assumptions:
+        assumption_items = "".join(f"<li><span>{_esc(item)}</span></li>" for item in assumptions)
+        assumption_block = (
+            "<div class='assumptions'><div class='assumptions-title'>设计假设 · Assumptions</div>"
+            f"<ul class='list'>{assumption_items}</ul></div>"
+        )
+    else:
+        assumption_block = ""
     drawing_links_parts: list[str] = []
-    if report["part"].get("drawing_dxf_url"):
-        drawing_links_parts.append(f"<a href=\"{_esc(report['part']['drawing_dxf_url'])}\" download>DXF</a>")
-    if report["part"].get("drawing_svg_url"):
-        drawing_links_parts.append(f"<a href=\"{_esc(report['part']['drawing_svg_url'])}\" download>SVG</a>")
+    if part.get("drawing_dxf_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(part['drawing_dxf_url'])}\" download>DXF</a>")
+    if part.get("drawing_svg_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(part['drawing_svg_url'])}\" download>SVG</a>")
+    if part.get("drawing_pdf_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(part['drawing_pdf_url'])}\" download>PDF</a>")
+    if part.get("drawing_qa_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(part['drawing_qa_url'])}\" download>QA 报告 JSON</a>")
+    if part.get("mbd_url"):
+        drawing_links_parts.append(f"<a href=\"{_esc(part['mbd_url'])}\" download>MBD JSON</a>")
     drawing_links = (
         "<div class='drawing-links'>工程图 · Engineering drawing：" + " / ".join(drawing_links_parts) + "</div>"
         if drawing_links_parts
         else ""
     )
+    qa_summary = part.get("drawing_qa") if isinstance(part.get("drawing_qa"), dict) else None
+    qa_block = ""
+    if qa_summary is not None:
+        qa_status = str(qa_summary.get("status") or "")
+        qa_text = {"passed": "工程图 QA 通过", "warnings": "工程图 QA 有警告", "failed": "工程图 QA 未通过"}.get(
+            qa_status, "工程图 QA"
+        )
+        qa_class = {"passed": "ok", "warnings": "warn", "failed": "bad"}.get(qa_status, "")
+        qa_bits: list[str] = [f"<span class='qa-verdict {qa_class}'>{_esc(qa_text)}</span>"]
+        if qa_summary.get("drawing_number"):
+            qa_bits.append(f"图号 <span class='mono'>{_esc(qa_summary['drawing_number'])}</span>")
+        if qa_summary.get("revision"):
+            qa_bits.append(f"版本 {_esc(qa_summary['revision'])}")
+        sha = qa_summary.get("geometry_sha256")
+        if isinstance(sha, str) and sha:
+            qa_bits.append(f"SHA-256 <span class='mono'>{_esc(sha[:12])}</span>")
+        qa_counts = qa_summary.get("summary") if isinstance(qa_summary.get("summary"), dict) else {}
+        qa_dfm = qa_summary.get("dfm") if isinstance(qa_summary.get("dfm"), dict) else {}
+        qa_bits.append(
+            f"检查 {_qa_count(qa_counts.get('pass'))} 通过 / {_qa_count(qa_counts.get('warn'))} 警告 / "
+            f"{_qa_count(qa_counts.get('fail'))} 未通过"
+        )
+        qa_bits.append(
+            f"DFM {_qa_count(qa_dfm.get('error'))} error / {_qa_count(qa_dfm.get('warn'))} warn / "
+            f"{_qa_count(qa_dfm.get('info'))} info"
+        )
+        qa_errors = qa_summary.get("errors") if isinstance(qa_summary.get("errors"), list) else []
+        if qa_errors:
+            qa_bits.append(f"错误：{_esc(qa_errors[0])}")
+        qa_block = "<div class='drawing-links qa-line'>工程图 QA：" + " · ".join(qa_bits) + "</div>"
 
     values = {
         "task_id": _esc(report.get("task_id")),
@@ -441,7 +630,10 @@ def render_report_html(report: dict[str, Any]) -> str:
         "suggestion_items": suggestion_items,
         "ng_block": ng_block,
         "param_rows": param_rows,
+        "part_summary": part_summary,
+        "assumption_block": assumption_block,
         "drawing_links": drawing_links,
+        "qa_block": qa_block,
         "trace_count": _esc(report["simulation"].get("trace_event_count")),
         "run_id": _esc(meta.get("run_id") or "n/a"),
         "scenario_id": _esc(meta.get("scenario_id")),

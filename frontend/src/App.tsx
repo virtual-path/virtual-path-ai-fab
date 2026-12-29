@@ -63,6 +63,7 @@ import { buildProjectFile, downloadProjectFile, parseProjectFile } from './proje
 import { countsAt, buildPlaybackPlan, type PlaybackCounts } from './three/playback';
 import type { ViewMode } from './three/scene';
 import type {
+  GenerateRequest,
   GenerateResponse,
   HealthResponse,
   ProcessResponse,
@@ -197,6 +198,13 @@ export default function App() {
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [workpiecesText, setWorkpiecesText] = useState(() => String(loadPrefs().defaultWorkpieces));
   const [seed, setSeed] = useState<number>(() => loadPrefs().seed);
+  /** Material id sent with generate requests; '' = auto-detect. */
+  const [materialId, setMaterialId] = useState('');
+  /**
+   * Latest known task id (SSE `task` event, successful generate, restored task);
+   * kept even when a generation fails so its AI log export stays reachable.
+   */
+  const [lastTaskId, setLastTaskId] = useState<string | null>(null);
   const workpieces = useMemo(() => clampWorkpieces(workpiecesText), [workpiecesText]);
   const handleWorkpiecesBlur = useCallback(() => {
     setWorkpiecesText((prev) => String(clampWorkpieces(prev)));
@@ -398,6 +406,7 @@ export default function App() {
     setGen(res);
     setPartRevision((r) => r + 1);
     setTaskId(res.task_id);
+    if (res.task_id) setLastTaskId(res.task_id);
     setProc(null);
     setSim(null);
     setReport(null);
@@ -419,10 +428,14 @@ export default function App() {
     async (opts: {
       text: string;
       reuseTaskId: string | null;
+      /** Selected material id, or null for auto-detection. */
+      material: string | null;
       opId: number;
       applyResult: (res: GenerateResponse) => void;
     }): Promise<FlowOutcome<GenerateResponse>> => {
-      const { text, reuseTaskId, opId, applyResult } = opts;
+      const { text, reuseTaskId, material, opId, applyResult } = opts;
+      // Single request body shared by the SSE attempt and the sync fallback.
+      const genReq: GenerateRequest = { prompt: text, task_id: reuseTaskId, material };
       const isCurrent = () => opSeqRef.current === opId;
       const startedAt = Date.now();
       const id = nextMsgId('gen');
@@ -475,10 +488,24 @@ export default function App() {
       let sseResult: GenerateResponse | null = null;
       let sseSawError = false;
       let sseErrorDetail = '';
+      // Task id announced by the SSE `task` event (kept for error-state log export).
+      let sseTaskId = '';
 
       const onEvent = (event: string, data: unknown) => {
         if (!isCurrent()) return;
-        if (event === 'task' || event === 'attempt') return;
+        if (event === 'attempt') return;
+        if (event === 'task') {
+          const tid =
+            data && typeof data === 'object'
+              ? (data as { task_id?: unknown }).task_id
+              : undefined;
+          if (typeof tid === 'string' && tid.trim()) {
+            sseTaskId = tid.trim();
+            setLastTaskId(sseTaskId);
+            patchChatItem(id, (it) => ({ ...it, taskId: sseTaskId }));
+          }
+          return;
+        }
         if (event === 'stage') {
           const ev = (data && typeof data === 'object' ? data : {}) as {
             stage?: unknown;
@@ -524,12 +551,15 @@ export default function App() {
         if (event === 'error') {
           sseSawError = true;
           let detail = '';
-          if (
-            data &&
-            typeof data === 'object' &&
-            typeof (data as { detail?: unknown }).detail === 'string'
-          ) {
-            detail = (data as { detail: string }).detail;
+          if (data && typeof data === 'object') {
+            const rec = data as { detail?: unknown; task_id?: unknown };
+            if (typeof rec.detail === 'string') detail = rec.detail;
+            // Some backends attach the task id to the error payload as well.
+            if (typeof rec.task_id === 'string' && rec.task_id.trim()) {
+              sseTaskId = rec.task_id.trim();
+              setLastTaskId(sseTaskId);
+              patchChatItem(id, (it) => ({ ...it, taskId: sseTaskId }));
+            }
           } else if (typeof data === 'string') {
             detail = data;
           }
@@ -539,6 +569,7 @@ export default function App() {
 
       const finalizeSuccess = (res: GenerateResponse) => {
         const elapsed = Date.now() - startedAt;
+        const resolvedTaskId = res.task_id || sseTaskId || null;
         // Apply pipeline state first so React batches it with hiding the overlay.
         applyResult(res);
         patchChatItem(id, (it) => ({
@@ -547,6 +578,7 @@ export default function App() {
           elapsedMs: elapsed,
           codeMode: 'none',
           gen: res,
+          taskId: resolvedTaskId,
           error: null,
           errorDetail: null,
           stages: finalizeStages(it.stages, true, res),
@@ -555,6 +587,10 @@ export default function App() {
 
       const finalizeError = (msg: string, detail: string | null) => {
         const elapsed = Date.now() - startedAt;
+        // Keep the task id when known (SSE `task` event or the reused task) so
+        // the failed card can offer the AI log export.
+        const errorTaskId = sseTaskId || reuseTaskId || null;
+        setLastTaskId(errorTaskId);
         patchChatItem(id, (it) => ({
           ...it,
           live: false,
@@ -562,6 +598,7 @@ export default function App() {
           codeMode: 'none',
           error: msg,
           errorDetail: detail && detail.trim() && detail.trim() !== msg ? detail.trim() : null,
+          taskId: errorTaskId,
           stages: finalizeStages(it.stages, false, null),
         }));
       };
@@ -571,10 +608,7 @@ export default function App() {
       streamAbortRef.current?.abort();
       streamAbortRef.current = controller;
       try {
-        await api.generateStream(
-          { prompt: text, task_id: reuseTaskId },
-          { onEvent, signal: controller.signal },
-        );
+        await api.generateStream(genReq, { onEvent, signal: controller.signal });
       } catch {
         // Decided below: a result/error event may already have arrived.
       }
@@ -636,7 +670,7 @@ export default function App() {
       let syncRes: GenerateResponse | null = null;
       let syncErr: unknown = null;
       try {
-        syncRes = await api.generate({ prompt: text, task_id: reuseTaskId });
+        syncRes = await api.generate(genReq);
       } catch (err) {
         syncErr = err;
       }
@@ -800,6 +834,7 @@ export default function App() {
       const outcome = await runGenerateFlow({
         text,
         reuseTaskId: reuseTask,
+        material: materialId || null,
         opId,
         applyResult: applyGenerateResult,
       });
@@ -823,6 +858,7 @@ export default function App() {
     taskId,
     workpieces,
     seed,
+    materialId,
     notify,
     clearStageError,
     refreshTasks,
@@ -883,7 +919,10 @@ export default function App() {
     try {
       const outcome = await runSimulateFlow(proc.steps, units, reuseTask, seed, opId, (res) => {
         setSim(res);
-        if (res.task_id) setTaskId(res.task_id);
+        if (res.task_id) {
+          setTaskId(res.task_id);
+          setLastTaskId(res.task_id);
+        }
         setReport(null);
         setReportOpen(false);
         // Auto: switch to line mode, reset to t=0 and start playing at 4×.
@@ -994,6 +1033,7 @@ export default function App() {
       const gOutcome = await runGenerateFlow({
         text,
         reuseTaskId: null,
+        material: materialId || null,
         opId,
         applyResult: applyGenerateResult,
       });
@@ -1020,7 +1060,10 @@ export default function App() {
       setStageState({ generate: 'done', process: 'done', simulate: 'running', report: 'idle' });
       const sOutcome = await runSimulateFlow(p.steps, units, g.task_id, seedVal, opId, (res) => {
         setSim(res);
-        if (res.task_id) setTaskId(res.task_id);
+        if (res.task_id) {
+          setTaskId(res.task_id);
+          setLastTaskId(res.task_id);
+        }
         clockRef.current.t = 0;
         setUiTime(0);
         speedRef.current = 4;
@@ -1060,6 +1103,7 @@ export default function App() {
     prompt,
     workpiecesText,
     seed,
+    materialId,
     notify,
     refreshTasks,
     appendUserMessage,
@@ -1074,6 +1118,7 @@ export default function App() {
   const resetToNewTask = useCallback(() => {
     cancelInFlight();
     setTaskId(null);
+    setLastTaskId(null);
     setGen(null);
     setProc(null);
     setSim(null);
@@ -1082,6 +1127,7 @@ export default function App() {
     setPrompt(DEFAULT_PROMPT);
     setWorkpiecesText(String(prefs.defaultWorkpieces));
     setSeed(prefs.seed);
+    setMaterialId('');
     clockRef.current.t = 0;
     setUiTime(0);
     setPlaying(false);
@@ -1122,7 +1168,11 @@ export default function App() {
       setPrompt(p.prompt);
       setWorkpiecesText(String(restoredWp));
       setSeed(restoredSeed);
+      // Restore the material recorded on the historical generate result (if any).
+      const restoredMaterial = p.gen?.material?.id;
+      setMaterialId(typeof restoredMaterial === 'string' ? restoredMaterial : '');
       setTaskId(p.taskId);
+      setLastTaskId(p.taskId ?? p.gen?.task_id ?? null);
       setGen(p.gen);
       setProc(p.proc);
       setSim(p.sim);
@@ -1415,8 +1465,9 @@ export default function App() {
       hasProc: !!proc,
       hasSim: !!sim,
       actions: chatActions,
+      taskId: lastTaskId,
     }),
-    [chat, anyBusy, proc, sim, chatActions],
+    [chat, anyBusy, proc, sim, chatActions, lastTaskId],
   );
 
   return (
@@ -1588,6 +1639,8 @@ export default function App() {
           onWorkpiecesBlur={handleWorkpiecesBlur}
           workpieces={workpieces}
           seed={seed}
+          materialId={materialId}
+          onMaterialChange={setMaterialId}
           gen={gen}
           proc={proc}
           sim={sim}

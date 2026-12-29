@@ -4,6 +4,9 @@ import { useMemo, useState } from 'react';
 import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
 import type { GenerateAttempt, GenerateResponse } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
+import { QaBadge, normalizeDrawingQA, qaIdentityText, truncateText } from './DrawingQa';
+import { TaskLogLinks } from './LogExport';
+import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
   IconCheck,
   IconChevronDown,
@@ -62,8 +65,13 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
   const metrics = gen.metrics;
   const bbox = Array.isArray(metrics?.bbox_mm) && metrics.bbox_mm.length === 3 ? metrics.bbox_mm : null;
   const paramEntries = useMemo(() => Object.entries(gen.params ?? {}), [gen.params]);
-  const { dxfUrl, svgUrl } = pickDrawingUrls(gen);
-  const hasDrawing = !!(dxfUrl || svgUrl);
+  const { dxfUrl, svgUrl, pdfUrl, qaUrl, mbdUrl } = pickDrawingUrls(gen);
+  const hasDrawing = !!(dxfUrl || svgUrl || pdfUrl);
+  const qa = normalizeDrawingQA(gen.drawing_qa);
+  const qaIdText = qaIdentityText(qa);
+  const hasQaBadge = !!qa && qa.hasStatus;
+  // The block also appears when only QA / MBD artefacts exist (blocked drawing).
+  const hasDrawingBlock = hasDrawing || !!qaUrl || !!mbdUrl || !!qaIdText || hasQaBadge;
   const drawingError =
     typeof gen.drawing_error === 'string' && gen.drawing_error.trim() ? gen.drawing_error.trim() : '';
 
@@ -118,6 +126,11 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         </span>
       </div>
 
+      <TaskLogLinks taskId={gen.task_id} variant="gen" />
+
+      <MaterialRow material={gen.material} massKg={metrics?.mass_kg} variant="gen" />
+      <AssumptionsBlock assumptions={gen.assumptions} variant="gen" />
+
       <div className="kv-grid">
         <div className="kv">
           <div className="k">三角面</div>
@@ -141,9 +154,17 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         </div>
       </div>
 
-      {hasDrawing ? (
+      {hasDrawingBlock ? (
         <div className="gen-drawing">
-          <div className="sub-label">工程图</div>
+          <div className="gen-drawing-head">
+            <div className="sub-label">工程图</div>
+            <QaBadge qa={gen.drawing_qa} />
+          </div>
+          {qaIdText ? (
+            <div className="gen-drawing-no" title="图纸编号与版本">
+              {qaIdText}
+            </div>
+          ) : null}
           <div className="gen-drawing-row">
             <button
               type="button"
@@ -178,11 +199,49 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
                 <IconDownload size={12} /> 下载 SVG
               </a>
             ) : null}
+            {pdfUrl ? (
+              <a
+                className="drawing-btn"
+                href={pdfUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 PDF 工程图文件"
+              >
+                <IconDownload size={12} /> 下载 PDF
+              </a>
+            ) : null}
+            {qaUrl ? (
+              <a
+                className="drawing-btn"
+                href={qaUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 QA 检验报告（JSON）"
+              >
+                <IconDownload size={12} /> 检验报告
+              </a>
+            ) : null}
+            {mbdUrl ? (
+              <a
+                className="drawing-btn"
+                href={mbdUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="下载 MBD 语义模型（JSON）"
+              >
+                <IconDownload size={12} /> MBD
+              </a>
+            ) : null}
           </div>
         </div>
-      ) : drawingError ? (
+      ) : null}
+      {!hasDrawing && drawingError ? (
         <div className="gen-drawing-note" title={drawingError}>
           工程图未生成
+          {qa?.firstError ? ` · ${truncateText(qa.firstError, 72)}` : ''}
         </div>
       ) : null}
 
@@ -239,7 +298,15 @@ export default function GenerationLog({ gen }: { gen: GenerateResponse }) {
         <DrawingPreviewModal
           svgUrl={svgUrl}
           dxfUrl={dxfUrl}
+          pdfUrl={pdfUrl}
+          qaUrl={qaUrl}
+          mbdUrl={mbdUrl}
+          qa={gen.drawing_qa}
+          drawingError={drawingError}
           taskId={gen.task_id}
+          material={gen.material}
+          massKg={metrics?.mass_kg}
+          assumptions={gen.assumptions}
           onClose={() => setDrawingOpen(false)}
         />
       ) : null}

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import pytest
+
 PROMPT = "方形法兰盘，中心孔30mm，四角4个M8安装孔"
+MATERIAL_KEYS = {
+    "id", "name", "category", "standard", "density_g_cm3",
+    "heat_treatment", "hardness", "surface_treatment", "source",
+}
 
 
 def test_health(client):
@@ -24,7 +30,15 @@ def test_full_offline_pipeline(client):
     assert gen["model"] is None
     assert gen["params"]["center_bore_d_mm"] == 30.0
     assert gen["params"]["corner_hole_count"] == 4
+    assert gen["params"]["material"] == "45钢"
     assert gen["metrics"]["triangles"] > 12
+    # material block (resolved -> default 45 steel), assumptions and density-based mass
+    assert set(gen["material"]) == MATERIAL_KEYS
+    assert gen["material"]["id"] == "45" and gen["material"]["name"] == "45钢" and gen["material"]["source"] == "default"
+    assert gen["material"]["standard"] == "GB/T 699-2015"
+    assert gen["assumptions"] == []
+    assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
+    assert gen["metrics"]["mass_kg"] > 1.0
     task_id = gen["task_id"]
 
     stl = client.get(gen["stl_url"])
@@ -39,6 +53,29 @@ def test_full_offline_pipeline(client):
     assert dxf.status_code == 200 and len(dxf.content) > 1000 and "SECTION" in dxf.text
     svg = client.get(gen["drawing_svg_url"])
     assert svg.status_code == 200 and "<svg" in svg.text and "viewBox" in svg.text
+
+    # MBD-driven drawing pipeline: PDF + full QA report + MBD model are published next to DXF/SVG
+    assert gen["drawing_pdf_url"] == f"/files/{task_id}/final/drawing.pdf"
+    assert gen["drawing_qa_url"] == f"/files/{task_id}/final/drawing_qa.json"
+    assert gen["mbd_url"] == f"/files/{task_id}/final/mbd.json"
+    pdf = client.get(gen["drawing_pdf_url"])
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF") and len(pdf.content) > 5000
+    qa_full = client.get(gen["drawing_qa_url"]).json()
+    assert qa_full["status"] in ("passed", "warnings") and qa_full["gate"]["publishable"] is True
+    assert len(qa_full["checks"]) == 14 and qa_full["errors"] == []
+    mbd = client.get(gen["mbd_url"]).json()
+    assert "pmi" in mbd and "features" in mbd
+    assert len(mbd["traceability"]["geometry_sha256"]) == 64
+    assert mbd["traceability"]["drawing_number"].startswith("VP-SQUARE_FLANGE-")
+    qa = gen["drawing_qa"]
+    assert qa["status"] == "passed" and qa["publishable"] is True
+    assert qa["drawing_number"] == mbd["traceability"]["drawing_number"]
+    assert qa["revision"] == "A" and qa["geometry_sha256"] == mbd["traceability"]["geometry_sha256"]
+    assert qa["summary"] == {"pass": 14, "warn": 0, "fail": 0}
+    assert qa["errors"] == [] and qa["warnings"] == []
+    assert len(qa["checks"]) == 14 and all(len(c["detail"]) <= 200 for c in qa["checks"])
+    assert qa["dfm"]["summary"] == {"error": 0, "warn": 0, "info": 2}
+    assert len(qa["dfm"]["items"]) == 2
 
     # report before simulation -> 409
     assert client.get(f"/api/report/{task_id}").status_code == 409
@@ -82,22 +119,92 @@ def test_full_offline_pipeline(client):
     assert report["findings"] and report["suggestions"]
     assert report["part"]["drawing_dxf_url"] == gen["drawing_dxf_url"]
     assert report["part"]["drawing_svg_url"] == gen["drawing_svg_url"]
+    assert report["part"]["drawing_pdf_url"] == gen["drawing_pdf_url"]
+    assert report["part"]["drawing_qa_url"] == gen["drawing_qa_url"]
+    assert report["part"]["mbd_url"] == gen["mbd_url"]
+    part_qa = report["part"]["drawing_qa"]
+    assert part_qa["status"] == "passed" and part_qa["publishable"] is True
+    assert part_qa["drawing_number"] == qa["drawing_number"] and part_qa["revision"] == "A"
+    assert part_qa["geometry_sha256"] == qa["geometry_sha256"]
+    assert part_qa["summary"] == {"pass": 14, "warn": 0, "fail": 0}
+    assert part_qa["dfm"] == {"error": 0, "warn": 0, "info": 2}
+    assert part_qa["errors"] == []
+    assert report["part"]["material"] == {"id": "45", "name": "45钢", "standard": "GB/T 699-2015", "source": "default"}
+    assert report["part"]["mass_kg"] == gen["metrics"]["mass_kg"]
+    assert report["part"]["assumptions"] == []
+    assert any(line.startswith("Part material: 45钢") for line in report["findings"])
+    assert any("Engineering drawing QA gate passed" in line and qa["drawing_number"] in line for line in report["findings"])
 
     html = client.get(f"/api/report/{task_id}?format=html")
     assert html.status_code == 200
     assert "text/html" in html.headers["content-type"]
     assert "可行性报告" in html.text and task_id in html.text
     assert gen["drawing_dxf_url"] in html.text and gen["drawing_svg_url"] in html.text
+    assert gen["drawing_pdf_url"] in html.text and gen["drawing_qa_url"] in html.text and gen["mbd_url"] in html.text
+    assert f'href="{gen["drawing_pdf_url"]}"' in html.text and ">PDF</a>" in html.text
+    assert "工程图 QA 通过" in html.text and qa["drawing_number"] in html.text
     assert "工程图" in html.text
+    assert "材料 45钢（GB/T 699-2015） · 默认" in html.text
+    assert "重量约" in html.text and "kg" in html.text
+
+
+def test_generate_material_selection_detection_and_mass(client):
+    # 1) explicit UI selection wins over the prompt and drives weight + drawing title block
+    gen = client.post("/api/generate", json={"prompt": PROMPT, "material": "6061"}).json()
+    assert gen["source"] == "fallback"
+    assert gen["material"]["id"] == "6061" and gen["material"]["name"] == "6061-T6 铝合金"
+    assert gen["material"]["source"] == "selected"
+    assert gen["params"]["material"] == "6061-T6 铝合金"
+    assert gen["assumptions"] == []
+    assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 2.70 / 1e6, 3))
+    dxf = client.get(gen["drawing_dxf_url"]).text
+    for needle in ("6061-T6 铝合金", "GB/T 3191-2019", "阳极氧化（本色或黑色）", "方形法兰盘", "第一角画法"):
+        assert needle in dxf, needle
+
+    # 2) no selection: "铝制散热器" detects 6061 aluminium and shapes the technical requirements
+    gen = client.post("/api/generate", json={"prompt": "铝制散热器，底板 100×80×6mm，20 片散热鳍片，高 30mm"}).json()
+    assert gen["params"]["shape"] == "heat_sink"
+    assert gen["material"]["id"] == "6061" and gen["material"]["source"] == "detected"
+    assert gen["params"]["material"] == "6061-T6 铝合金"
+    assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 2.70 / 1e6, 3))
+    svg = client.get(gen["drawing_svg_url"]).text
+    assert "6061-T6 铝合金" in svg and "散热器" in svg and "20×鳍片" in svg
+
+    # 3) material mentioned only in the prompt is detected (explicit grade beats generic words)
+    gen = client.post("/api/generate", json={"prompt": "304 不锈钢 " + PROMPT}).json()
+    assert gen["params"]["shape"] == "square_flange"
+    assert gen["material"]["id"] == "304" and gen["material"]["source"] == "detected"
+    assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 7.93 / 1e6, 3))
+    svg = client.get(gen["drawing_svg_url"]).text
+    assert "304 不锈钢" in svg and "酸洗钝化" in svg
+
+    # 4) unknown selection falls back to detection/default instead of failing validation
+    gen = client.post("/api/generate", json={"prompt": PROMPT, "material": "unobtainium"}).json()
+    assert gen["material"]["id"] == "45" and gen["material"]["source"] == "default"
+    assert gen["params"]["material"] == "45钢"
 
 
 def test_bushing_cache_pipeline_uses_rotational_lathe_cell(client):
     gen = client.post("/api/generate", json={"prompt": "圆柱轴套，外径 50mm，内径 25mm，长 40mm"}).json()
     assert gen["source"] == "fallback"
     assert gen["params"]["shape"] == "bushing"
+    assert gen["material"]["id"] == "45" and gen["material"]["source"] == "default"
+    assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
     assert gen["drawing_dxf_url"] == f"/files/{gen['task_id']}/final/drawing.dxf"
     assert gen["drawing_svg_url"] == f"/files/{gen['task_id']}/final/drawing.svg"
+    assert gen["drawing_pdf_url"] == f"/files/{gen['task_id']}/final/drawing.pdf"
+    assert gen["drawing_qa_url"] == f"/files/{gen['task_id']}/final/drawing_qa.json"
+    assert gen["mbd_url"] == f"/files/{gen['task_id']}/final/mbd.json"
     assert gen["drawing_error"] is None
+    # bushing has a non-blocking DFM warning (Ø25 bore close to the Ø50 OD): QA "warnings", still publishable
+    qa = gen["drawing_qa"]
+    assert qa["status"] == "warnings" and qa["publishable"] is True and qa["errors"] == []
+    assert qa["summary"] == {"pass": 14, "warn": 0, "fail": 0}
+    assert qa["dfm"]["summary"]["error"] == 0 and qa["dfm"]["summary"]["warn"] >= 1
+    assert any(item["rule_id"] == "HOLE_EDGE_DISTANCE" and item["severity"] == "warn" for item in qa["dfm"]["items"])
+    assert any(w.startswith("DFM HOLE_EDGE_DISTANCE") for w in qa["warnings"])
+    assert client.get(gen["drawing_pdf_url"]).content.startswith(b"%PDF")
+    assert client.get(gen["mbd_url"]).json()["traceability"]["family"] == "rotational"
     task_id = gen["task_id"]
 
     plan = client.post("/api/process", json={"params": gen["params"], "task_id": task_id}).json()
@@ -121,6 +228,9 @@ def test_bushing_cache_pipeline_uses_rotational_lathe_cell(client):
     report = client.get(f"/api/report/{task_id}").json()
     assert report["part"]["drawing_dxf_url"] == gen["drawing_dxf_url"]
     assert report["part"]["drawing_svg_url"] == gen["drawing_svg_url"]
+    assert report["part"]["drawing_pdf_url"] == gen["drawing_pdf_url"]
+    assert report["part"]["drawing_qa"]["status"] == "warnings"
+    assert report["part"]["drawing_qa"]["publishable"] is True
 
 
 def test_unknown_task_ids_return_404(client):

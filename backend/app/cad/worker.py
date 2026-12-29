@@ -7,12 +7,27 @@ restricts imports, installs a CPython audit hook (blocks process/network events
 and writes outside the output directory) and only then execs the generated
 script. The authoritative result is a JSON file written to <result_path>; the
 exit code is 0 even when the script fails.
+
+After STL/STEP export the worker runs the MBD-driven drawing pipeline:
+``brep_features.extract_brep_features`` -> ``mbd.build_mbd`` (written to
+``mbd.json``) -> ``drawing.export_engineering_drawing(..., mbd=mbd, pdf=True)``
+(``drawing.dxf`` / ``drawing.svg`` / ``drawing.pdf`` + truthful manifest) ->
+DXF audit + ``qa.run_qa_gate`` (written to ``drawing_qa.json``).  When the QA
+gate is not publishable the drawing files are removed and ``drawing_error``
+explains why; the CAD run itself still succeeds (``ok: True``).
+
+Worker payload additions (all optional, only present when produced):
+``mbd_json`` ("mbd.json"), ``drawing_qa_json`` ("drawing_qa.json"),
+``drawing_qa`` (full QA dict), ``drawing`` (only when the gate passed; includes
+``"pdf": "drawing.pdf"`` / ``"pdf_bytes"``), ``drawing_error`` (string).
 """
 from __future__ import annotations
 
 import builtins
+import hashlib
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -49,6 +64,94 @@ _BLOCKED_EVENT_PREFIXES = (
 )
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _FS_EVENTS = ("os.remove", "os.unlink", "os.rename", "os.rmdir", "os.mkdir", "os.chmod", "os.truncate")
+
+_DRAWING_FILES = ("drawing.dxf", "drawing.svg", "drawing.pdf")
+# Same default the drawing composer / pipeline falls back to when material.json is absent.
+_DEFAULT_MATERIAL: dict = {
+    "id": "45", "name": "45钢", "category": "优质碳素结构钢", "standard": "GB/T 699-2015",
+    "density_g_cm3": 7.85, "heat_treatment": "调质处理", "hardness": "HBW 217-255",
+    "surface_treatment": "发黑处理（防锈）", "source": "default",
+}
+
+
+_STEP_TIMESTAMP_RE = re.compile(
+    r"(FILE_NAME\('[^']*',')[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(')"
+)
+_STEP_FIXED_TIMESTAMP = "2000-01-01T00:00:00"
+
+
+def _normalize_step_header(path: str) -> None:
+    """Pin the STEP FILE_NAME timestamp so re-exporting the same part is byte-identical.
+
+    OpenCASCADE writes the current wall-clock time into ``FILE_NAME``; without
+    pinning it, ``sha256(part.step)`` (the MBD geometry hash and drawing number
+    suffix) would change on every run.  Only that timestamp literal is replaced;
+    the geometry payload is untouched and the file stays valid STEP AP214.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+            text = handle.read()
+        new_text = _STEP_TIMESTAMP_RE.sub(
+            lambda m: m.group(1) + _STEP_FIXED_TIMESTAMP + m.group(2), text, count=1
+        )
+        if new_text != text:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+                handle.write(new_text)
+    except OSError:
+        pass
+
+
+def _file_size(path: str) -> int:
+    try:
+        return int(os.path.getsize(path)) if os.path.isfile(path) else 0
+    except OSError:
+        return 0
+
+
+def _collect_artifacts(out_dir: str, step_bytes: int | None, ezdxf_module) -> dict:
+    """Facts about the files actually written, for the QA ARTIFACTS / MODEL-HASH checks."""
+    def size_or_none(name: str) -> int | None:
+        path = os.path.join(out_dir, name)
+        return _file_size(path) if os.path.isfile(path) else None
+
+    dxf_bytes = size_or_none("drawing.dxf")
+    svg_bytes = size_or_none("drawing.svg")
+    pdf_bytes = size_or_none("drawing.pdf")
+    dxf_errors: int | None = None
+    dxf_fixes: int | None = None
+    if dxf_bytes and ezdxf_module is not None:
+        try:
+            doc = ezdxf_module.readfile(os.path.join(out_dir, "drawing.dxf"))
+            auditor = doc.audit()
+            dxf_errors = len(auditor.errors)
+            dxf_fixes = len(auditor.fixes)
+        except Exception:
+            dxf_errors = None
+            dxf_fixes = None
+    artifacts: dict = {
+        "svg_bytes": int(svg_bytes or 0),
+        "dxf_bytes": int(dxf_bytes or 0),
+        "pdf_bytes": pdf_bytes,
+        "dxf_audit_errors": dxf_errors,
+        "dxf_audit_fixes": dxf_fixes,
+        "files": {"svg": "drawing.svg", "dxf": "drawing.dxf", "pdf": "drawing.pdf", "step": "part.step"},
+    }
+    if isinstance(step_bytes, int) and step_bytes > 0:
+        artifacts["step_bytes"] = step_bytes
+    return artifacts
+
+
+def _remove_drawing_files(out_dir: str) -> None:
+    for name in _DRAWING_FILES:
+        try:
+            os.remove(os.path.join(out_dir, name))
+        except OSError:
+            pass
+
+
+def _write_json(path: str, payload: dict) -> None:
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
 
 
 def _write_result(result_path: str, payload: dict) -> None:
@@ -175,6 +278,41 @@ def main() -> int:
         drawing_import_error: str | None = f"drawing module import failed: {exc}"
     else:
         drawing_import_error = None
+    # MBD / DFM / QA engine (trusted imports before the audit hook is installed).
+    try:
+        from brep_features import extract_brep_features
+        from mbd import build_mbd, validate_mbd
+        from dfm import review_dfm
+        from qa import run_qa_gate
+    except Exception as exc:  # pragma: no cover - environment problem
+        extract_brep_features = build_mbd = validate_mbd = review_dfm = run_qa_gate = None  # type: ignore[assignment]
+        mbd_import_error: str | None = f"MBD module import failed: {exc}"
+    else:
+        mbd_import_error = None
+    # Preload ezdxf (DXF audit) and reportlab/pdf_export (PDF) before the sandbox
+    # restrictions are installed so their imports never hit the audit hook.
+    try:
+        import ezdxf as _ezdxf
+    except Exception:
+        _ezdxf = None
+    try:
+        import pdf_export as _pdf_export
+        _pdf_export._ensure_fonts()
+    except Exception:
+        _pdf_export = None
+
+    # Optional material chosen by the pipeline (read before the audit hook: after it,
+    # only writes are restricted, but reading trusted config up front keeps the sandbox simple).
+    material = None
+    try:
+        material_path = os.path.join(out_dir, "material.json")
+        if os.path.isfile(material_path):
+            with open(material_path, "r", encoding="utf-8") as handle:
+                loaded_material = json.load(handle)
+            if isinstance(loaded_material, dict):
+                material = _jsonable(loaded_material)
+    except Exception:
+        material = None
 
     _install_restrictions(out_dir)
     safe_builtins = _restricted_builtins()
@@ -203,6 +341,7 @@ def main() -> int:
         step_path = os.path.join(out_dir, "part.step")
         export_stl(part, stl_path)
         export_step(part, step_path)
+        _normalize_step_header(step_path)  # reproducible STEP bytes -> stable geometry_sha256
 
         bbox = part.bounding_box()
         size = bbox.size
@@ -219,25 +358,104 @@ def main() -> int:
             "stl_bytes": os.path.getsize(stl_path),
             "step_bytes": os.path.getsize(step_path),
         }
-        # Engineering drawing (DXF + SVG) is best-effort: a drawing failure must
-        # never fail the CAD run.
-        drawing_info = None
-        drawing_error = drawing_import_error
-        if export_engineering_drawing is not None:
+        material_spec = material if isinstance(material, dict) and material.get("name") else dict(_DEFAULT_MATERIAL)
+        if metrics.get("mass_kg") is None:
             try:
-                drawing_info = export_engineering_drawing(part, out_dir, part_name=params.get("shape") or "part")
-            except Exception as exc:  # noqa: BLE001 - drawing is optional
-                drawing_error = f"{type(exc).__name__}: {exc}"[:300]
-                for name in ("drawing.dxf", "drawing.svg"):
+                density = float(material_spec.get("density_g_cm3", 7.85))
+            except (TypeError, ValueError):
+                density = 7.85
+            if not (density > 0 and density == density and density != float("inf")):
+                density = 7.85
+            if isinstance(volume, (int, float)) and volume > 0:
+                metrics["mass_kg"] = round(float(volume) * density / 1e6, 3)
+
+        # MBD-driven drawing + QA gate. Best effort: a failure must never fail the CAD run.
+        parent_name = Path(out_dir).parent.name
+        task_hint = parent_name if parent_name and parent_name != "files" else None
+        part_label = params.get("shape") or "part"
+        drawing_info: dict | None = None
+        payload_drawing: dict | None = None
+        drawing_error: str | None = drawing_import_error or mbd_import_error
+        qa_report: dict | None = None
+        qa_written = False
+        mbd_written = False
+        if drawing_error is None and export_engineering_drawing is not None:
+            try:
+                with open(step_path, "rb") as handle:
+                    step_data = handle.read()
+                step_sha256 = hashlib.sha256(step_data).hexdigest()
+                step_size = len(step_data)
+
+                features = extract_brep_features(part)
+                mbd = build_mbd(
+                    features,
+                    params=params,
+                    material=material_spec,
+                    metrics=metrics,
+                    part_name=part_label,
+                    geometry_sha256=step_sha256,
+                    step_bytes=step_size,
+                    task_id=task_hint,
+                )
+                mbd_errors = validate_mbd(mbd)
+                mbd_doc = mbd if not mbd_errors else {**mbd, "validation_errors": list(mbd_errors)}
+                _write_json(os.path.join(out_dir, "mbd.json"), _jsonable(mbd_doc))
+                mbd_written = True
+
+                drawing_info = export_engineering_drawing(
+                    part,
+                    out_dir,
+                    part_name=part_label,
+                    params=params,
+                    material=material_spec,
+                    metrics=metrics,
+                    task_id=task_hint,
+                    mbd=mbd,
+                    pdf=True,
+                )
+                manifest = drawing_info.pop("manifest", None) if isinstance(drawing_info, dict) else None
+                if not isinstance(manifest, dict):
+                    manifest = {}
+                artifacts = _collect_artifacts(out_dir, step_size, _ezdxf)
+                dfm = review_dfm(mbd)
+                qa_report = run_qa_gate(mbd, manifest, artifacts=artifacts, dfm=dfm)
+                _write_json(os.path.join(out_dir, "drawing_qa.json"), _jsonable(qa_report))
+                qa_written = True
+                if qa_report.get("gate", {}).get("publishable"):
+                    payload_drawing = _jsonable(drawing_info) if isinstance(drawing_info, dict) else None
+                else:
+                    # Gate blocked: never publish drawing files; keep MBD + QA report for diagnosis.
+                    _remove_drawing_files(out_dir)
+                    payload_drawing = None
+                    drawing_info = None
+                    reasons = "；".join(str(e) for e in (qa_report.get("errors") or []))
+                    drawing_error = "QA 门禁未通过，已阻止发布：" + reasons[:300]
+            except Exception as exc:  # noqa: BLE001 - drawing/MBD pipeline is best effort
+                drawing_error = f"MBD/drawing pipeline failed: {type(exc).__name__}: {exc}"[:400]
+                drawing_info = None
+                _remove_drawing_files(out_dir)
+                if mbd_written and not qa_written and run_qa_gate is not None:
                     try:
-                        os.remove(os.path.join(out_dir, name))
-                    except OSError:
-                        pass
-        payload = {"ok": True, "params": params, "metrics": metrics}
-        if drawing_info is not None:
-            payload["drawing"] = drawing_info
+                        with open(os.path.join(out_dir, "mbd.json"), "r", encoding="utf-8") as handle:
+                            mbd_doc = json.load(handle)
+                        qa_report = run_qa_gate(mbd_doc, {}, artifacts=None)
+                        _write_json(os.path.join(out_dir, "drawing_qa.json"), _jsonable(qa_report))
+                        qa_written = True
+                    except Exception:
+                        qa_report = None
+        else:
+            payload_drawing = None
+
+        payload: dict = {"ok": True, "params": params, "metrics": metrics}
+        if mbd_written:
+            payload["mbd_json"] = "mbd.json"
+        if qa_written and isinstance(qa_report, dict):
+            payload["drawing_qa"] = _jsonable(qa_report)
+            payload["drawing_qa_json"] = "drawing_qa.json"
         if drawing_error:
             payload["drawing_error"] = drawing_error
+        elif payload_drawing is not None:
+            payload["drawing"] = payload_drawing
         _write_result(result_path, payload)
         return 0
     except BaseException:  # noqa: BLE001 - convert every failure into a JSON traceback

@@ -76,6 +76,7 @@ namespace VirtualPathAiFab
             Text = "Virtual Path AI-Fab 启动中";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
+            TopMost = true;
             StartPosition = FormStartPosition.Manual;
             BackColor = CBgB;
             DoubleBuffered = true;
@@ -608,21 +609,35 @@ namespace VirtualPathAiFab
             AppendLog("launcher.log", "dpi sizing: scale=" + scale.ToString("0.##") + " window=" + Width + "x" + Height + " physical, workingArea=" + area.Width + "x" + area.Height);
         }
 
+        // Guard against any premature visibility: the main window must stay hidden until the
+        // web UI has finished navigating and ShowMainFromSplash() is called.
+        protected override void SetVisibleCore(bool value)
+        {
+            if (value && !readyShown)
+            {
+                base.SetVisibleCore(false);
+                return;
+            }
+            base.SetVisibleCore(value);
+        }
+
         private void ShowMainFromSplash()
         {
             if (readyShown || stopping) return;
             readyShown = true;
             ApplyDpiSizing();
-            Show();
-            WindowState = FormWindowState.Normal;
-            Activate();
-            BringToFront();
+            // Close the top-most splash popup first, then reveal the main window.
             SplashForm s = splash;
             splash = null;
             if (s != null)
             {
                 try { s.Close(); s.Dispose(); } catch { }
             }
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+            BringToFront();
+            AppendLog("launcher.log", "main window shown");
             NotifyWindowState();
         }
 
@@ -989,10 +1004,13 @@ namespace VirtualPathAiFab
         {
             main = mainForm;
             splash = splashForm;
-            MainForm = main;
             main.AttachSplash(splash);
             // Create the (hidden) main window handle so background threads can marshal to it
-            // before the message loop starts.
+            // before the message loop starts. IMPORTANT: do NOT assign `MainForm = main` here:
+            // Application.Run(ApplicationContext) automatically shows context.MainForm when the
+            // message loop starts, which would reveal the empty dark main window behind the
+            // splash popup before WebView2 is ready. Closing is handled by the FormClosed events
+            // below (and the main window guards its own visibility via SetVisibleCore).
             IntPtr unused = main.Handle;
 
             splash.RetryClicked += delegate { main.RestartFromSplash(); };

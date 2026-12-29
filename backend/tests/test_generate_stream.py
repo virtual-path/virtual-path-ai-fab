@@ -20,8 +20,18 @@ UNSAFE_SCRIPT = "import os\n\nPARAMS = {}\n\npart = os.system('calc')\n"
 
 RESULT_KEYS = {
     "task_id", "prompt", "script", "stl_url", "step_url",
-    "drawing_dxf_url", "drawing_svg_url", "drawing_error", "params",
+    "drawing_dxf_url", "drawing_svg_url", "drawing_pdf_url", "drawing_qa_url", "mbd_url",
+    "drawing_error", "drawing_qa", "params",
     "retries", "source", "model", "metrics", "attempts",
+    "material", "assumptions",
+}
+COMPACT_QA_KEYS = {
+    "status", "publishable", "drawing_number", "revision", "generated_at", "geometry_sha256",
+    "errors", "warnings", "summary", "dfm", "checks",
+}
+MATERIAL_KEYS = {
+    "id", "name", "category", "standard", "density_g_cm3",
+    "heat_treatment", "hardness", "surface_treatment", "source",
 }
 
 _REAL_HTTPX_CLIENT = httpx.Client
@@ -148,13 +158,46 @@ def test_stream_cache_mode_sse(client):
     assert result["params"]["center_bore_d_mm"] == 30.0
     assert result["params"]["corner_hole_count"] == 4
     assert result["metrics"]["triangles"] > 12
+    # material/defaults/metrics additions
+    assert set(result["material"]) == MATERIAL_KEYS
+    assert result["material"]["id"] == "45" and result["material"]["name"] == "45钢"
+    assert result["material"]["source"] == "default"
+    assert result["assumptions"] == []
+    assert result["params"]["material"] == "45钢"
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
     assert result["drawing_dxf_url"] == f"/files/{task_id}/final/drawing.dxf"
     assert result["drawing_svg_url"] == f"/files/{task_id}/final/drawing.svg"
+    assert result["drawing_pdf_url"] == f"/files/{task_id}/final/drawing.pdf"
+    assert result["drawing_qa_url"] == f"/files/{task_id}/final/drawing_qa.json"
+    assert result["mbd_url"] == f"/files/{task_id}/final/mbd.json"
     assert result["drawing_error"] is None
     dxf = client.get(result["drawing_dxf_url"])
     svg = client.get(result["drawing_svg_url"])
+    pdf = client.get(result["drawing_pdf_url"])
+    qa_json = client.get(result["drawing_qa_url"])
+    mbd_json = client.get(result["mbd_url"])
     assert dxf.status_code == 200 and len(dxf.content) > 1000
     assert svg.status_code == 200 and len(svg.content) > 1000
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    assert qa_json.status_code == 200 and qa_json.json()["status"] == "passed"
+    assert len(qa_json.json()["checks"]) == 14
+    assert mbd_json.status_code == 200 and "pmi" in mbd_json.json()
+
+    # compact QA attached to the streamed result (full report stays in drawing_qa.json)
+    qa = result["drawing_qa"]
+    assert set(qa) == COMPACT_QA_KEYS
+    assert qa["status"] == "passed" and qa["publishable"] is True
+    assert qa["errors"] == [] and qa["warnings"] == []
+    assert qa["summary"] == {"pass": 14, "warn": 0, "fail": 0}
+    assert len(qa["checks"]) == 14 and all(len(c["detail"]) <= 200 for c in qa["checks"])
+    assert {c["id"] for c in qa["checks"]} >= {"MBD-STRUCTURE", "HOLE-CALLOUTS", "DFM-SEVERITY"}
+    assert qa["drawing_number"].startswith("VP-SQUARE_FLANGE-")
+    assert qa["revision"] == "A" and qa["generated_at"]
+    assert len(qa["geometry_sha256"]) == 64
+    assert mbd_json.json()["traceability"]["geometry_sha256"] == qa["geometry_sha256"]
+    assert set(qa["dfm"]) == {"items", "summary"}
+    assert qa["dfm"]["summary"] == {"error": 0, "warn": 0, "info": 2}
+    assert all(set(item) == {"rule_id", "severity", "title", "message", "suggestion", "targets"} for item in qa["dfm"]["items"])
 
     # persisted: task has the generate stage, STL is served
     stored = client.get(f"/api/tasks/{task_id}")
@@ -204,10 +247,74 @@ def test_stream_reuses_task_and_clears_downstream_stages(client):
     assert client.get(f"/api/report/{task['id']}").status_code == 409
 
 
+def test_routes_forward_selected_material_to_pipeline(client, monkeypatch):
+    from app.routes import generate as generate_routes
+
+    seen: list[dict] = []
+
+    def fake_generate(prompt, task_id, settings, on_event=None, material=None):
+        seen.append({"prompt": prompt, "material": material, "stream": on_event is not None})
+        if on_event is not None:
+            on_event({"event": "stage", "data": {"stage": "understand", "status": "start"}})
+        return {
+            "task_id": task_id, "prompt": prompt, "script": "s", "stl_url": None, "step_url": None,
+            "drawing_dxf_url": None, "drawing_svg_url": None, "drawing_error": None, "params": {},
+            "retries": 0, "source": "fallback", "model": None, "metrics": {}, "attempts": [],
+            "material": {"id": "6061", "name": "6061-T6 铝合金", "source": "selected"},
+            "assumptions": [],
+        }
+
+    monkeypatch.setattr(generate_routes, "generate_cad", fake_generate)
+
+    plain = client.post("/api/generate", json={"prompt": PROMPT, "material": "6061"})
+    assert plain.status_code == 200
+    stream = client.post("/api/generate/stream", json={"prompt": PROMPT, "material": "6061"})
+    assert stream.status_code == 200
+    frames = parse_sse(stream.text)
+    assert frames[-1][0] == "result"
+    assert frames[-1][1]["material"]["id"] == "6061"
+    # no material in request -> None reaches the pipeline (which detects from the prompt / defaults)
+    plain_none = client.post("/api/generate", json={"prompt": PROMPT, "material": "   "})
+    assert plain_none.status_code == 200
+    assert seen == [
+        {"prompt": PROMPT, "material": "6061", "stream": False},
+        {"prompt": PROMPT, "material": "6061", "stream": True},
+        {"prompt": PROMPT, "material": None, "stream": False},
+    ]
+
+
+def test_stream_honours_selected_material_end_to_end(client):
+    response = client.post("/api/generate/stream", json={"prompt": PROMPT, "material": "316l"})
+    assert response.status_code == 200
+    frames = parse_sse(response.text)
+    result = frames[-1][1]
+    assert frames[-1][0] == "result"
+    assert set(result) == RESULT_KEYS
+    assert result["material"]["id"] == "316l" and result["material"]["name"] == "316L 不锈钢"
+    assert result["material"]["source"] == "selected"
+    assert result["params"]["material"] == "316L 不锈钢"
+    assert result["assumptions"] == []
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.98 / 1e6, 3))
+    # the material landed in the published drawing (title block + technical requirements)
+    dxf = client.get(result["drawing_dxf_url"])
+    assert dxf.status_code == 200
+    for needle in ("316L 不锈钢", "GB/T 1220-2007", "固溶处理（供货状态）", "本色（酸洗钝化）", "方形法兰盘"):
+        assert needle in dxf.text, needle
+    svg = client.get(result["drawing_svg_url"])
+    assert "316L 不锈钢" in svg.text
+    # PDF + MBD + QA artifacts follow the selected material as well
+    pdf = client.get(result["drawing_pdf_url"])
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    mbd = client.get(result["mbd_url"]).json()
+    assert mbd["material"]["id"] == "316l" and mbd["material"]["name"] == "316L 不锈钢"
+    assert result["drawing_qa"]["status"] == "passed" and result["drawing_qa"]["publishable"] is True
+    assert client.get(result["drawing_qa_url"]).json()["gate"]["publishable"] is True
+
+
 def test_stream_emits_error_frame_when_worker_raises(client, monkeypatch):
     from app.routes import generate as generate_routes
 
-    def boom(prompt, task_id, settings, on_event=None):
+    def boom(prompt, task_id, settings, on_event=None, material=None):
         if on_event is not None:
             on_event({"event": "stage", "data": {"stage": "fallback", "status": "start"}})
         raise RuntimeError("fallback CAD script failed: boom")
@@ -247,9 +354,20 @@ def test_fake_llm_streaming_event_order(tmp_path, monkeypatch):
     assert result["retries"] == 1
     assert result["model"] == "demo-model"
     assert len(calls) == 2
+    # the resolved material is part of the design request sent to the LLM
+    first_request = calls[0]["messages"][1]["content"]
+    assert PROMPT in first_request
+    assert "Material: 45钢" in first_request and "GB/T 699-2015" in first_request
+    assert result["material"]["id"] == "45" and result["material"]["source"] == "default"
+    assert result["params"]["material"] == "45钢"
+    assert result["assumptions"] == []
+    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
     assert result["attempts"][0]["ok"] is False and "ZeroDivisionError" in result["attempts"][0]["error"]
     assert result["attempts"][1]["ok"] is True and result["attempts"][1]["error"] is None
     assert "ZeroDivisionError" in calls[1]["messages"][-1]["content"]
+    # the successful LLM attempt runs through the MBD/QA/PDF worker pipeline too
+    assert result["drawing_pdf_url"] and result["drawing_qa_url"] and result["mbd_url"]
+    assert result["drawing_qa"]["publishable"] is True and result["drawing_qa"]["summary"]["fail"] == 0
 
     # exact stage order
     stages = [
@@ -373,6 +491,9 @@ def test_streaming_llm_failures_then_fallback_events(tmp_path, monkeypatch):
 
     assert len(calls) == 4  # 1 initial + 3 retries, all failing
     assert result["source"] == "fallback" and result["retries"] == 3 and result["model"] is None
+    # legacy fake run without MBD/QA artifacts: additive fields default to None (never a synthetic pass)
+    assert result["drawing_pdf_url"] is None and result["drawing_qa_url"] is None and result["mbd_url"] is None
+    assert result["drawing_qa"] is None
 
     llm_errors = [
         e["data"] for e in events
