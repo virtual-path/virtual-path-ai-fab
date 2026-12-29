@@ -3,13 +3,33 @@
 // history, project import/export and layout (sidebar + workspace + composer).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
+import type { ChatActions, ChatPanelProps } from './components/ChatPanel';
 import Composer from './components/Composer';
 import ReportPanel from './components/ReportPanel';
-import RightRail from './components/RightRail';
+import RightRail, { type RailTab } from './components/RightRail';
 import SettingsModal, { type SettingsTab } from './components/SettingsModal';
 import Sidebar from './components/Sidebar';
 import Timeline from './components/Timeline';
-import Viewport3D from './components/Viewport3D';
+import Viewport3D, { type GenAnimState } from './components/Viewport3D';
+import {
+  GEN_STAGE_KEYS,
+  PROCESS_STEPS,
+  REPORT_STEPS,
+  SIMULATE_STEPS,
+  applyGenerateStageEvent,
+  buildRestoredChat,
+  errorDetailOf,
+  finalizeStages,
+  initialGenStages,
+  lastCodeLines,
+  miniStages,
+  shortError,
+  timedCall,
+  upsertStage,
+  type ChatAssistantItem,
+  type ChatItem,
+  type FlowOutcome,
+} from './chat';
 import {
   IconAlert,
   IconArrowUpRight,
@@ -57,10 +77,23 @@ interface RestoreInput {
   prompt: string;
   workpieces?: number | null;
   seed?: number | null;
+  /** ISO timestamp of the task (used for the static chat transcript meta line). */
+  at?: string | null;
   gen: GenerateResponse | null;
   proc: ProcessResponse | null;
   sim: SimulateResponse | null;
   report: ReportResponse | null;
+}
+
+/** Spec for one timed mini-stage flow (process / simulate / report). */
+interface MiniSpec<T> {
+  kind: 'process' | 'simulate' | 'report';
+  keys: readonly string[];
+  stepMs: number;
+  call: () => Promise<T>;
+  opId: number;
+  applyResult: (res: T) => void;
+  attach: (res: T) => Partial<ChatAssistantItem>;
 }
 
 export default function App() {
@@ -271,6 +304,77 @@ export default function App() {
     [plan, notify],
   );
 
+  // --- AI chat transcript -----------------------------------------------------
+  const [chat, setChat] = useState<ChatItem[]>([]);
+  const [railTab, setRailTab] = useState<RailTab>('chat');
+
+  const msgSeq = useRef(0);
+  const nextMsgId = useCallback(
+    (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++msgSeq.current}`,
+    [],
+  );
+
+  // Monotonic token: a new action, reset or restore invalidates in-flight work.
+  const opSeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const timersRef = useRef<Set<number>>(new Set());
+
+  const addTimer = useCallback((fn: () => void, ms: number): number => {
+    const id = window.setTimeout(() => {
+      timersRef.current.delete(id);
+      if (mountedRef.current) fn();
+    }, ms);
+    timersRef.current.add(id);
+    return id;
+  }, []);
+
+  const cancelTimer = useCallback((id: number) => {
+    window.clearTimeout(id);
+    timersRef.current.delete(id);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opSeqRef.current += 1;
+      streamAbortRef.current?.abort();
+      timersRef.current.forEach((id) => window.clearTimeout(id));
+      timersRef.current.clear();
+    };
+  }, []);
+
+  const cancelInFlight = useCallback(() => {
+    opSeqRef.current += 1;
+    busyRef.current = false;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    timersRef.current.forEach((id) => window.clearTimeout(id));
+    timersRef.current.clear();
+  }, []);
+
+  const patchChatItem = useCallback(
+    (itemId: string, fn: (item: ChatAssistantItem) => ChatAssistantItem) => {
+      setChat((prev) =>
+        prev.map((it) => (it.id === itemId && it.role === 'assistant' ? fn(it) : it)),
+      );
+    },
+    [],
+  );
+
+  const appendUserMessage = useCallback(
+    (text: string, units: number, seedVal: number) => {
+      const at = Date.now();
+      setChat((prev) => [
+        ...prev,
+        { id: nextMsgId('user'), role: 'user', at, text, workpieces: units, seed: seedVal },
+      ]);
+    },
+    [nextMsgId],
+  );
+
   // --- Stage helpers ----------------------------------------------------------
   const clearStageError = useCallback((stage: Stage) => {
     setStageErrors((prev) => {
@@ -281,6 +385,393 @@ export default function App() {
     });
   }, []);
 
+  // Shared post-generate state reset for single-step and demo runs.
+  const applyGenerateResult = useCallback((res: GenerateResponse) => {
+    setGen(res);
+    setPartRevision((r) => r + 1);
+    setTaskId(res.task_id);
+    setProc(null);
+    setSim(null);
+    setReport(null);
+    setReportOpen(false);
+    clockRef.current.t = 0;
+    setUiTime(0);
+    setPlaying(false);
+    setViewMode('part');
+  }, []);
+
+  // --- Pipeline flows (append live AI messages to the chat) --------------------
+
+  /**
+   * Generate CAD: tries SSE first, transitions the live chat item into a
+   * result card, and falls back to the synchronous POST + timed stage
+   * animation when the stream fails before sending result/error.
+   */
+  const runGenerateFlow = useCallback(
+    async (opts: {
+      text: string;
+      reuseTaskId: string | null;
+      opId: number;
+      applyResult: (res: GenerateResponse) => void;
+    }): Promise<FlowOutcome<GenerateResponse>> => {
+      const { text, reuseTaskId, opId, applyResult } = opts;
+      const isCurrent = () => opSeqRef.current === opId;
+      const startedAt = Date.now();
+      const id = nextMsgId('gen');
+      const live: ChatAssistantItem = {
+        id,
+        role: 'assistant',
+        kind: 'generate',
+        at: startedAt,
+        live: true,
+        startedAt,
+        stages: initialGenStages(),
+        codeTail: '',
+        codeMode: 'skeleton',
+        error: null,
+        errorDetail: null,
+        gen: null,
+      };
+      setChat((prev) => [...prev, live]);
+
+      // Batch fast LLM deltas: flush at most every ~70 ms (~14 Hz).
+      let deltaBuf = '';
+      let deltaTimer: number | null = null;
+      const flushDelta = () => {
+        if (deltaTimer !== null) {
+          window.clearTimeout(deltaTimer);
+          deltaTimer = null;
+        }
+        if (!deltaBuf) return;
+        const chunk = deltaBuf;
+        deltaBuf = '';
+        if (!isCurrent()) return;
+        patchChatItem(id, (it) => ({
+          ...it,
+          codeTail: (it.codeTail ?? '') + chunk,
+          codeMode: 'stream',
+        }));
+      };
+      const queueDelta = (chunk: string) => {
+        deltaBuf += chunk;
+        if (deltaTimer !== null) return;
+        deltaTimer = window.setTimeout(flushDelta, 70);
+      };
+      const stopDeltaTimer = () => {
+        if (deltaTimer !== null) {
+          window.clearTimeout(deltaTimer);
+          deltaTimer = null;
+        }
+      };
+
+      let sseResult: GenerateResponse | null = null;
+      let sseSawError = false;
+      let sseErrorDetail = '';
+
+      const onEvent = (event: string, data: unknown) => {
+        if (!isCurrent()) return;
+        if (event === 'task' || event === 'attempt') return;
+        if (event === 'stage') {
+          const ev = (data && typeof data === 'object' ? data : {}) as {
+            stage?: unknown;
+            status?: unknown;
+            attempt?: unknown;
+          };
+          const retryingLlm =
+            ev.stage === 'llm' && ev.status === 'start' && Number(ev.attempt) > 1;
+          if (retryingLlm) {
+            // A new LLM attempt streams a fresh script; drop the failed draft.
+            deltaBuf = '';
+            stopDeltaTimer();
+          }
+          patchChatItem(id, (it) => {
+            const stages = applyGenerateStageEvent(it.stages, data);
+            const next: ChatAssistantItem = { ...it, stages };
+            if (retryingLlm) {
+              next.codeTail = '';
+              next.codeMode = 'skeleton';
+            } else if (ev.stage === 'fallback' && !(it.codeTail ?? '').trim()) {
+              next.codeMode = 'fallback';
+            }
+            return next;
+          });
+          return;
+        }
+        if (event === 'llm_delta') {
+          const chunk =
+            data && typeof data === 'object' ? (data as { text?: unknown }).text : undefined;
+          if (typeof chunk === 'string' && chunk.length > 0) queueDelta(chunk);
+          return;
+        }
+        if (event === 'result') {
+          if (
+            data &&
+            typeof data === 'object' &&
+            typeof (data as { task_id?: unknown }).task_id === 'string'
+          ) {
+            sseResult = data as GenerateResponse;
+          }
+          return;
+        }
+        if (event === 'error') {
+          sseSawError = true;
+          let detail = '';
+          if (
+            data &&
+            typeof data === 'object' &&
+            typeof (data as { detail?: unknown }).detail === 'string'
+          ) {
+            detail = (data as { detail: string }).detail;
+          } else if (typeof data === 'string') {
+            detail = data;
+          }
+          sseErrorDetail = detail.trim() || '生成失败';
+        }
+      };
+
+      const finalizeSuccess = (res: GenerateResponse) => {
+        const elapsed = Date.now() - startedAt;
+        // Apply pipeline state first so React batches it with hiding the overlay.
+        applyResult(res);
+        patchChatItem(id, (it) => ({
+          ...it,
+          live: false,
+          elapsedMs: elapsed,
+          codeMode: 'none',
+          gen: res,
+          error: null,
+          errorDetail: null,
+          stages: finalizeStages(it.stages, true, res),
+        }));
+      };
+
+      const finalizeError = (msg: string, detail: string | null) => {
+        const elapsed = Date.now() - startedAt;
+        patchChatItem(id, (it) => ({
+          ...it,
+          live: false,
+          elapsedMs: elapsed,
+          codeMode: 'none',
+          error: msg,
+          errorDetail: detail && detail.trim() && detail.trim() !== msg ? detail.trim() : null,
+          stages: finalizeStages(it.stages, false, null),
+        }));
+      };
+
+      // 1) SSE endpoint (falls through to sync POST when unavailable).
+      const controller = new AbortController();
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = controller;
+      try {
+        await api.generateStream(
+          { prompt: text, task_id: reuseTaskId },
+          { onEvent, signal: controller.signal },
+        );
+      } catch {
+        // Decided below: a result/error event may already have arrived.
+      }
+      if (streamAbortRef.current === controller) streamAbortRef.current = null;
+      if (!isCurrent()) {
+        stopDeltaTimer();
+        return { res: null, errorMsg: null, stale: true };
+      }
+      flushDelta();
+
+      if (sseSawError) {
+        // An explicit backend error is a failure — never silently fall back.
+        const detail = sseErrorDetail || '生成失败';
+        const msg = shortError(detail);
+        finalizeError(msg, detail);
+        return { res: null, errorMsg: msg, stale: false };
+      }
+      if (sseResult) {
+        const res = sseResult;
+        finalizeSuccess(res);
+        return { res, errorMsg: null, stale: false };
+      }
+
+      // 2) Sync fallback: deterministic timed stage animation around the POST.
+      patchChatItem(id, (it) => ({
+        ...it,
+        stages: upsertStage(initialGenStages(), 'understand', 0, 'running'),
+        codeTail: '',
+        codeMode: 'skeleton',
+      }));
+      const syncTimers: number[] = [];
+      const syncPlan: {
+        at: number;
+        done: [string, number];
+        run?: [string, number];
+        fallback?: boolean;
+      }[] = [
+        { at: 900, done: ['understand', 0], run: ['llm', 1] },
+        { at: 3400, done: ['llm', 1], run: ['validate', 1] },
+        { at: 4500, done: ['validate', 1], run: ['run', 1] },
+        { at: 6600, done: ['run', 1], run: ['fallback', 0], fallback: true },
+      ];
+      syncPlan.forEach((step) => {
+        syncTimers.push(
+          addTimer(() => {
+            if (!isCurrent()) return;
+            patchChatItem(id, (it) => {
+              let stages = upsertStage(it.stages, step.done[0], step.done[1], 'done');
+              if (step.run) stages = upsertStage(stages, step.run[0], step.run[1], 'running');
+              const next: ChatAssistantItem = { ...it, stages };
+              if (step.fallback && !(it.codeTail ?? '').trim()) next.codeMode = 'fallback';
+              return next;
+            });
+          }, step.at),
+        );
+      });
+      const cancelSyncTimers = () => syncTimers.forEach((t) => cancelTimer(t));
+
+      let syncRes: GenerateResponse | null = null;
+      let syncErr: unknown = null;
+      try {
+        syncRes = await api.generate({ prompt: text, task_id: reuseTaskId });
+      } catch (err) {
+        syncErr = err;
+      }
+      cancelSyncTimers();
+      if (!isCurrent()) return { res: null, errorMsg: null, stale: true };
+      if (syncRes) {
+        finalizeSuccess(syncRes);
+        return { res: syncRes, errorMsg: null, stale: false };
+      }
+      const msg = errorMessage(syncErr);
+      finalizeError(msg, errorDetailOf(syncErr));
+      return { res: null, errorMsg: msg, stale: false };
+    },
+    [addTimer, cancelTimer, nextMsgId, patchChatItem],
+  );
+
+  /** Advance mini stages 1..n-1 on timers while the real API call is in flight. */
+  const playMiniStages = useCallback(
+    (id: string, keys: readonly string[], stepMs: number, isCurrent: () => boolean) => {
+      const timers: number[] = [];
+      for (let i = 1; i < keys.length; i += 1) {
+        timers.push(
+          addTimer(() => {
+            if (!isCurrent()) return;
+            patchChatItem(id, (it) => {
+              const stages = upsertStage(
+                upsertStage(it.stages, keys[i - 1], 0, 'done'),
+                keys[i],
+                0,
+                'running',
+              );
+              return { ...it, stages };
+            });
+          }, stepMs * i),
+        );
+      }
+      return () => timers.forEach((t) => cancelTimer(t));
+    },
+    [addTimer, cancelTimer, patchChatItem],
+  );
+
+  const runMiniFlow = useCallback(
+    async <T,>(spec: MiniSpec<T>): Promise<FlowOutcome<T>> => {
+      const { kind, keys, stepMs, call, opId, applyResult, attach } = spec;
+      const isCurrent = () => opSeqRef.current === opId;
+      const startedAt = Date.now();
+      const id = nextMsgId(kind);
+      const live: ChatAssistantItem = {
+        id,
+        role: 'assistant',
+        kind,
+        at: startedAt,
+        live: true,
+        startedAt,
+        stages: upsertStage(miniStages(keys), keys[0], 0, 'running'),
+        error: null,
+        errorDetail: null,
+      };
+      setChat((prev) => [...prev, live]);
+      const clearAnim = playMiniStages(id, keys, stepMs, isCurrent);
+      const outcome = await timedCall(call, stepMs * keys.length);
+      clearAnim();
+      if (!isCurrent()) return { res: null, errorMsg: null, stale: true };
+      if (outcome.ok) {
+        const res = outcome.value;
+        applyResult(res);
+        patchChatItem(id, (it) => ({
+          ...it,
+          live: false,
+          elapsedMs: Date.now() - startedAt,
+          stages: finalizeStages(it.stages, true),
+          ...attach(res),
+        }));
+        return { res, errorMsg: null, stale: false };
+      }
+      const msg = errorMessage(outcome.error);
+      patchChatItem(id, (it) => ({
+        ...it,
+        live: false,
+        elapsedMs: Date.now() - startedAt,
+        error: msg,
+        errorDetail: errorDetailOf(outcome.error),
+        stages: finalizeStages(it.stages, false),
+      }));
+      return { res: null, errorMsg: msg, stale: false };
+    },
+    [nextMsgId, patchChatItem, playMiniStages],
+  );
+
+  const runProcessFlow = useCallback(
+    (
+      params: Record<string, unknown>,
+      reuseTaskId: string | null,
+      opId: number,
+      applyResult: (res: ProcessResponse) => void,
+    ) =>
+      runMiniFlow<ProcessResponse>({
+        kind: 'process',
+        keys: PROCESS_STEPS,
+        stepMs: 300,
+        call: () => api.process({ params, task_id: reuseTaskId }),
+        opId,
+        applyResult,
+        attach: (res) => ({ proc: res }),
+      }),
+    [runMiniFlow],
+  );
+
+  const runSimulateFlow = useCallback(
+    (
+      steps: ProcessResponse['steps'],
+      units: number,
+      reuseTaskId: string | null,
+      seedVal: number,
+      opId: number,
+      applyResult: (res: SimulateResponse) => void,
+    ) =>
+      runMiniFlow<SimulateResponse>({
+        kind: 'simulate',
+        keys: SIMULATE_STEPS,
+        stepMs: 340,
+        call: () => api.simulate({ steps, workpieces: units, task_id: reuseTaskId, seed: seedVal }),
+        opId,
+        applyResult,
+        attach: (res) => ({ sim: res }),
+      }),
+    [runMiniFlow],
+  );
+
+  const runReportFlow = useCallback(
+    (taskIdForReport: string, opId: number, applyResult: (res: ReportResponse) => void) =>
+      runMiniFlow<ReportResponse>({
+        kind: 'report',
+        keys: REPORT_STEPS,
+        stepMs: 360,
+        call: () => api.report(taskIdForReport),
+        opId,
+        applyResult,
+        attach: (res) => ({ report: res }),
+      }),
+    [runMiniFlow],
+  );
+
   // --- Pipeline actions -------------------------------------------------------
   const handleGenerate = useCallback(async () => {
     const text = prompt.trim();
@@ -288,100 +779,142 @@ export default function App() {
       notify('error', '请先输入零件描述');
       return;
     }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
     const reuseTask = taskId;
+    setRailTab('chat');
     setDemo(IDLE_DEMO);
     clearStageError('generate');
     setStageState((prev) => ({ ...prev, generate: 'running' }));
+    appendUserMessage(text, workpieces, seed);
     try {
-      const res = await api.generate({ prompt: text, task_id: reuseTask });
-      setGen(res);
-      setPartRevision((r) => r + 1);
-      setTaskId(res.task_id);
-      setProc(null);
-      setSim(null);
-      setReport(null);
-      setReportOpen(false);
-      clockRef.current.t = 0;
-      setUiTime(0);
-      setPlaying(false);
-      setViewMode('part');
-      setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
-      setStageErrors({});
-      notify('ok', `模型已生成（${res.source === 'llm' ? 'LLM 生成' : '兜底缓存'}）`);
-      void refreshTasks();
-    } catch (err) {
-      const msg = errorMessage(err);
-      setStageState((prev) => ({ ...prev, generate: 'error' }));
-      setStageErrors((prev) => ({ ...prev, generate: msg }));
-      notify('error', `生成模型失败：${msg}`);
+      const outcome = await runGenerateFlow({
+        text,
+        reuseTaskId: reuseTask,
+        opId,
+        applyResult: applyGenerateResult,
+      });
+      if (outcome.stale) return;
+      if (outcome.res) {
+        setStageState({ generate: 'done', process: 'idle', simulate: 'idle', report: 'idle' });
+        setStageErrors({});
+        notify('ok', `模型已生成（${outcome.res.source === 'llm' ? 'LLM 生成' : '兜底缓存'}）`);
+        void refreshTasks();
+      } else {
+        const msg = outcome.errorMsg ?? '生成失败';
+        setStageState((prev) => ({ ...prev, generate: 'error' }));
+        setStageErrors((prev) => ({ ...prev, generate: msg }));
+        notify('error', `生成模型失败：${msg}`);
+      }
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [prompt, taskId, notify, clearStageError, refreshTasks]);
+  }, [
+    prompt,
+    taskId,
+    workpieces,
+    seed,
+    notify,
+    clearStageError,
+    refreshTasks,
+    appendUserMessage,
+    runGenerateFlow,
+    applyGenerateResult,
+  ]);
 
   const handleProcess = useCallback(async () => {
     if (!gen) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
     const reuseTask = taskId;
+    setRailTab('chat');
     setDemo(IDLE_DEMO);
     clearStageError('process');
     setStageState((prev) => ({ ...prev, process: 'running' }));
     try {
-      const res = await api.process({ params: gen.params, task_id: reuseTask });
-      setProc(res);
-      setSim(null);
-      setReport(null);
-      setReportOpen(false);
-      clockRef.current.t = 0;
-      setUiTime(0);
-      setPlaying(false);
-      setViewMode('part');
-      setStageState({ generate: 'done', process: 'done', simulate: 'idle', report: 'idle' });
-      setStageErrors({});
-      notify('ok', `已生成 ${res.steps.length} 道工序`);
-      void refreshTasks();
-    } catch (err) {
-      const msg = errorMessage(err);
-      setStageState((prev) => ({ ...prev, process: 'error' }));
-      setStageErrors((prev) => ({ ...prev, process: msg }));
-      notify('error', `生成工序失败：${msg}`);
+      const outcome = await runProcessFlow(gen.params, reuseTask, opId, (res) => {
+        setProc(res);
+        setSim(null);
+        setReport(null);
+        setReportOpen(false);
+        clockRef.current.t = 0;
+        setUiTime(0);
+        setPlaying(false);
+        setViewMode('part');
+      });
+      if (outcome.stale) return;
+      if (outcome.res) {
+        setStageState({ generate: 'done', process: 'done', simulate: 'idle', report: 'idle' });
+        setStageErrors({});
+        notify('ok', `已生成 ${outcome.res.steps.length} 道工序`);
+        void refreshTasks();
+      } else {
+        const msg = outcome.errorMsg ?? '生成工序失败';
+        setStageState((prev) => ({ ...prev, process: 'error' }));
+        setStageErrors((prev) => ({ ...prev, process: msg }));
+        notify('error', `生成工序失败：${msg}`);
+      }
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [gen, taskId, notify, clearStageError, refreshTasks]);
+  }, [gen, taskId, notify, clearStageError, refreshTasks, runProcessFlow]);
 
   const handleSimulate = useCallback(async () => {
     if (!proc) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
     const reuseTask = taskId;
     const units = clampWorkpieces(workpiecesText);
+    setRailTab('chat');
     setDemo(IDLE_DEMO);
     clearStageError('simulate');
     setStageState((prev) => ({ ...prev, simulate: 'running' }));
     try {
-      const res = await api.simulate({
-        steps: proc.steps,
-        workpieces: units,
-        task_id: reuseTask,
-        seed,
+      const outcome = await runSimulateFlow(proc.steps, units, reuseTask, seed, opId, (res) => {
+        setSim(res);
+        if (res.task_id) setTaskId(res.task_id);
+        setReport(null);
+        setReportOpen(false);
+        // Auto: switch to line mode, reset to t=0 and start playing at 4×.
+        clockRef.current.t = 0;
+        setUiTime(0);
+        speedRef.current = 4;
+        setSpeed(4);
+        setViewMode('line');
+        setPlaying(true);
       });
-      setSim(res);
-      if (res.task_id) setTaskId(res.task_id);
-      setReport(null);
-      setReportOpen(false);
-      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'idle' });
-      setStageErrors({});
-      // Auto: switch to line mode, reset to t=0 and start playing at 4×.
-      clockRef.current.t = 0;
-      setUiTime(0);
-      speedRef.current = 4;
-      setSpeed(4);
-      setViewMode('line');
-      setPlaying(true);
-      const realSim = res.meta?.source === 'sim';
-      notify(realSim ? 'ok' : 'info', realSim ? '仿真完成 · 数据来自真实 sim' : '仿真完成 · 使用本地兜底轨迹');
-      void refreshTasks();
-    } catch (err) {
-      const msg = errorMessage(err);
-      setStageState((prev) => ({ ...prev, simulate: 'error' }));
-      setStageErrors((prev) => ({ ...prev, simulate: msg }));
-      notify('error', `运行仿真失败：${msg}`);
+      if (outcome.stale) return;
+      if (outcome.res) {
+        setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'idle' });
+        setStageErrors({});
+        const realSim = outcome.res.meta?.source === 'sim';
+        notify(
+          realSim ? 'ok' : 'info',
+          realSim ? '仿真完成 · 数据来自真实 sim' : '仿真完成 · 使用本地兜底轨迹',
+        );
+        void refreshTasks();
+      } else {
+        const msg = outcome.errorMsg ?? '运行仿真失败';
+        setStageState((prev) => ({ ...prev, simulate: 'error' }));
+        setStageErrors((prev) => ({ ...prev, simulate: msg }));
+        notify('error', `运行仿真失败：${msg}`);
+      }
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [proc, taskId, workpiecesText, seed, notify, clearStageError, refreshTasks]);
+  }, [
+    proc,
+    taskId,
+    workpiecesText,
+    seed,
+    notify,
+    clearStageError,
+    refreshTasks,
+    runSimulateFlow,
+  ]);
 
   const handleReport = useCallback(async () => {
     const tid = sim?.task_id || taskId;
@@ -389,23 +922,33 @@ export default function App() {
       notify('info', '请先运行仿真，再生成报告');
       return;
     }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
+    setRailTab('chat');
     setDemo(IDLE_DEMO);
     clearStageError('report');
     setStageState((prev) => ({ ...prev, report: 'running' }));
     try {
-      const res = await api.report(tid);
-      setReport(res);
-      setReportOpen(true);
-      setStageState((prev) => ({ ...prev, report: 'done' }));
-      notify('ok', `报告已生成：${res.verdict_label || res.verdict}`);
-      void refreshTasks();
-    } catch (err) {
-      const msg = errorMessage(err);
-      setStageState((prev) => ({ ...prev, report: 'error' }));
-      setStageErrors((prev) => ({ ...prev, report: msg }));
-      notify('error', `生成报告失败：${msg}`);
+      const outcome = await runReportFlow(tid, opId, (res) => {
+        setReport(res);
+        setReportOpen(true);
+      });
+      if (outcome.stale) return;
+      if (outcome.res) {
+        setStageState((prev) => ({ ...prev, report: 'done' }));
+        notify('ok', `报告已生成：${outcome.res.verdict_label || outcome.res.verdict}`);
+        void refreshTasks();
+      } else {
+        const msg = outcome.errorMsg ?? '生成报告失败';
+        setStageState((prev) => ({ ...prev, report: 'error' }));
+        setStageErrors((prev) => ({ ...prev, report: msg }));
+        notify('error', `生成报告失败：${msg}`);
+      }
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
     }
-  }, [sim, taskId, notify, clearStageError, refreshTasks]);
+  }, [sim, taskId, notify, clearStageError, refreshTasks, runReportFlow]);
 
   const handleDemo = useCallback(async () => {
     const text = prompt.trim();
@@ -413,14 +956,19 @@ export default function App() {
       notify('error', '请先输入零件描述');
       return;
     }
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const opId = ++opSeqRef.current;
     const units = clampWorkpieces(workpiecesText);
+    const seedVal = seed;
+    setRailTab('chat');
     setReportOpen(false);
     setStageErrors({});
     setDemo({ active: true, stage: 'generate', done: false, error: null });
     setStageState({ generate: 'running', process: 'idle', simulate: 'idle', report: 'idle' });
+    appendUserMessage(text, units, seedVal);
 
-    const fail = (stage: Stage, err: unknown) => {
-      const msg = errorMessage(err);
+    const fail = (stage: Stage, msg: string) => {
       setStageState((prev) => ({ ...prev, [stage]: 'error' }));
       setStageErrors((prev) => ({ ...prev, [stage]: msg }));
       setDemo({
@@ -433,76 +981,90 @@ export default function App() {
       void refreshTasks();
     };
 
-    // 1) Generate CAD ---------------------------------------------------------
-    let g: GenerateResponse;
     try {
-      g = await api.generate({ prompt: text, task_id: null });
-    } catch (err) {
-      fail('generate', err);
-      return;
-    }
-    setGen(g);
-    setPartRevision((r) => r + 1);
-    setTaskId(g.task_id);
-    setProc(null);
-    setSim(null);
-    setReport(null);
-    clockRef.current.t = 0;
-    setUiTime(0);
-    setPlaying(false);
-    setViewMode('part');
+      // 1) Generate CAD -------------------------------------------------------
+      const gOutcome = await runGenerateFlow({
+        text,
+        reuseTaskId: null,
+        opId,
+        applyResult: applyGenerateResult,
+      });
+      if (gOutcome.stale) return;
+      const g = gOutcome.res;
+      if (!g) {
+        fail('generate', gOutcome.errorMsg ?? '生成失败');
+        return;
+      }
 
-    // 2) Process plan ---------------------------------------------------------
-    setDemo({ active: true, stage: 'process', done: false, error: null });
-    setStageState({ generate: 'done', process: 'running', simulate: 'idle', report: 'idle' });
-    let p: ProcessResponse;
-    try {
-      p = await api.process({ params: g.params, task_id: g.task_id });
-    } catch (err) {
-      fail('process', err);
-      return;
-    }
-    setProc(p);
+      // 2) Process plan -------------------------------------------------------
+      setDemo({ active: true, stage: 'process', done: false, error: null });
+      setStageState({ generate: 'done', process: 'running', simulate: 'idle', report: 'idle' });
+      const pOutcome = await runProcessFlow(g.params, g.task_id, opId, (res) => setProc(res));
+      if (pOutcome.stale) return;
+      const p = pOutcome.res;
+      if (!p) {
+        fail('process', pOutcome.errorMsg ?? '生成工序失败');
+        return;
+      }
 
-    // 3) Simulate -------------------------------------------------------------
-    setDemo({ active: true, stage: 'simulate', done: false, error: null });
-    setStageState({ generate: 'done', process: 'done', simulate: 'running', report: 'idle' });
-    let s: SimulateResponse;
-    try {
-      s = await api.simulate({ steps: p.steps, workpieces: units, task_id: g.task_id, seed });
-    } catch (err) {
-      fail('simulate', err);
-      return;
-    }
-    setSim(s);
-    if (s.task_id) setTaskId(s.task_id);
-    clockRef.current.t = 0;
-    setUiTime(0);
-    speedRef.current = 4;
-    setSpeed(4);
-    setViewMode('line');
-    setPlaying(true);
+      // 3) Simulate -----------------------------------------------------------
+      setDemo({ active: true, stage: 'simulate', done: false, error: null });
+      setStageState({ generate: 'done', process: 'done', simulate: 'running', report: 'idle' });
+      const sOutcome = await runSimulateFlow(p.steps, units, g.task_id, seedVal, opId, (res) => {
+        setSim(res);
+        if (res.task_id) setTaskId(res.task_id);
+        clockRef.current.t = 0;
+        setUiTime(0);
+        speedRef.current = 4;
+        setSpeed(4);
+        setViewMode('line');
+        setPlaying(true);
+      });
+      if (sOutcome.stale) return;
+      const s = sOutcome.res;
+      if (!s) {
+        fail('simulate', sOutcome.errorMsg ?? '运行仿真失败');
+        return;
+      }
 
-    // 4) Report ---------------------------------------------------------------
-    setDemo({ active: true, stage: 'report', done: false, error: null });
-    setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'running' });
-    let r: ReportResponse;
-    try {
-      r = await api.report(s.task_id || g.task_id);
-    } catch (err) {
-      fail('report', err);
-      return;
+      // 4) Report -------------------------------------------------------------
+      setDemo({ active: true, stage: 'report', done: false, error: null });
+      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'running' });
+      const rOutcome = await runReportFlow(s.task_id || g.task_id, opId, (res) => {
+        setReport(res);
+        setReportOpen(true);
+      });
+      if (rOutcome.stale) return;
+      const r = rOutcome.res;
+      if (!r) {
+        fail('report', rOutcome.errorMsg ?? '生成报告失败');
+        return;
+      }
+
+      setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'done' });
+      setDemo({ active: false, stage: null, done: true, error: null });
+      notify('ok', `一键演示完成：${r.verdict_label || r.verdict}`);
+      void refreshTasks();
+    } finally {
+      if (opSeqRef.current === opId) busyRef.current = false;
     }
-    setReport(r);
-    setReportOpen(true);
-    setStageState({ generate: 'done', process: 'done', simulate: 'done', report: 'done' });
-    setDemo({ active: false, stage: null, done: true, error: null });
-    notify('ok', `一键演示完成：${r.verdict_label || r.verdict}`);
-    void refreshTasks();
-  }, [prompt, workpiecesText, seed, notify, refreshTasks]);
+  }, [
+    prompt,
+    workpiecesText,
+    seed,
+    notify,
+    refreshTasks,
+    appendUserMessage,
+    runGenerateFlow,
+    runProcessFlow,
+    runSimulateFlow,
+    runReportFlow,
+    applyGenerateResult,
+  ]);
 
   // --- New task / restore / history --------------------------------------------
   const resetToNewTask = useCallback(() => {
+    cancelInFlight();
     setTaskId(null);
     setGen(null);
     setProc(null);
@@ -519,7 +1081,9 @@ export default function App() {
     setStageState(IDLE_STAGES);
     setStageErrors({});
     setDemo(IDLE_DEMO);
-  }, [prefs.defaultWorkpieces, prefs.seed]);
+    setChat([]);
+    setRailTab('chat');
+  }, [prefs.defaultWorkpieces, prefs.seed, cancelInFlight]);
 
   // Shared by history clicks and project import. Never auto-plays.
   const restoreState = useCallback(
@@ -541,10 +1105,15 @@ export default function App() {
           : typeof p.seed === 'number' && Number.isFinite(p.seed)
             ? p.seed
             : prefs.seed;
+      const restoredWp = clampWorkpieces(nextWp);
+      const restoredSeed = Math.max(0, Math.round(nextSeed));
+      const atMs = p.at ? Date.parse(p.at) : NaN;
+      const at = Number.isFinite(atMs) ? atMs : Date.now();
 
+      cancelInFlight();
       setPrompt(p.prompt);
-      setWorkpiecesText(String(clampWorkpieces(nextWp)));
-      setSeed(Math.max(0, Math.round(nextSeed)));
+      setWorkpiecesText(String(restoredWp));
+      setSeed(restoredSeed);
       setTaskId(p.taskId);
       setGen(p.gen);
       setProc(p.proc);
@@ -565,8 +1134,25 @@ export default function App() {
       setDemo(IDLE_DEMO);
       setReportOpen(false);
       setSettingsOpen(false);
+      // Static transcript rebuilt from the restored payloads (no animation).
+      setChat(
+        buildRestoredChat(
+          {
+            prompt: p.prompt,
+            workpieces: restoredWp,
+            seed: restoredSeed,
+            at,
+            gen: p.gen,
+            proc: p.proc,
+            sim: p.sim,
+            report: p.report,
+          },
+          nextMsgId,
+        ),
+      );
+      setRailTab('chat');
     },
-    [workpiecesText, prefs.seed],
+    [workpiecesText, prefs.seed, cancelInFlight, nextMsgId],
   );
 
   const handleOpenTask = useCallback(
@@ -576,6 +1162,7 @@ export default function App() {
         restoreState({
           taskId: detail.id || id,
           prompt: typeof detail.prompt === 'string' ? detail.prompt : '',
+          at: detail.created_at ?? null,
           gen: detail.generate ?? null,
           proc: detail.process ?? null,
           sim: detail.simulate ?? null,
@@ -765,6 +1352,63 @@ export default function App() {
       : titleSource
     : '新任务';
 
+  // --- Derived chat / overlay props --------------------------------------------
+  // Viewport overlay state is derived from the live generate chat item so the
+  // overlay and the transcript always show the same stage + streamed code.
+  const genAnim = useMemo<GenAnimState | null>(() => {
+    let live: ChatAssistantItem | null = null;
+    for (let i = chat.length - 1; i >= 0; i -= 1) {
+      const item = chat[i];
+      if (item.role === 'assistant' && item.kind === 'generate' && item.live) {
+        live = item;
+        break;
+      }
+    }
+    if (!live) return null;
+    const stages = live.stages;
+    const running = stages.find((s) => s.status === 'running');
+    const touched = [...stages].reverse().find((s) => s.status !== 'pending');
+    const activeKey = running?.key ?? touched?.key ?? 'understand';
+    const orderIndex = (GEN_STAGE_KEYS as readonly string[]).indexOf(activeKey);
+    const step = Math.min(GEN_STAGE_KEYS.length, Math.max(1, orderIndex + 1));
+    const code = (live.codeTail ?? '').trim();
+    return {
+      active: true,
+      label: running?.label ?? (touched ? '正在整理生成结果…' : '正在理解零件需求…'),
+      step,
+      total: GEN_STAGE_KEYS.length,
+      codeTail: code ? lastCodeLines(live.codeTail ?? '', 5) : '',
+      startedAt: live.startedAt,
+      fallback: running?.key === 'fallback' || live.codeMode === 'fallback',
+    };
+  }, [chat]);
+
+  const chatActions = useMemo<ChatActions>(
+    () => ({
+      onPickExample: (text: string) => setPrompt(text),
+      onProcess: () => void handleProcess(),
+      onSimulate: () => void handleSimulate(),
+      onReport: () => void handleReport(),
+      onOpenReport: (target: ReportResponse) => {
+        setReport(target);
+        setReportOpen(true);
+      },
+      onViewPart: () => setViewMode('part'),
+    }),
+    [handleProcess, handleSimulate, handleReport],
+  );
+
+  const chatPanelProps = useMemo<ChatPanelProps>(
+    () => ({
+      items: chat,
+      busy: anyBusy,
+      hasProc: !!proc,
+      hasSim: !!sim,
+      actions: chatActions,
+    }),
+    [chat, anyBusy, proc, sim, chatActions],
+  );
+
   return (
     <div className={`app ${prefs.sidebarCollapsed ? 'is-collapsed' : ''}`}>
       <Sidebar
@@ -864,6 +1508,7 @@ export default function App() {
               plan={plan}
               getTime={getTime}
               lineCounts={counts}
+              genAnim={genAnim}
             />
             <Timeline
               hasPlan={!!plan}
@@ -879,12 +1524,15 @@ export default function App() {
           </section>
 
           <RightRail
+            tab={railTab}
+            onTabChange={setRailTab}
             sim={sim}
             proc={proc}
             gen={gen}
             taskId={taskId}
             health={health}
             onOpenSettings={() => openSettings('model')}
+            chat={chatPanelProps}
           />
         </main>
 

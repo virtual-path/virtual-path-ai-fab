@@ -15,7 +15,7 @@ Online prelim 2026-11-29 → submission 2027-01-21 · Guangzhou semi-final 2027-
 | Area | State |
 |---|---|
 | **Backend** (`backend/`, FastAPI + build123d + SQLite) | Implemented and tested: `generate → process → simulate → report`, LLM settings, sandboxed CAD runner, LLM retry loop, cached fallbacks, deterministic local simulation fallback |
-| **Frontend** (`frontend/`, React 19 + TypeScript + Vite + Three.js) | **Industrial ChatGPT-style desktop UI**: dark navy sidebar (brand, 新任务, task history with restore/delete, project files export/import `.aifab.json`, 设置, status line), light workspace (3D viewport card, right rail with **KPI / 工序 / 记录** tabs, timeline), bottom **composer** (auto-growing prompt, 示例 menu, workpieces/seed, step buttons + 一键演示), unified **Settings** modal (通用 / 模型 / 关于) and the feasibility report drawer. Light editorial visual language (off-white canvas, white cards, navy `#0e2146`, electric blue `#1a52a1`). The standalone HTML report uses the same design |
+| **Frontend** (`frontend/`, React 19 + TypeScript + Vite + Three.js) | **Industrial ChatGPT-style desktop UI**: dark navy sidebar (brand, 新任务, task history with restore/delete, project files export/import `.aifab.json`, 设置, status line), light workspace (3D viewport card, right rail with **KPI / 工序 / 记录** tabs, timeline), bottom **composer** (auto-growing prompt, 示例 menu, workpieces/seed, step buttons + 一键演示), unified **Settings** modal (通用 / 模型 / 关于) and the feasibility report drawer. Light editorial visual language (off-white canvas, white cards, navy `#0e2146`, electric blue `#1a52a1`). Right rail tab **对话** (default) is an AI chat thread with live SSE-driven generation progress: stage timeline, streaming build123d code, retry notices, result cards (generate / simulate / report) and quick actions; while generating, the 3D viewport plays an `AI 建模引擎` animation (orbit rings, scan line, floating code, step/elapsed HUD). The standalone HTML report uses the same design |
 | **Containers** (`deploy/sim.Dockerfile`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, `docker-compose.yml`) | **Authored but NOT executed in the authoring environment** — the Docker daemon was not running there (CI only checks `docker compose config -q` syntax). Verify with `docker compose up --build` on a machine with Docker. |
 | **Verified path** | Local development: Python 3.12 venv + Uvicorn on `:8000`, Vite dev server on `:5173`, `virtual-path-sim` on `:8090` (or the automatic local fallback). Exercised end-to-end against a real isolated sim and driven through headless Chrome (one-click demo finishes in ~8 s, 0 console errors) |
 | **Verified LLM path (authoring probe)** | One live request to a Zhipu GLM endpoint via the OpenAI-compatible client produced a working flange script on the first attempt (no retries, STL exported); offline demonstrations use the cached fallback |
@@ -24,12 +24,13 @@ Online prelim 2026-11-29 → submission 2027-01-21 · Guangzhou semi-final 2027-
 
 ## Screenshots (real Vite + FastAPI + virtual-path-sim stack)
 
-<img src="docs/screenshots/line-playback.png" width="860" alt="Industrial ChatGPT-style shell: navy sidebar with history and project files, 3D line playback, KPI rail, bottom composer">
-<img src="docs/screenshots/part-preview.png" width="860" alt="Part preview tab with STL flange, dimensions and KPI rail">
+<img src="docs/screenshots/chat-progress.png" width="860" alt="AI generation in progress: viewport AI-building animation + chat progress timeline with streaming code">
+<img src="docs/screenshots/part-preview.png" width="860" alt="Part preview with the chat result card (model, elapsed time, retries, triangles, bbox, params, script)">
+<img src="docs/screenshots/line-playback.png" width="860" alt="Line playback with simulation and report result cards in the AI chat">
 <img src="docs/screenshots/report.png" width="860" alt="Feasibility report drawer: verdict, KPIs, findings, suggestions">
 <img src="docs/screenshots/settings.png" width="860" alt="Settings modal - model tab (LLM mode, base URL, model, API key)">
 
-> Captured on 2026-12-28 from the real stack (demo prompt, 10 workpieces, seed 42, cached fallback script): 8 good / 2 NG at S4, takt 86.7 s, bottleneck S1, verdict `有条件可行`. The shell follows an "industrial ChatGPT" layout (navy sidebar + light canvas + bottom composer + right detail tabs) in the light editorial visual language; history, project files and settings are stored locally (SQLite / localStorage).
+> Captured on 2026-12-29 from the real stack (demo prompt, 10 workpieces, seed 42; live LLM streaming via an OpenAI-compatible endpoint and cached-fallback mode both verified): 8 good / 2 NG at S4, takt 86.7 s, bottleneck S1, verdict `有条件可行`. Generation is a visible process — `POST /api/generate/stream` pushes SSE stage events and LLM token deltas; the viewport plays an "AI building" animation and the 对话 tab shows the live stage timeline, streaming build123d code and result cards (then process / simulate / report cards). History, project files and settings are stored locally (SQLite / localStorage).
 
 ---
 
@@ -242,6 +243,7 @@ Base URL `/api`; all bodies are JSON (UTF-8); errors use `{"detail": "..."}`. Th
 |---|---|---|
 | `GET /api/health` | Liveness + effective LLM mode/configured + sim URL | §1 |
 | `POST /api/generate` | Prompt → build123d script → sandboxed run → STL/STEP + `params` + `metrics` + `attempts` (`source`: `llm` / `fallback`, `retries` 0..3) | §2 |
+| `POST /api/generate/stream` | Same request body as `/api/generate`, streamed as SSE: `task`, `stage`, `llm_delta` (streamed LLM tokens), `attempt`, `result` / `error` | §10 |
 | `POST /api/process` | CAD `params` → ordered `steps` (mill S1, drill S2, deburr S3, inspect S4) + `rules`; rule/template-first, LLM never required | §3 |
 | `POST /api/simulate` | `steps` + `workpieces` (1..100, default 10) + `seed` (default 42) → `kpi`, `trace`, `meta.source` (`sim` / `local-fallback`) | §4 |
 | `GET /api/report/{task_id}` | Feasibility report (`?format=json` default, `?format=html` standalone printable page); `404` unknown task, `409` when CAD or simulation is missing | §5 |

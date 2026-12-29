@@ -2,9 +2,10 @@
 // stage hosting the Three.js canvas and HTML overlays (empty / loading / error,
 // legend, hint). Three.js objects never enter React state — they live inside
 // the FabScene controller; `hostRef` is the stage element used for sizing.
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { fileUrl } from '../api/client';
 import { fmtInt } from '../format';
+import { useElapsedSeconds } from '../hooks';
 import {
   LAMP_COLORS,
   LAMP_LABELS,
@@ -20,6 +21,24 @@ interface PartInfo {
   bbox: [number, number, number];
 }
 
+/**
+ * Live "AI is building" state for the stage overlay. Derived from the live
+ * generate chat item in App; `startedAt` is an epoch-ms timestamp so the
+ * overlay can tick its own elapsed timer without re-rendering App at 10 Hz.
+ */
+export interface GenAnimState {
+  active: boolean;
+  /** Current stage label, e.g. "大模型编写 build123d 脚本 · 尝试 #1". */
+  label: string;
+  step: number;
+  total: number;
+  /** Last ~5 lines of streamed script ("" until the first delta arrives). */
+  codeTail: string;
+  startedAt: number;
+  /** True while the cache-fallback stage (or the sync fallback timer) is active. */
+  fallback: boolean;
+}
+
 export interface Viewport3DProps {
   mode: ViewMode;
   onModeChange: (mode: ViewMode) => void;
@@ -31,6 +50,8 @@ export interface Viewport3DProps {
   plan: PlaybackPlan | null;
   getTime: () => number;
   lineCounts: PlaybackCounts | null;
+  /** Active AI generation overlay state, or null when idle. */
+  genAnim: GenAnimState | null;
 }
 
 const PART_STATUS_SWATCHES: { label: string; color: string }[] = [
@@ -39,7 +60,70 @@ const PART_STATUS_SWATCHES: { label: string; color: string }[] = [
   { label: 'NG', color: '#f05d5d' },
 ];
 
-export default function Viewport3D({
+const OVERLAY_SKELETON_WIDTHS = [58, 86, 44, 74, 62];
+
+function overlayLineClass(line: string): string {
+  return /^\s*(#|@|from\s|import\s|def\s|class\s|return\b)/.test(line)
+    ? 'vp-ai-line is-accent'
+    : 'vp-ai-line';
+}
+
+/** Pure CSS/SVG "AI is building" stage overlay (no Three.js changes). */
+function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
+  const elapsed = useElapsedSeconds(anim.startedAt);
+  const lines = anim.codeTail
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0);
+
+  return (
+    <div className="vp-ai-overlay" role="status" aria-live="polite" aria-label="AI 正在生成零件">
+      <div className="vp-ai-grid" aria-hidden="true" />
+      <div className="vp-ai-scan" aria-hidden="true" />
+
+      <div className="vp-ai-code" aria-hidden="true">
+        {lines.length > 0
+          ? lines.map((line, i) => (
+              <div key={i} className={overlayLineClass(line)}>
+                {line}
+              </div>
+            ))
+          : OVERLAY_SKELETON_WIDTHS.map((w, i) => (
+              <i key={i} className="vp-ai-skel" style={{ width: `${w}%` }} />
+            ))}
+      </div>
+
+      <div className="vp-ai-orbit" aria-hidden="true">
+        <span className="vp-ai-glow" />
+        <span className="vp-ai-ring r1" />
+        <span className="vp-ai-ring r2" />
+        <span className="vp-ai-ring r3" />
+        <span className="vp-ai-core">AI</span>
+      </div>
+
+      <div className="vp-ai-hud">
+        <div className="vp-ai-status">
+          <span className="vp-ai-pulse" aria-hidden="true" />
+          <span className="vp-ai-label">{anim.label}</span>
+          <span className="vp-ai-step mono">
+            步骤 {anim.step}/{anim.total}
+          </span>
+        </div>
+        <div className="vp-ai-bar" aria-hidden="true">
+          <i />
+        </div>
+        <div className="vp-ai-meta">
+          <span>
+            已用时 <b className="mono">{elapsed.toFixed(1)} s</b>
+          </span>
+          <span className="vp-ai-engine">{anim.fallback ? '缓存脚本兜底' : 'AI 建模引擎'}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Viewport3D({
   mode,
   onModeChange,
   canShowLine,
@@ -48,6 +132,7 @@ export default function Viewport3D({
   plan,
   getTime,
   lineCounts,
+  genAnim,
 }: Viewport3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -124,6 +209,7 @@ export default function Viewport3D({
   }, [resolvedStlUrl, partRevision, retryTick]);
 
   const hasPlanContent = !!plan && plan.stations.length > 0 && plan.jobs.length > 0;
+  const genActive = !!genAnim && genAnim.active;
 
   return (
     <div className="viewport-card">
@@ -192,6 +278,8 @@ export default function Viewport3D({
       <div className="viewport" ref={hostRef}>
         <canvas ref={canvasRef} className="viewport-canvas" aria-label="三维视图" />
 
+        {genActive && genAnim ? <ViewportAiOverlay anim={genAnim} /> : null}
+
         {webglError ? (
           <div className="vp-overlay">
             <div className="vp-overlay-card">
@@ -208,7 +296,7 @@ export default function Viewport3D({
           </div>
         ) : (
           <>
-            {mode === 'part' && !resolvedStlUrl && (
+            {mode === 'part' && !resolvedStlUrl && !genActive && (
               <div className="vp-overlay">
                 <div className="vp-empty">
                   <div className="vp-empty-icon">
@@ -224,7 +312,7 @@ export default function Viewport3D({
               </div>
             )}
 
-            {mode === 'part' && resolvedStlUrl && loading && (
+            {mode === 'part' && resolvedStlUrl && loading && !genActive && (
               <div className="vp-overlay">
                 <div className="vp-empty">
                   <div className="vp-spinner-lg" />
@@ -289,3 +377,7 @@ export default function Viewport3D({
     </div>
   );
 }
+
+// Memoized so chat streaming / panel updates only re-render the viewport when
+// one of its own props (including the derived genAnim) actually changes.
+export default memo(Viewport3D);

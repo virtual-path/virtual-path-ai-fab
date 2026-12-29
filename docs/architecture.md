@@ -186,14 +186,14 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 | `config.py` | `get_settings()` reads env vars on every call (no import-time caching). Defaults: `AIFAB_DATA_DIR=./data`, `SIM_SERVICE_URL=http://localhost:8090`, `SIM_TIMEOUT_S=20`, `CAD_TIMEOUT_S=20`, `CAD_MAX_SCRIPT_CHARS=20000`, `LLM_MODE=auto`, `LLM_TIMEOUT_S=60`, `LLM_MAX_RETRIES=3`, `LLM_TEMPERATURE=0.2`, `LLM_MAX_TOKENS=2500`, `CORS_ORIGINS=http://localhost:5173,http://localhost:8080`. `AIFAB_WEB_DIR` (default `<backend>/web`) is optional: when it contains `index.html`, `main.py` mounts it at `/` after all API routes and `/files`, so the desktop package serves UI + API from one origin. Data layout: `<data>/aifab.sqlite3`, `<data>/files`, `<data>/tmp` |
 | `models.py` | Pydantic request models and validation limits: prompt 1..4000 chars (non-blank), `task_id` ≤ 64, `steps` 1..12, `workpieces` 1..100 (default 10), `seed` 0..2147483647 (default 42), `op` lower-cased, `base_url` must start with `http(s)://`, `mode` ∈ `auto|live|cache` |
 | `storage.py` | SQLite persistence (stdlib `sqlite3`, WAL, 30 s busy timeout): `tasks`, `attempts`, `settings`; task status transitions `created → generated → processed → simulated`; stale downstream stages cleared on re-run; `list_tasks(limit)` (updated_at DESC, id DESC) and `delete_task(id)` (task + attempts in one transaction) for the history API |
-| `routes/generate.py` | `POST /api/generate`: validate/reuse task, call `generate_cad`, persist the result |
+| `routes/generate.py` | `POST /api/generate`: validate/reuse task, call `generate_cad`, persist the result. `POST /api/generate/stream`: same validation/task setup, then SSE (`task`, `stage`, `llm_delta`, `attempt`, `result` / `error`) produced by a daemon worker thread + queue with 10 s `: ping` heartbeats; the stage is persisted before `result` is emitted |
 | `routes/process.py` | `POST /api/process`: call `generate_process(params)`, optionally attach to the task |
 | `routes/simulate.py` | `POST /api/simulate`: call `simulate(...)`, persist the result |
 | `routes/report.py` | `GET /api/report/{task_id}?format=json|html`: build report, map `ReportIncomplete → 409`, render HTML |
 | `routes/settings.py` | `GET`/`PUT /api/settings/llm`: read effective config; upsert/delete DB overrides (empty string clears an override so env applies again); never returns the key |
 | `routes/tasks.py` | Task history: `GET /api/tasks?limit=` (newest-first summaries with verdict/KPI/sources/workpieces via `summarize_task`), `GET /api/tasks/{id}` (full stage payloads + computed report, 404 unknown), `DELETE /api/tasks/{id}` (rows + attempts, 404 unknown) |
-| `llm/client.py` | OpenAI-compatible client (`POST {base_url}/chat/completions`, `Authorization: Bearer <key>` when a key is set) and config resolution: DB overrides env overrides defaults. A localhost endpoint (`localhost`, `127.0.0.1`, `::1`, `host.docker.internal`, `0.0.0.0`) may run without a key |
-| `llm/cad_generator.py` | System prompt, code-block extraction, retry loop with error feedback, cached fallback selection, attempt recording |
+| `llm/client.py` | OpenAI-compatible client (`POST {base_url}/chat/completions`, `Authorization: Bearer <key>` when a key is set), config resolution (DB overrides env overrides defaults; localhost endpoints may run without a key) and `stream_chat_completion` (SSE `stream: true`, forwards `delta.content` to an `on_delta` callback, tolerates non-stream JSON responses) |
+| `llm/cad_generator.py` | System prompt, code-block extraction, retry loop with error feedback, cached fallback selection, attempt recording; optional `on_event` hook emits `stage` (`understand` / `llm` / `validate` / `run` / `fallback`, start/done/error), `llm_delta` and `attempt` events for the chat / animation UI (sync callers keep using `chat_completion`) |
 | `cad/static_check.py` | Layer 1: AST whitelist over the generated script (`ScriptRejected` with a fixable message) |
 | `cad/runner.py` | Orchestrates one attempt: static check → per-attempt output directory → child process with minimal env and timeout → verify `result.json`, STL and STEP → publish `final/part.stl|step` |
 | `cad/worker.py` | Layer 2–4: the isolated child process that re-checks the script, removes dangerous builtins, restricts imports, installs a CPython audit hook, executes the script, resolves `part`/`build_part()`, reads `PARAMS`, exports STL/STEP and computes metrics |
@@ -248,6 +248,24 @@ Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
   task_id, prompt, workpieces, seed, generate, process, simulate, report }`;
   export downloads `aifab_<task_id>.aifab.json`, import restores the full
   client state (no backend call).
+- **AI chat + live progress** (`chat.ts`, `hooks.ts`, `ChatPanel.tsx`, right
+  rail tab 对话 — default): welcome card with example chips, user bubbles, and
+  AI messages that keep their stage timeline (`理解零件需求 → 大模型编写
+  build123d 脚本 · 尝试 #N → 静态白名单检查 → 沙箱执行并导出 STL / STEP →
+  缓存脚本兜底`) with spinner/check/error states, durations, retry groups,
+  expandable errors, a streaming code panel (`codeMode: stream | skeleton |
+  fallback`, typing cursor, rotating status tips, elapsed timer) and result
+  cards for generate / process / simulate / report with quick actions. Live
+  generation consumes `POST /api/generate/stream` via `api.generateStream`
+  (fetch ReadableStream + SSE parser, deltas buffered and flushed ~14 Hz); if
+  SSE is unavailable it falls back to the synchronous endpoint with a timed
+  stage animation. History restore / project import rebuild a static
+  transcript.
+- **Viewport AI overlay** (`Viewport3D` `genAnim` prop): while generating,
+  the dark stage shows `.vp-ai-overlay` — orbit rings around an `AI` core,
+  scan line, grid, floating code tail, HUD (stage label, 步骤 n/5, status bar,
+  elapsed timer), hiding the empty/loading overlays. `Viewport3D` is memoized
+  so streaming code updates never re-render the Three.js viewport.
 
 The Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
 in Docker, nginx does the same against `http://backend:8000`.

@@ -158,6 +158,152 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return payload as T;
 }
 
+// --- SSE: POST /api/generate/stream ------------------------------------------
+
+export type GenerateStreamHandler = (event: string, data: unknown) => void;
+
+export interface GenerateStreamOptions {
+  onEvent: GenerateStreamHandler;
+  signal?: AbortSignal;
+}
+
+interface SseFrame {
+  event: string;
+  data: string;
+}
+
+/**
+ * Parse one SSE frame (`event:` / `data:` lines, comments ignored). Returns null
+ * when the frame carries no data (e.g. a keep-alive comment block).
+ */
+function parseSseFrame(raw: string): SseFrame | null {
+  let event = 'message';
+  const dataLines: string[] = [];
+  for (const line of raw.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    const idx = line.indexOf(':');
+    const field = idx >= 0 ? line.slice(0, idx) : line;
+    let value = idx >= 0 ? line.slice(idx + 1) : '';
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') event = value || 'message';
+    else if (field === 'data') dataLines.push(value);
+  }
+  if (dataLines.length === 0) return null;
+  return { event, data: dataLines.join('\n') };
+}
+
+function emitSseFrame(frame: SseFrame, onEvent: GenerateStreamHandler): void {
+  let payload: unknown = frame.data;
+  try {
+    payload = JSON.parse(frame.data);
+  } catch {
+    payload = frame.data;
+  }
+  onEvent(frame.event, payload);
+}
+
+/**
+ * POST /api/generate/stream — streams `task` / `stage` / `llm_delta` /
+ * `attempt` / `result` / `error` events as text/event-stream. Resolves when
+ * the stream closes; throws on non-2xx, network failure or an interrupted body.
+ */
+async function generateStream(req: GenerateRequest, opts: GenerateStreamOptions): Promise<void> {
+  const { onEvent, signal } = opts;
+  let response: Response;
+  try {
+    response = await fetch(apiUrl('/api/generate/stream'), {
+      method: 'POST',
+      headers: {
+        Accept: 'text/event-stream',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(req),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new ApiError('生成请求已取消', { detail: 'aborted' });
+    }
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new ApiError('无法连接后端服务，请确认后端已在 http://localhost:8000 启动', {
+      isNetwork: true,
+      detail: raw,
+    });
+  }
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const text = await response.text();
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as { detail?: unknown };
+          detail = describeDetail(parsed && parsed.detail !== undefined ? parsed.detail : text);
+        } catch {
+          detail = text.replace(/<[^>]+>/g, ' ').trim().slice(0, 240);
+        }
+      }
+    } catch {
+      // Body could not be read; fall back to the status line below.
+    }
+    const message = detail || `请求失败（HTTP ${response.status} ${response.statusText}）`.trim();
+    throw new ApiError(message, { status: response.status, detail });
+  }
+
+  const body = response.body;
+  if (!body) {
+    throw new ApiError('后端未返回事件流', { status: response.status });
+  }
+
+  const reader = body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  const drain = (flush: boolean): void => {
+    // Normalize CRLF / lone CR so frames can be split on a blank line.
+    buffer = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    let sep = buffer.indexOf('\n\n');
+    while (sep >= 0) {
+      const rawFrame = buffer.slice(0, sep);
+      buffer = buffer.slice(sep + 2);
+      const frame = parseSseFrame(rawFrame);
+      if (frame) emitSseFrame(frame, onEvent);
+      sep = buffer.indexOf('\n\n');
+    }
+    if (flush) {
+      const tail = buffer.trim();
+      buffer = '';
+      if (tail) {
+        const frame = parseSseFrame(tail);
+        if (frame) emitSseFrame(frame, onEvent);
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      drain(false);
+    }
+    buffer += decoder.decode();
+    drain(true);
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new ApiError('生成请求已取消', { detail: 'aborted' });
+    }
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new ApiError('事件流读取中断', { isNetwork: true, detail: raw });
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Reader already released.
+    }
+  }
+}
+
 export const api = {
   /** GET /api/health — short timeout so the status pill reacts quickly. */
   health: (timeoutMs = 5000) => request<HealthResponse>('/api/health', { timeoutMs }),
@@ -165,6 +311,9 @@ export const api = {
   /** POST /api/generate — LLM + build123d may take minutes when retries occur. */
   generate: (req: GenerateRequest) =>
     request<GenerateResponse>('/api/generate', { method: 'POST', body: req, timeoutMs: 240000 }),
+
+  /** POST /api/generate/stream — SSE variant of `generate` (progress events + result). */
+  generateStream: (req: GenerateRequest, opts: GenerateStreamOptions) => generateStream(req, opts),
 
   /** POST /api/process — template-first, fast. */
   process: (req: ProcessRequest) =>

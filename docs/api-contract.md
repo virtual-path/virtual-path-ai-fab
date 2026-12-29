@@ -403,3 +403,199 @@ there is **no backend endpoint** for this. Shape:
   `ReportResponse | null`).
 - Importing a project restores the task state locally (prompt, inputs, stage
   results, report and playback) without calling the backend.
+
+## 10. Streaming generation — `POST /api/generate/stream`
+
+Same request body and validation as `POST /api/generate`:
+
+```json
+{ "prompt": "方形法兰盘，中心孔30mm，四角4个M8安装孔", "task_id": null }
+```
+
+Request validation and task setup happen **before** the stream starts, so bad
+input still gets a normal JSON response:
+
+- Blank/missing prompt (or any `GenerateRequest` violation): `422` validation
+  error object (`application/json`).
+- Unknown `task_id`: `404 {"detail": "task not found: <task_id>"}`.
+- Existing `task_id`: its prompt is updated and its `process`/`simulate` stages
+  are cleared (same as the sync route).
+- Omitted `task_id`: a new `tsk_<10 hex>` task is created before the stream
+  begins.
+
+Response `200`:
+
+- `Content-Type: text/event-stream; charset=utf-8`
+- `Cache-Control: no-cache`
+- `X-Accel-Buffering: no`
+
+The generation runs in a background daemon thread; each frame is
+
+```
+event: <event-name>\ndata: <compact JSON, UTF-8, non-ASCII kept verbatim>\n\n
+```
+
+`data` is a single line of compact JSON (`ensure_ascii=False`, separators
+`,` and `:`). Every frame is terminated by an empty line. While the worker is
+busy and no event has arrived for 10 seconds the server sends an SSE comment
+heartbeat, which clients must ignore:
+
+```
+: ping
+
+```
+
+### Events
+
+| `event` | `data` keys | when |
+|---|---|---|
+| `task` | `task_id: str` | Always the first frame. |
+| `stage` | `stage: "understand"`, `status: "start"` | Start of prompt/config understanding. |
+| `stage` | `stage`, `status: "done"`, `duration_ms: int` | Understanding finished. |
+| `stage` | `stage: "llm"`, `status: "start"`, `attempt: int` | Before each LLM call (`attempt` starts at 1). |
+| `stage` | `stage: "llm"`, `status: "done"`, `attempt: int`, `duration_ms: int`, `model: str` | LLM call returned content. |
+| `stage` | `stage: "llm"`, `status: "error"`, `attempt: int`, `duration_ms: int`, `error: str` | LLM call raised `LLMError`; `error` is the safe LLM error message (e.g. `LLM HTTP 401: ...`). |
+| `llm_delta` | `attempt: int`, `text: str` | Each non-empty piece of `choices[0].delta.content` while an LLM attempt streams. Reasoning fields are never forwarded. |
+| `stage` | `stage: "validate"`, `status: "start"`, `attempt: int` | Before the static AST check of the extracted script. |
+| `stage` | `stage: "validate"`, `status: "done"`, `attempt: int`, `duration_ms: int` | Static check passed; the sandbox run follows. |
+| `stage` | `stage: "validate"`, `status: "error"`, `attempt: int`, `duration_ms: int`, `error: str` | Static check rejected the script (`ScriptRejected`). No `run` stage is emitted for this attempt and the sandbox is not started. |
+| `stage` | `stage: "run"`, `status: "start"`, `attempt: int` | Before `run_cad_script` (isolated worker). |
+| `stage` | `stage: "run"`, `status: "done"`, `attempt: int`, `duration_ms: int`, `triangles: int\|null` | Sandbox run succeeded. |
+| `stage` | `stage: "run"`, `status: "error"`, `attempt: int`, `duration_ms: int`, `error: str` | Sandbox run failed (traceback / timeout / missing output). |
+| `attempt` | `attempt_no: int`, `source: "llm"`, `ok: bool`, `error: str\|null`, `duration_ms: int` | After every LLM attempt ends (success or failure). On success this is the last event before `result`. |
+| `stage` | `stage: "fallback"`, `status: "start"` | Before running the cached fallback script (no LLM configured, `LLM_MODE=cache`, or all LLM attempts failed). |
+| `stage` | `stage: "fallback"`, `status: "done"`, `duration_ms: int`, `triangles: int\|null` | Fallback script ran successfully. |
+| `stage` | `stage: "fallback"`, `status: "error"`, `duration_ms: int`, `triangles: int\|null`, `error: str` | Fallback script failed (`error` key only present on error). |
+| `attempt` | `attempt_no: int`, `source: "fallback"`, `ok: bool`, `error: str\|null`, `duration_ms: int` | After the fallback run. |
+| `result` | same keys as the `POST /api/generate` response: `task_id`, `prompt`, `script`, `stl_url`, `step_url`, `params`, `retries`, `source`, `model`, `metrics`, `attempts` | Last frame on success. The `generate` stage has already been saved on the task (`status: "generated"`) before this frame is sent. |
+| `error` | `detail: str` | Last frame when generation raised (e.g. fallback CAD failed). `detail` is `"CAD generation failed: <reason>"`. Nothing is saved to the task's `generate` stage. |
+
+Notes:
+
+- Event names forwarded from the generator are `stage`, `llm_delta` and
+  `attempt`; `task`, `result` and `error` are added by the HTTP endpoint.
+- `stage` data always contains `stage` and `status`, plus the extra keys listed
+  above for that event (`attempt` is present on every `llm`/`validate`/`run`
+  stage; it is omitted on `understand` and `fallback`).
+- `attempt` event payloads are identical to the entries in the final
+  `attempts[]` array (`attempt_no`, `source`, `ok`, `error`, `duration_ms`).
+  For LLM attempts `duration_ms` covers LLM call + validate + run; for the
+  fallback it is the fallback script's run time. `attempt.error` for an LLM
+  call failure is `"LLM call failed: <message>"` (the `stage` `llm` error
+  event carries just `<message>`).
+- After a failed attempt 1..N the next `stage` `llm` `start` with
+  `attempt = N + 1` follows; a successful attempt ends the LLM loop and goes
+  straight to `result` (no `fallback` events). If every attempt fails the
+  `fallback` events follow the last `attempt` event.
+- `duration_ms` values are integer milliseconds measured with a monotonic
+  clock (always `>= 0`). On a `fallback` error, `triangles` is `null`.
+- Validation of the request, task creation and clearing of downstream stages
+  happen synchronously before the first frame, so a `404`/`422` is never
+  delivered as an SSE frame.
+
+### Error handling and disconnects
+
+- Worker exception (for example the fallback CAD script failing, which raises
+  `RuntimeError`): the stream ends with
+
+  ```
+  event: error
+  data: {"detail":"CAD generation failed: fallback CAD script failed: ..."}
+  ```
+
+  Because the HTTP `200` and headers were already sent, the error is carried
+  in this frame, not in the status code.
+- Client disconnect: the server stops producing frames; the worker thread is a
+  daemon and may still finish generation in the background (the task can still
+  end up `generated`). Clients should simply reconnect/regenerate if needed.
+
+### Example stream
+
+Cache mode (no LLM configured), abridged `result` payload:
+
+```
+event: task
+data: {"task_id":"tsk_ab12cd34ef"}
+
+event: stage
+data: {"stage":"understand","status":"start"}
+
+event: stage
+data: {"stage":"understand","status":"done","duration_ms":1}
+
+event: stage
+data: {"stage":"fallback","status":"start"}
+
+event: stage
+data: {"stage":"fallback","status":"done","duration_ms":4120,"triangles":1234}
+
+event: attempt
+data: {"attempt_no":1,"source":"fallback","ok":true,"error":null,"duration_ms":4118}
+
+event: result
+data: {"task_id":"tsk_ab12cd34ef","prompt":"方形法兰盘，中心孔30mm，四角4个M8安装孔","script":"from build123d import *\n...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","params":{},"retries":0,"source":"fallback","model":null,"metrics":{},"attempts":[{"attempt_no":1,"source":"fallback","ok":true,"error":null,"duration_ms":4118}]}
+```
+
+LLM mode with one corrective retry (abridged):
+
+```
+event: task
+data: {"task_id":"tsk_ab12cd34ef"}
+
+event: stage
+data: {"stage":"understand","status":"start"}
+
+event: stage
+data: {"stage":"understand","status":"done","duration_ms":1}
+
+event: stage
+data: {"stage":"llm","status":"start","attempt":1}
+
+event: llm_delta
+data: {"attempt":1,"text":"from build123d import *\n"}
+
+event: stage
+data: {"stage":"llm","status":"done","attempt":1,"duration_ms":850,"model":"deepseek-chat"}
+
+event: stage
+data: {"stage":"validate","status":"start","attempt":1}
+
+event: stage
+data: {"stage":"validate","status":"done","attempt":1,"duration_ms":0}
+
+event: stage
+data: {"stage":"run","status":"start","attempt":1}
+
+event: stage
+data: {"stage":"run","status":"error","attempt":1,"duration_ms":2100,"error":"Traceback ... ZeroDivisionError ..."}
+
+event: attempt
+data: {"attempt_no":1,"source":"llm","ok":false,"error":"Traceback ... ZeroDivisionError ...","duration_ms":2960}
+
+event: stage
+data: {"stage":"llm","status":"start","attempt":2}
+
+event: llm_delta
+data: {"attempt":2,"text":"from build123d import *\n"}
+
+event: stage
+data: {"stage":"llm","status":"done","attempt":2,"duration_ms":900,"model":"deepseek-chat"}
+
+event: stage
+data: {"stage":"validate","status":"start","attempt":2}
+
+event: stage
+data: {"stage":"validate","status":"done","attempt":2,"duration_ms":0}
+
+event: stage
+data: {"stage":"run","status":"start","attempt":2}
+
+event: stage
+data: {"stage":"run","status":"done","attempt":2,"duration_ms":4300,"triangles":1234}
+
+event: attempt
+data: {"attempt_no":2,"source":"llm","ok":true,"error":null,"duration_ms":5210}
+
+event: result
+data: {"task_id":"tsk_ab12cd34ef","prompt":"...","script":"...","stl_url":"/files/tsk_ab12cd34ef/final/part.stl","step_url":"/files/tsk_ab12cd34ef/final/part.step","params":{},"retries":1,"source":"llm","model":"deepseek-chat","metrics":{},"attempts":[{"attempt_no":1,"source":"llm","ok":false,"error":"Traceback ... ZeroDivisionError ...","duration_ms":2960},{"attempt_no":2,"source":"llm","ok":true,"error":null,"duration_ms":5210}]}
+```
