@@ -34,6 +34,8 @@ export interface GenAnimState {
   total: number;
   /** Last ~5 lines of streamed script ("" until the first delta arrives). */
   codeTail: string;
+  /** Total characters streamed so far (drives the "流式输出 · 1.1 KB" caption). */
+  codeChars?: number;
   startedAt: number;
   /** True while the cache-fallback stage (or the sync fallback timer) is active. */
   fallback: boolean;
@@ -60,12 +62,264 @@ const PART_STATUS_SWATCHES: { label: string; color: string }[] = [
   { label: 'NG', color: '#f05d5d' },
 ];
 
-const OVERLAY_SKELETON_WIDTHS = [58, 86, 44, 74, 62];
+const OVERLAY_SKELETON_WIDTHS = [62, 88, 46];
 
 function overlayLineClass(line: string): string {
   return /^\s*(#|@|from\s|import\s|def\s|class\s|return\b)/.test(line)
     ? 'vp-ai-line is-accent'
     : 'vp-ai-line';
+}
+
+function formatCodeSize(chars: number): string {
+  if (chars >= 1024 * 1024) return `${(chars / (1024 * 1024)).toFixed(2)} MB`;
+  if (chars >= 1024) return `${(chars / 1024).toFixed(1)} KB`;
+  return `${chars} B`;
+}
+
+// --- Isometric CAD wireframe (pure SVG geometry, computed once) --------------
+// Orthographic isometric projection: x/y map to the 30° floor axes, z lifts up.
+const ISO_K = Math.sqrt(3) / 2; // cos 30°
+const ISO_RX = Math.sqrt(1.5); // circle of radius r -> projected ellipse rx
+const ISO_RY = Math.SQRT1_2; // circle of radius r -> projected ellipse ry
+const WIRE_CX = 120;
+const WIRE_CY = 98;
+const PLATE_H = 58; // half edge of the rounded square flange plate
+const PLATE_R = 15; // plate corner radius
+const PLATE_T = 11; // plate thickness (z drop of the bottom rim)
+const FLOAT_H = 50; // floating offset outline (raised section above the plate)
+const FLOAT_R = 13;
+const FLOAT_Z = 34;
+const BORE_R = 27; // centre bore
+const HOLE_R = 8.5; // four corner mounting holes
+const HOLE_POS: ReadonlyArray<readonly [number, number]> = [
+  [-40, -40],
+  [40, -40],
+  [-40, 40],
+  [40, 40],
+];
+
+function iso(x: number, y: number, z = 0): [number, number] {
+  return [WIRE_CX + (x - y) * ISO_K, WIRE_CY + (x + y) * 0.5 - z];
+}
+
+function n2(v: number): string {
+  return v.toFixed(2);
+}
+
+/** Rounded-square plate outline in isometric projection (all corner arcs sweep 0). */
+function plateOutline(h: number, r: number, z: number): string {
+  const rx = n2(r * ISO_RX);
+  const ry = n2(r * ISO_RY);
+  const at = (x: number, y: number) => {
+    const [px, py] = iso(x, y, z);
+    return `${n2(px)} ${n2(py)}`;
+  };
+  return [
+    `M ${at(h - r, -h)}`,
+    `L ${at(-h + r, -h)}`,
+    `A ${rx} ${ry} 0 0 0 ${at(-h, -h + r)}`,
+    `L ${at(-h, h - r)}`,
+    `A ${rx} ${ry} 0 0 0 ${at(-h + r, h)}`,
+    `L ${at(h - r, h)}`,
+    `A ${rx} ${ry} 0 0 0 ${at(h, h - r)}`,
+    `L ${at(h, -h + r)}`,
+    `A ${rx} ${ry} 0 0 0 ${at(h - r, -h)}`,
+    'Z',
+  ].join(' ');
+}
+
+const TOP_OUTLINE = plateOutline(PLATE_H, PLATE_R, 0);
+const BOTTOM_OUTLINE = plateOutline(PLATE_H, PLATE_R, -PLATE_T);
+const FLOAT_OUTLINE = plateOutline(FLOAT_H, FLOAT_R, FLOAT_Z);
+
+/** Vertical silhouette edges where the plate wall turns away from the camera. */
+const SIDE_EDGES: string[] = (() => {
+  const d = PLATE_R * Math.SQRT1_2;
+  const pts: Array<[number, number]> = [
+    [-PLATE_H + PLATE_R - d, PLATE_H - PLATE_R + d],
+    [PLATE_H - PLATE_R + d, -PLATE_H + PLATE_R - d],
+    [PLATE_H - PLATE_R + d, PLATE_H - PLATE_R + d],
+  ];
+  return pts.map(([x, y]) => {
+    const [x0, y0] = iso(x, y, 0);
+    return `M ${n2(x0)} ${n2(y0)} L ${n2(x0)} ${n2(y0 + PLATE_T)}`;
+  });
+})();
+
+const BORE_Y = iso(0, 0, 0)[1];
+const BORE_RX = n2(BORE_R * ISO_RX);
+const BORE_RY = n2(BORE_R * ISO_RY);
+const HOLE_RX = n2(HOLE_R * ISO_RX);
+const HOLE_RY = n2(HOLE_R * ISO_RY);
+const BORE_SIDES = [-1, 1]
+  .map((s) => {
+    const x = WIRE_CX + s * BORE_R * ISO_RX;
+    return `M ${n2(x)} ${n2(BORE_Y)} L ${n2(x)} ${n2(BORE_Y + PLATE_T)}`;
+  })
+  .join(' ');
+const AXIS_LINE = `M ${WIRE_CX - 64} ${n2(BORE_Y)} H ${WIRE_CX + 64}`;
+const HOLES = HOLE_POS.map(([x, y]) => {
+  const [cx, top] = iso(x, y, 0);
+  return { cx: n2(cx), top: n2(top), bottom: n2(top + PLATE_T) };
+});
+
+/**
+ * Centre hero of the generation overlay: an isometric flange wireframe drawn
+ * with thin gradient strokes that continuously draws itself on (stroke-dash
+ * loop), floats gently and tilts very slowly. Static under reduced motion.
+ */
+function WireframeHero() {
+  return (
+    <div className="vp-ai-orbit" aria-hidden="true">
+      <span className="vp-ai-glow" />
+      <span className="vp-ai-sweep" />
+      <div className="vp-ai-wire">
+        <svg
+          className="vp-ai-wire-svg"
+          viewBox="0 0 240 176"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <defs>
+            <linearGradient
+              id="vpAiStroke"
+              x1="24"
+              y1="24"
+              x2="216"
+              y2="164"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0" stopColor="#7dd3fc" />
+              <stop offset="0.55" stopColor="#a5b4fc" />
+              <stop offset="1" stopColor="#e0e7ff" />
+            </linearGradient>
+            <linearGradient
+              id="vpAiStrokeSoft"
+              x1="30"
+              y1="10"
+              x2="210"
+              y2="168"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0" stopColor="#93c5fd" stopOpacity="0.7" />
+              <stop offset="1" stopColor="#c4b5fd" stopOpacity="0.42" />
+            </linearGradient>
+          </defs>
+
+          {/* floating offset outline (raised section) */}
+          <path
+            className="vp-ai-wire-float"
+            d={FLOAT_OUTLINE}
+            stroke="url(#vpAiStrokeSoft)"
+            strokeWidth="1"
+          />
+
+          {/* datum centerline through the bore */}
+          <path
+            className="vp-ai-wire-axis"
+            d={AXIS_LINE}
+            stroke="rgba(191, 219, 254, 0.42)"
+            strokeWidth="0.8"
+          />
+
+          {/* hidden bottom rim */}
+          <path
+            className="vp-ai-draw vp-ai-stroke-soft"
+            style={{ animationDelay: '0.18s' }}
+            pathLength={1}
+            d={BOTTOM_OUTLINE}
+            stroke="url(#vpAiStroke)"
+            strokeWidth="1"
+            strokeLinejoin="round"
+          />
+
+          {/* silhouette verticals */}
+          {SIDE_EDGES.map((d, i) => (
+            <path
+              key={i}
+              className="vp-ai-draw vp-ai-stroke-soft"
+              style={{ animationDelay: `${0.26 + i * 0.05}s` }}
+              pathLength={1}
+              d={d}
+              stroke="url(#vpAiStroke)"
+              strokeWidth="1.1"
+              strokeLinecap="round"
+            />
+          ))}
+
+          {/* top face outline */}
+          <path
+            className="vp-ai-draw vp-ai-stroke-main"
+            pathLength={1}
+            d={TOP_OUTLINE}
+            stroke="url(#vpAiStroke)"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+
+          {/* centre bore: top rim, bottom rim and inner wall */}
+          <ellipse
+            className="vp-ai-draw vp-ai-stroke-main"
+            style={{ animationDelay: '0.16s' }}
+            pathLength={1}
+            cx={WIRE_CX}
+            cy={n2(BORE_Y)}
+            rx={BORE_RX}
+            ry={BORE_RY}
+            stroke="url(#vpAiStroke)"
+            strokeWidth="1.35"
+          />
+          <ellipse
+            className="vp-ai-draw vp-ai-stroke-soft"
+            style={{ animationDelay: '0.3s' }}
+            pathLength={1}
+            cx={WIRE_CX}
+            cy={n2(BORE_Y + PLATE_T)}
+            rx={BORE_RX}
+            ry={BORE_RY}
+            stroke="url(#vpAiStroke)"
+            strokeWidth="1"
+          />
+          <path
+            className="vp-ai-draw vp-ai-stroke-main"
+            style={{ animationDelay: '0.22s' }}
+            pathLength={1}
+            d={BORE_SIDES}
+            stroke="url(#vpAiStroke)"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+
+          {/* four corner mounting holes */}
+          {HOLES.map((h, i) => (
+            <g key={i}>
+              <ellipse
+                className="vp-ai-draw vp-ai-stroke-hole"
+                style={{ animationDelay: `${0.34 + i * 0.05}s` }}
+                pathLength={1}
+                cx={h.cx}
+                cy={h.top}
+                rx={HOLE_RX}
+                ry={HOLE_RY}
+                stroke="url(#vpAiStroke)"
+                strokeWidth="1.2"
+              />
+              <ellipse
+                className="vp-ai-hole-rim"
+                cx={h.cx}
+                cy={h.bottom}
+                rx={HOLE_RX}
+                ry={HOLE_RY}
+                stroke="url(#vpAiStrokeSoft)"
+                strokeWidth="0.9"
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
+    </div>
+  );
 }
 
 /** Pure CSS/SVG "AI is building" stage overlay (no Three.js changes). */
@@ -76,10 +330,20 @@ function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
     .map((line) => line.trimEnd())
     .filter((line) => line.trim().length > 0);
 
+  const total = Math.max(1, Math.round(anim.total) || 1);
+  const step = Math.min(total, Math.max(1, Math.round(anim.step) || 1));
+  const codeChars = Math.max(0, Math.round(anim.codeChars ?? 0));
+  const streamMeta =
+    codeChars > 0 ? `流式输出 · ${formatCodeSize(codeChars)}` : '等待脚本流…';
+
   return (
     <div className="vp-ai-overlay" role="status" aria-live="polite" aria-label="AI 正在生成零件">
       <div className="vp-ai-grid" aria-hidden="true" />
       <div className="vp-ai-scan" aria-hidden="true" />
+
+      <div className="vp-ai-eyebrow" aria-hidden="true">
+        GENERATING PART
+      </div>
 
       <div className="vp-ai-code" aria-hidden="true">
         {lines.length > 0
@@ -93,30 +357,29 @@ function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
             ))}
       </div>
 
-      <div className="vp-ai-orbit" aria-hidden="true">
-        <span className="vp-ai-glow" />
-        <span className="vp-ai-ring r1" />
-        <span className="vp-ai-ring r2" />
-        <span className="vp-ai-ring r3" />
-        <span className="vp-ai-core">AI</span>
-      </div>
+      <WireframeHero />
 
-      <div className="vp-ai-hud">
-        <div className="vp-ai-status">
+      <div className="vp-ai-dock">
+        <div className="vp-ai-hud">
           <span className="vp-ai-pulse" aria-hidden="true" />
           <span className="vp-ai-label">{anim.label}</span>
+          <div className="vp-ai-bar" aria-hidden="true">
+            {Array.from({ length: total }, (_, i) => {
+              const idx = i + 1;
+              const cls = idx < step ? 'is-done' : idx === step ? 'is-current' : '';
+              return <i key={i} className={cls} />;
+            })}
+          </div>
           <span className="vp-ai-step mono">
-            步骤 {anim.step}/{anim.total}
+            步骤 {step}/{total} · {elapsed.toFixed(1)} s
           </span>
-        </div>
-        <div className="vp-ai-bar" aria-hidden="true">
-          <i />
         </div>
         <div className="vp-ai-meta">
-          <span>
-            已用时 <b className="mono">{elapsed.toFixed(1)} s</b>
+          <span>{anim.fallback ? '缓存脚本兜底' : 'AI 正在建模'}</span>
+          <span className="vp-ai-meta-sep" aria-hidden="true">
+            ·
           </span>
-          <span className="vp-ai-engine">{anim.fallback ? '缓存脚本兜底' : 'AI 建模引擎'}</span>
+          <span>{streamMeta}</span>
         </div>
       </div>
     </div>
@@ -341,7 +604,7 @@ function Viewport3D({
               </div>
             )}
 
-            {mode === 'line' && plan && !hasPlanContent && (
+            {mode === 'line' && plan && !hasPlanContent && !genActive && (
               <div className="vp-inline-warn">
                 <IconAlert size={14} />
                 {plan.stations.length === 0
@@ -350,7 +613,7 @@ function Viewport3D({
               </div>
             )}
 
-            {mode === 'line' && plan && (
+            {mode === 'line' && plan && !genActive && (
               <div className="legend" aria-label="图例">
                 <span className="legend-title">工位状态</span>
                 {MACHINE_STATES.map((s) => (

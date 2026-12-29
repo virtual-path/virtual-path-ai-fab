@@ -627,7 +627,7 @@ function AssistantMessage({
             <div className="chat-live-meta">
               <LiveTimer startedAt={item.startedAt} />
               <span className="chat-live-engine">
-                {kind === 'generate' ? 'AI 建模引擎' : 'AI-Fab 流水线'}
+                {kind === 'generate' ? 'AI 正在建模' : 'AI-Fab 流水线'}
               </span>
             </div>
           ) : null}

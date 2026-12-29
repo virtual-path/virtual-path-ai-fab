@@ -255,3 +255,40 @@ export const IconUpload = makeIcon(
     <path d="M5 19.5h14" />
   </>,
 );
+
+// --- Window chrome glyphs (slim 16px grid for the custom title bar) ----------
+
+function makeWindowIcon(children: ReactNode, viewBox = '0 0 16 16') {
+  return function WindowIcon({ size = 15, ...rest }: IconProps) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox={viewBox}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        focusable="false"
+        {...rest}
+      >
+        {children}
+      </svg>
+    );
+  };
+}
+
+export const IconWinMin = makeWindowIcon(<path d="M3.2 8h9.6" />);
+
+export const IconWinMax = makeWindowIcon(<rect x="3.4" y="3.4" width="9.2" height="9.2" rx="1.5" />);
+
+export const IconWinRestore = makeWindowIcon(
+  <>
+    <rect x="5.4" y="5.4" width="7.2" height="7.2" rx="1.4" />
+    <path d="M3.4 10.4V4.9c0-.83.67-1.5 1.5-1.5h5.5" />
+  </>,
+);
+
+export const IconWinClose = makeWindowIcon(<path d="m3.6 3.6 8.8 8.8M12.4 3.6l-8.8 8.8" />);

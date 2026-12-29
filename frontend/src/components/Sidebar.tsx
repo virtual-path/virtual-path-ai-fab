@@ -1,5 +1,6 @@
-// Dark navy sidebar: brand, new task, task history, project files (.aifab.json)
-// and settings / service status footer. Collapses to an icon rail.
+// Light frosted-glass sidebar: brand, new task, minimal task history, project
+// files (.aifab.json) and settings / service status footer. Collapses to an
+// icon rail (276 ↔ 68 px); labels fall back to `.sr-only` in collapsed mode.
 import { useRef, type ChangeEvent } from 'react';
 import { formatDateTime, formatShortTime } from '../format';
 import type { TaskSummary } from '../types';
@@ -14,14 +15,15 @@ import {
   IconUpload,
 } from './icons';
 
-type ChipTone = 'ok' | 'warn' | 'blue' | 'slate';
+type DotTone = 'ok' | 'warn' | 'blue' | 'slate';
 
-interface ChipInfo {
+interface TaskStatus {
   label: string;
-  tone: ChipTone;
+  tone: DotTone;
 }
 
-function taskChip(t: TaskSummary): ChipInfo {
+/** Compact status for the 6px row dot (label only appears in the tooltip). */
+function taskStatus(t: TaskSummary): TaskStatus {
   if (t.verdict === 'FEASIBLE') return { label: t.verdict_label || '可行', tone: 'ok' };
   if (t.verdict === 'CONDITIONAL') return { label: t.verdict_label || '有条件可行', tone: 'warn' };
   if (t.verdict_label) return { label: t.verdict_label, tone: 'warn' };
@@ -33,9 +35,9 @@ function taskChip(t: TaskSummary): ChipInfo {
   return { label: '草稿', tone: 'slate' };
 }
 
-function taskTitle(t: TaskSummary): string {
+function taskTitle(t: TaskSummary, statusLabel: string): string {
   const when = formatDateTime(t.updated_at || t.created_at);
-  return `${t.prompt || '（无描述）'}\n${when}`;
+  return `${t.prompt || '（无描述）'}\n${when} · ${statusLabel}`;
 }
 
 export interface SidebarProps {
@@ -89,7 +91,6 @@ export default function Sidebar({
         {!collapsed ? (
           <div className="sb-brand-text">
             <div className="sb-brand-name">Virtual Path</div>
-            <div className="sb-tag">AI-Fab</div>
           </div>
         ) : null}
       </div>
@@ -108,7 +109,7 @@ export default function Sidebar({
         {!collapsed ? (
           <div className="sb-label">
             <IconHistory size={12} />
-            <span>历史记录</span>
+            <span>历史</span>
             {tasks.length > 0 ? <span className="sb-count">{tasks.length}</span> : null}
           </div>
         ) : (
@@ -127,7 +128,7 @@ export default function Sidebar({
           ) : collapsed ? (
             <ul className="hist-mini-list">
               {tasks.map((t) => {
-                const chip = taskChip(t);
+                const status = taskStatus(t);
                 const active = t.id === activeTaskId;
                 return (
                   <li key={t.id}>
@@ -135,11 +136,11 @@ export default function Sidebar({
                       type="button"
                       className={`hist-mini ${active ? 'active' : ''}`}
                       onClick={() => onOpenTask(t.id)}
-                      title={taskTitle(t)}
+                      title={taskTitle(t, status.label)}
                       aria-label={`打开记录：${t.prompt || '（无描述）'}`}
                     >
                       <IconHistory size={15} />
-                      <i className={`hm-dot tone-${chip.tone}`} aria-hidden="true" />
+                      <i className={`hm-dot tone-${status.tone}`} title={status.label} />
                     </button>
                   </li>
                 );
@@ -148,7 +149,7 @@ export default function Sidebar({
           ) : (
             <ul className="hist-list">
               {tasks.map((t) => {
-                const chip = taskChip(t);
+                const status = taskStatus(t);
                 const active = t.id === activeTaskId;
                 const label = (t.prompt || '（无描述）').trim() || '（无描述）';
                 return (
@@ -157,21 +158,19 @@ export default function Sidebar({
                       type="button"
                       className="hist-main"
                       onClick={() => onOpenTask(t.id)}
-                      title={taskTitle(t)}
+                      title={taskTitle(t, status.label)}
                       aria-current={active ? 'true' : undefined}
                     >
                       <span className="hist-title">{label}</span>
                       <span className="hist-meta">
-                        <span className={`hist-chip tone-${chip.tone}`}>{chip.label}</span>
+                        <i
+                          className={`hist-dot tone-${status.tone}`}
+                          title={status.label}
+                          aria-hidden="true"
+                        />
                         <span className="hist-time mono">
                           {formatShortTime(t.updated_at || t.created_at)}
                         </span>
-                        {t.source ? (
-                          <i
-                            className={`src-dot ${t.source === 'llm' ? 'llm' : 'fallback'}`}
-                            title={t.source === 'llm' ? 'LLM 生成' : '兜底缓存'}
-                          />
-                        ) : null}
                       </span>
                     </button>
                     <button

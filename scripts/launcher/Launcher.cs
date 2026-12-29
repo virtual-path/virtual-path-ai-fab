@@ -18,6 +18,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -32,8 +33,48 @@ namespace VirtualPathAiFab
         private readonly string root;
         private readonly string logDir;
 
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct POINT { public int X; public int Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MINMAXINFO
+        {
+            public POINT ptReserved;
+            public POINT ptMaxSize;
+            public POINT ptMaxPosition;
+            public POINT ptMinTrackSize;
+            public POINT ptMaxTrackSize;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MONITORINFO
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public int dwFlags;
+        }
+
+        private const int WM_NCCALCSIZE = 0x0083;
+        private const int WM_GETMINMAXINFO = 0x0024;
+        private const int WM_NCLBUTTONDOWN = 0x00A1;
+        private const int HTCAPTION = 0x2;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+
+        private Button btnSplashExit;
         private Process simProc;
         private Process backendProc;
         private int simPort;
@@ -70,6 +111,11 @@ namespace VirtualPathAiFab
             Directory.CreateDirectory(logDir);
 
             Text = "Virtual Path AI-Fab";
+            // Borderless window: the web UI draws its own title bar (drag region, minimize,
+            // maximize/restore, close via the WebView2 message bridge). Native resize edges,
+            // Aero snap, shadow and rounded corners are kept via WS_THICKFRAME + DWM (see below).
+            FormBorderStyle = FormBorderStyle.None;
+            KeyPreview = true;
             BackColor = CBg;
             ForeColor = CText;
             Font = new Font("Microsoft YaHei UI", 10f);
@@ -158,6 +204,22 @@ namespace VirtualPathAiFab
             btnRetry.Visible = false;
             btnRetry.Click += delegate { Restart(); };
             splashBox.Controls.Add(btnRetry);
+
+            // Borderless window during startup: give the user a way to exit (Esc also works).
+            btnSplashExit = new Button();
+            btnSplashExit.Text = "退出";
+            btnSplashExit.Size = new Size(72, 30);
+            btnSplashExit.FlatStyle = FlatStyle.Flat;
+            btnSplashExit.FlatAppearance.BorderSize = 0;
+            btnSplashExit.FlatAppearance.MouseOverBackColor = Color.FromArgb(26, 40, 64);
+            btnSplashExit.BackColor = CBg;
+            btnSplashExit.ForeColor = CMuted;
+            btnSplashExit.Font = new Font("Microsoft YaHei UI", 9.5f);
+            btnSplashExit.Cursor = Cursors.Hand;
+            btnSplashExit.TabStop = false;
+            btnSplashExit.Click += delegate { Close(); };
+            splash.Controls.Add(btnSplashExit);
+            btnSplashExit.BringToFront();
         }
 
         private void AddRow(string caption, int y, out Label status)
@@ -183,6 +245,10 @@ namespace VirtualPathAiFab
             int x = Math.Max(0, (splash.ClientSize.Width - splashBox.Width) / 2);
             int y = Math.Max(0, (splash.ClientSize.Height - splashBox.Height) / 2 - 20);
             splashBox.Location = new Point(x, y);
+            if (btnSplashExit != null)
+            {
+                btnSplashExit.Location = new Point(Math.Max(0, splash.ClientSize.Width - btnSplashExit.Width - 12), Math.Max(0, splash.ClientSize.Height - btnSplashExit.Height - 10));
+            }
         }
 
         private void ShowSplash()
@@ -250,6 +316,153 @@ namespace VirtualPathAiFab
             }
             catch { }
             try { return Math.Max(1f, DeviceDpi / 96f); } catch { return 1f; }
+        }
+
+        // ------------------------------------------------------- borderless window chrome
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                // Borderless, but keep native maximise/minimise animation, resize edges, Aero snap and DWM shadow.
+                cp.Style |= 0x00020000 | 0x00010000 | 0x00040000; // WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME
+                cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int round = 2; // DWMWCP_ROUND (Windows 11); ignored on Windows 10
+                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref round, sizeof(int));
+            }
+            catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
+            {
+                // Client area = whole window rect (no native frame); resize hit-testing still works
+                // because DefWindowProc sees WS_THICKFRAME.
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == WM_GETMINMAXINFO)
+            {
+                try
+                {
+                    MINMAXINFO mmi = (MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(MINMAXINFO));
+                    IntPtr monitor = MonitorFromWindow(Handle, 2); // MONITOR_DEFAULTTONEAREST
+                    if (monitor != IntPtr.Zero)
+                    {
+                        MONITORINFO mi = new MONITORINFO();
+                        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+                        if (GetMonitorInfo(monitor, ref mi))
+                        {
+                            // Maximised borderless windows cover exactly the monitor work area (taskbar stays visible).
+                            mmi.ptMaxPosition.X = mi.rcWork.Left - mi.rcMonitor.Left;
+                            mmi.ptMaxPosition.Y = mi.rcWork.Top - mi.rcMonitor.Top;
+                            mmi.ptMaxSize.X = mi.rcWork.Right - mi.rcWork.Left;
+                            mmi.ptMaxSize.Y = mi.rcWork.Bottom - mi.rcWork.Top;
+                            mmi.ptMaxTrackSize.X = mmi.ptMaxSize.X;
+                            mmi.ptMaxTrackSize.Y = mmi.ptMaxSize.Y;
+                        }
+                    }
+                    if (MinimumSize.Width > 0 && MinimumSize.Height > 0)
+                    {
+                        mmi.ptMinTrackSize.X = MinimumSize.Width;
+                        mmi.ptMinTrackSize.Y = MinimumSize.Height;
+                    }
+                    Marshal.StructureToPtr(mmi, m.LParam, true);
+                }
+                catch { }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            NotifyWindowState();
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape && (webView == null || !webView.Visible))
+            {
+                Close();
+            }
+        }
+
+        /// <summary>Push the maximise state to the web title bar (it swaps the maximise/restore icon).</summary>
+        private void NotifyWindowState()
+        {
+            try
+            {
+                WebView2 wv = webView;
+                if (wv != null && wv.CoreWebView2 != null)
+                {
+                    wv.CoreWebView2.PostWebMessageAsString(WindowState == FormWindowState.Maximized ? "win:state:max" : "win:state:normal");
+                }
+            }
+            catch { }
+        }
+
+        private void ToggleMaximize()
+        {
+            if (WindowState == FormWindowState.Maximized)
+            {
+                WindowState = FormWindowState.Normal;
+            }
+            else
+            {
+                // Make sure the restored bounds are sane if the window was maximised from a tiny size.
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                WindowState = FormWindowState.Maximized;
+            }
+            NotifyWindowState();
+        }
+
+        private void StartNativeDrag()
+        {
+            try
+            {
+                ReleaseCapture();
+                SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        /// <summary>Handles messages posted by the web UI title bar: win:minimize / win:toggleMax / win:close / win:drag.</summary>
+        private void HandleWebMessage(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            string msg = message.Trim().Trim('"');
+            if (msg.StartsWith("win:")) AppendLog("launcher.log", "window message: " + msg);
+            if (msg == "win:minimize")
+            {
+                Ui(delegate { WindowState = FormWindowState.Minimized; });
+            }
+            else if (msg == "win:toggleMax")
+            {
+                Ui(delegate { ToggleMaximize(); });
+            }
+            else if (msg == "win:close")
+            {
+                Ui(delegate { Close(); });
+            }
+            else if (msg == "win:drag")
+            {
+                Ui(delegate { StartNativeDrag(); });
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -357,7 +570,7 @@ namespace VirtualPathAiFab
 
                     webView = new WebView2();
                     webView.Dock = DockStyle.Fill;
-                    webView.DefaultBackgroundColor = CBg;
+                    webView.DefaultBackgroundColor = Color.FromArgb(238, 241, 247); // light glass UI: avoid a dark flash
                     webView.Visible = false;
                     Controls.Add(webView);
                     webView.SendToBack();
@@ -372,6 +585,18 @@ namespace VirtualPathAiFab
                     core.Settings.IsGeneralAutofillEnabled = false;
                     core.Settings.AreBrowserAcceleratorKeysEnabled = true;
                     webView.ZoomFactor = 1.0;
+
+                    // Custom title bar bridge: the web UI posts "win:minimize" / "win:toggleMax" / "win:close" / "win:drag".
+                    core.WebMessageReceived += delegate(object s, CoreWebView2WebMessageReceivedEventArgs e)
+                    {
+                        string message = null;
+                        try { message = e.TryGetWebMessageAsString(); } catch { }
+                        if (message == null)
+                        {
+                            try { message = e.WebMessageAsJson; } catch { }
+                        }
+                        HandleWebMessage(message);
+                    };
 
                     // Links that ask for a new window (e.g. the printable HTML report) open in the system browser.
                     core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs e)
@@ -390,6 +615,7 @@ namespace VirtualPathAiFab
                                 webView.Visible = true;
                                 webView.BringToFront();
                                 webView.Focus();
+                                NotifyWindowState();
                             });
                         }
                         else
@@ -636,7 +862,7 @@ namespace VirtualPathAiFab
 
     static class Program
     {
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         [STAThread]

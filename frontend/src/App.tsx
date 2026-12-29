@@ -39,8 +39,13 @@ import {
   IconMenu,
   IconPanelLeft,
   IconRefresh,
+  IconWinClose,
+  IconWinMax,
+  IconWinMin,
+  IconWinRestore,
   IconX,
 } from './components/icons';
+import { useDesktopWindow } from './desktop';
 import {
   DEFAULT_PROMPT,
   IDLE_DEMO,
@@ -97,6 +102,9 @@ interface MiniSpec<T> {
 }
 
 export default function App() {
+  // --- Desktop window chrome (WebView2 host bridge; inert in browsers) --------
+  const desktop = useDesktopWindow();
+
   // --- Persisted preferences ------------------------------------------------
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
   const persistPrefs = useCallback((next: Prefs) => {
@@ -1371,13 +1379,15 @@ export default function App() {
     const activeKey = running?.key ?? touched?.key ?? 'understand';
     const orderIndex = (GEN_STAGE_KEYS as readonly string[]).indexOf(activeKey);
     const step = Math.min(GEN_STAGE_KEYS.length, Math.max(1, orderIndex + 1));
-    const code = (live.codeTail ?? '').trim();
+    const rawCode = live.codeTail ?? '';
+    const code = rawCode.trim();
     return {
       active: true,
       label: running?.label ?? (touched ? '正在整理生成结果…' : '正在理解零件需求…'),
       step,
       total: GEN_STAGE_KEYS.length,
-      codeTail: code ? lastCodeLines(live.codeTail ?? '', 5) : '',
+      codeTail: code ? lastCodeLines(rawCode, 5) : '',
+      codeChars: rawCode.length,
       startedAt: live.startedAt,
       fallback: running?.key === 'fallback' || live.codeMode === 'fallback',
     };
@@ -1428,7 +1438,11 @@ export default function App() {
       />
 
       <div className="main">
-        <header className="topbar">
+        <header
+          className="topbar"
+          onMouseDown={desktop.handleTitlebarMouseDown}
+          onDoubleClick={desktop.handleTitlebarDoubleClick}
+        >
           <button
             type="button"
             className="icon-btn topbar-toggle"
@@ -1474,6 +1488,36 @@ export default function App() {
               {stageState.report === 'running' ? <span className="spinner" /> : <IconFileText size={15} />}
               <span className="btn-label">生成报告</span>
               <IconArrowUpRight size={15} />
+            </button>
+          </div>
+
+          <div className="win-controls" role="group" aria-label="窗口控制">
+            <button
+              type="button"
+              className="win-btn win-min"
+              onClick={desktop.minimize}
+              aria-label="最小化"
+              title="最小化"
+            >
+              <IconWinMin />
+            </button>
+            <button
+              type="button"
+              className="win-btn win-max"
+              onClick={desktop.toggleMax}
+              aria-label={desktop.isMaximized ? '还原' : '最大化'}
+              title={desktop.isMaximized ? '还原' : '最大化'}
+            >
+              {desktop.isMaximized ? <IconWinRestore /> : <IconWinMax />}
+            </button>
+            <button
+              type="button"
+              className="win-btn win-close"
+              onClick={desktop.close}
+              aria-label="关闭窗口"
+              title="关闭窗口"
+            >
+              <IconWinClose />
             </button>
           </div>
         </header>

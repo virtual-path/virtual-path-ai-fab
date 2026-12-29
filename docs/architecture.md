@@ -210,19 +210,22 @@ non-2xx response as `SimUnavailable` and falls back. The feasibility probe
 React 19 + TypeScript + Vite, plain Three.js (WebGL 2.0, no React Three
 Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
 
-- `Sidebar` (left, dark navy, collapsible 276 ↔ 68 px): brand, 「新任务」,
-  task history from `GET /api/tasks` (click to restore a task, hover trash →
-  `DELETE`, active item highlighted), project files (「导入工程」/「导出工程」
-  `.aifab.json`), 「设置」 and a compact service / LLM status line.
+- `Sidebar` (left, **light frosted glass**, collapsible 276 ↔ 68 px): brand
+  (navy monogram tile + wordmark), navy 「新任务」 pill, minimal `历史` list
+  from `GET /api/tasks` (prompt title + status dot + time; click restores,
+  hover trash → `DELETE`, active row tinted with an accent bar), 「工程文件」
+  ghost buttons (「导入工程」/「导出工程」 `.aifab.json`), 「设置」 and a compact
+  service / LLM status line.
 - `Composer` (bottom): auto-growing prompt textarea, 「示例 ▾」 popover, workpieces
   input, seed chip, 4-step progress dots, step buttons 「生成模型」「生成工序」
   「运行仿真」「生成报告」 and the primary 「一键演示」 (generate → process →
   simulate → report in sequence), plus compact progress/done/error lines.
 - `Viewport3D` + `three/` (centre): `STLLoader` + `OrbitControls`, camera fitted
   to the bounding box, grid, lights and X/Y/Z size labels; switches to the
-  four-station line for playback. Dark navy "studio" stage inside a white card
-  with a header chip and the `零件预览 / 产线回放` toggle.
-- `RightRail` (`.panel-right`): segmented tabs **KPI / 工序 / 记录** — `KpiPanel`
+  four-station line for playback. Dark navy "studio" stage inside a
+  frosted-glass card with a header chip and the `零件预览 / 产线回放` toggle.
+- `RightRail` (`.panel-right`, frosted glass): segmented tabs **对话 / KPI / 工序 / 记录**
+  (对话 default, renders `ChatPanel`) — `KpiPanel`
   (stats row 节拍/NG 率/瓶颈, 4 mini cards, station table, run metadata, sim
   source badge driven by `meta.source`), `ProcessChain` (numbered station cards
   + rules) and `GenerationLog` (task id, badges, metrics, attempts, params,
@@ -242,8 +245,15 @@ Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
   clear key) and 关于 (version, sim URL, shortcuts, repo).
 - `ReportPanel` drawer: verdict badge (`可行` / `有条件可行`), findings,
   suggestions, NG events, printable HTML link and JSON download/copy.
-- Topbar: task title, status pills (backend health `服务在线` / `后端未连接`,
-  sim source, LLM state) and 「生成报告」.
+- Topbar (also the window title bar): sidebar toggle, task title, glass status
+  pills (backend health `服务在线` / `后端未连接`, sim source, LLM state),
+  「生成报告」 and — only inside the desktop WebView2 host — `.win-controls`
+  (最小化 / 最大化↔还原 / 关闭窗口). `desktop.ts` (`useDesktopWindow`)
+  detects `window.chrome.webview`, posts string commands `win:minimize |
+  win:toggleMax | win:close | win:drag`, listens for `win:state:max |
+  win:state:normal`, and turns topbar empty-space mousedown / double-click
+  into drag / toggleMax (interactive children are excluded). In a normal
+  browser the controls are hidden and no handlers fire.
 - Project files (`project.ts`): `{ schema: "aifab.project/1.0", exported_at,
   task_id, prompt, workpieces, seed, generate, process, simulate, report }`;
   export downloads `aifab_<task_id>.aifab.json`, import restores the full
@@ -261,11 +271,22 @@ Fiber, no WebGPU). Behaviour is specified in `docs/api-contract.md` §7:
   SSE is unavailable it falls back to the synchronous endpoint with a timed
   stage animation. History restore / project import rebuild a static
   transcript.
-- **Viewport AI overlay** (`Viewport3D` `genAnim` prop): while generating,
-  the dark stage shows `.vp-ai-overlay` — orbit rings around an `AI` core,
-  scan line, grid, floating code tail, HUD (stage label, 步骤 n/5, status bar,
-  elapsed timer), hiding the empty/loading overlays. `Viewport3D` is memoized
-  so streaming code updates never re-render the Three.js viewport.
+- **Viewport AI overlay** (`Viewport3D` `genAnim` prop): while generating, the
+  dark stage shows `.vp-ai-overlay` — a frosted dark-glass layer with a
+  `GENERATING PART` eyebrow, an isometric CAD wireframe (SVG, gradient strokes
+  drawn on in a continuous loop with a slow float/tilt), an ultra-thin conic
+  sweep arc, floating streamed code lines and a slim glass HUD (stage label,
+  5-segment progress bar, `步骤 n/5 · x.x s`, `AI 正在建模 · 流式输出 · n B`).
+  Empty/loading overlays are hidden while it is active; `prefers-reduced-motion`
+  shows a static wireframe. `Viewport3D` is memoized so streaming code updates
+  never re-render the Three.js viewport.
+- **Glass design system** (`styles.css`): fixed pastel mesh background
+  (`#eef1f7` + cornflower / violet / teal / peach blobs); frosted surfaces
+  `rgba(255,255,255,.58)` + `backdrop-filter: blur(22px) saturate(150%)`,
+  white borders and layered inset shadows; dark navy glass for the viewport
+  stage, code blocks, primary buttons and user bubbles. Raised text contrast
+  tokens (`--muted #4f5d74`, `--faint #5b6880`). All interactive states keep
+  readable contrast; no external images or fonts.
 
 The Vite dev server proxies `/api` and `/files` to `http://localhost:8000`;
 in Docker, nginx does the same against `http://backend:8000`.
