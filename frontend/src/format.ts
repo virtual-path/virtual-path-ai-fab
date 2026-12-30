@@ -79,10 +79,6 @@ export function errorMessage(err: unknown): string {
   return '未知错误';
 }
 
-export function isAbortOrNetwork(err: unknown): boolean {
-  return err instanceof ApiError && (err.isNetwork || err.isTimeout);
-}
-
 /** Clamp workpiece count to the contract range 1..100 (10 when not a number). */
 export function clampWorkpieces(raw: string | number): number {
   const n = typeof raw === 'number' ? raw : Number(raw);

@@ -35,13 +35,6 @@ export const STAGE_LABELS: Record<Stage, string> = {
   report: '生成报告',
 };
 
-export const STAGE_SHORT: Record<Stage, string> = {
-  generate: '模型',
-  process: '工序',
-  simulate: '仿真',
-  report: '报告',
-};
-
 export const STAGE_STATE_LABELS: Record<StageState, string> = {
   idle: '待执行',
   running: '运行中',

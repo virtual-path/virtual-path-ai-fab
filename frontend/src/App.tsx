@@ -76,7 +76,8 @@ import {
   qaPassed,
 } from './drawing';
 import { clampWorkpieces, errorMessage } from './format';
-import { applyThemeToDocument, loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
+import { applyThemeToDocument } from './theme';
+import { loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
 import {
   attachmentGate,
   imageMimeOf,
@@ -86,8 +87,9 @@ import {
   validateImageFile,
   type ImageAttachment,
 } from './vision';
-import { buildProjectFile, downloadProjectFile, parseProjectFile } from './project';
+import { buildProjectFile, parseProjectFile, projectExportName } from './project';
 import { countsAt, buildPlaybackPlan, type PlaybackCounts } from './three/playback';
+import { EXPORT_RESULT_EVENT, type ExportFeedbackDetail } from './components/ui';
 import type {
   GenerateRequest,
   GenerateResponse,
@@ -98,10 +100,26 @@ import type {
   TaskSummary,
 } from './types';
 
+interface ToastAction {
+  label: string;
+  onClick: () => void;
+  title?: string;
+}
+
+interface ToastOptions {
+  /** Secondary line (e.g. the saved file path of an export). */
+  detail?: string;
+  /** Optional action button (e.g. 打开导出文件夹 on the desktop host). */
+  action?: ToastAction;
+  durationMs?: number;
+}
+
 interface ToastItem {
   id: number;
   kind: 'ok' | 'error' | 'info';
   text: string;
+  detail?: string;
+  action?: ToastAction;
 }
 
 interface RestoreInput {
@@ -141,10 +159,10 @@ export default function App() {
     savePrefs(next);
   }, []);
 
-  // Apply the colour theme to <html> before first paint (no light/dark flash).
+  // Apply the colour theme + accent to <html> before first paint (no theme flash).
   useLayoutEffect(() => {
-    applyThemeToDocument(prefs.theme);
-  }, [prefs.theme]);
+    applyThemeToDocument(prefs.theme, { accent: prefs.accent });
+  }, [prefs.theme, prefs.accent]);
 
   // --- Health ---------------------------------------------------------------
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -190,20 +208,61 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const notify = useCallback((kind: ToastItem['kind'], text: string) => {
+  const notify = useCallback((kind: ToastItem['kind'], text: string, opts?: ToastOptions) => {
     const id = ++toastSeq.current;
-    setToasts((prev) => [...prev.slice(-2), { id, kind, text }]);
+    const item: ToastItem = {
+      id,
+      kind,
+      text,
+      ...(opts?.detail ? { detail: opts.detail } : {}),
+      ...(opts?.action ? { action: opts.action } : {}),
+    };
+    setToasts((prev) => [...prev.slice(-2), item]);
+    const duration = opts?.durationMs ?? (kind === 'error' ? 8000 : opts?.action ? 9000 : 3800);
     const timer = window.setTimeout(
       () => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
       },
-      kind === 'error' ? 7000 : 3800,
+      duration,
     );
     toastTimers.current.push(timer);
     if (toastTimers.current.length > 12) {
       toastTimers.current = toastTimers.current.slice(-6);
     }
   }, []);
+
+  /**
+   * Native export feedback: ExportButton (and the project export) broadcast
+   * their outcome through `aifab:export-result`. Success shows the saved file
+   * name + path and, on the desktop host, an "打开导出文件夹" action that posts
+   * `win:open:exports` (no browser download / folder picker involved).
+   */
+  const showExportFeedback = useCallback(
+    (d: ExportFeedbackDetail) => {
+      if (d.ok && d.result) {
+        const res = d.result;
+        notify('ok', `已导出：${res.filename}`, {
+          detail: res.path || res.folder || res.filename,
+          action: isDesktop
+            ? { label: '打开导出文件夹', onClick: desktop.openExportsFolder, title: '在资源管理器中打开导出文件夹' }
+            : undefined,
+          durationMs: 10000,
+        });
+      } else {
+        notify('error', `导出失败：${d.error || '未知错误'}`, { durationMs: 9000 });
+      }
+    },
+    [notify, isDesktop, desktop.openExportsFolder],
+  );
+
+  useEffect(() => {
+    const onExport = (e: Event) => {
+      const detail = (e as CustomEvent<ExportFeedbackDetail>).detail;
+      if (detail) showExportFeedback(detail);
+    };
+    window.addEventListener(EXPORT_RESULT_EVENT, onExport);
+    return () => window.removeEventListener(EXPORT_RESULT_EVENT, onExport);
+  }, [showExportFeedback]);
 
   // --- Task history -----------------------------------------------------------
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
@@ -1960,12 +2019,24 @@ export default function App() {
   // --- Project file (.aifab.json) ----------------------------------------------
   const canExport = !!(taskId || gen || proc || sim || report);
 
-  const handleExportProject = useCallback(() => {
+  // Export goes through the backend (`POST /api/export/file`) into
+  // `<data>/exports/virtual-path-project-<stamp>.aifab.json`; the feedback toast
+  // offers 打开导出文件夹 on the desktop host.
+  const handleExportProject = useCallback(async () => {
     if (!taskId && !gen && !proc && !sim && !report) return;
     const file = buildProjectFile({ taskId, prompt, workpieces, seed, gen, proc, sim, report });
-    downloadProjectFile(file);
-    notify('ok', '工程已导出');
-  }, [taskId, prompt, workpieces, seed, gen, proc, sim, report, notify]);
+    let detail: ExportFeedbackDetail;
+    try {
+      const res = await api.exportTextFile({
+        filename: projectExportName(),
+        content: JSON.stringify(file, null, 2),
+      });
+      detail = { ok: true, result: res, label: '导出工程' };
+    } catch (err) {
+      detail = { ok: false, error: errorMessage(err), label: '导出工程' };
+    }
+    window.dispatchEvent(new CustomEvent<ExportFeedbackDetail>(EXPORT_RESULT_EVENT, { detail }));
+  }, [taskId, prompt, workpieces, seed, gen, proc, sim, report]);
 
   const handleImportFile = useCallback(
     async (file: File) => {
@@ -2501,7 +2572,7 @@ export default function App() {
         onOpenTask={(id) => void handleOpenTask(id)}
         onDeleteTask={(id) => void handleDeleteTask(id)}
         onImportFile={(file) => void handleImportFile(file)}
-        onExport={handleExportProject}
+        onExport={() => void handleExportProject()}
         canExport={canExport}
         onOpenSettings={() => openSettings('general')}
         online={online}
@@ -2801,12 +2872,12 @@ export default function App() {
           health={health}
           onSaved={handleSettingsSaved}
           notify={notify}
+          onOpenExports={desktop.openExportsFolder}
+          canOpenExports={isDesktop}
         />
       ) : null}
 
-      {reportOpen && report ? (
-        <ReportPanel report={report} onClose={closeReport} notify={notify} />
-      ) : null}
+      {reportOpen && report ? <ReportPanel report={report} onClose={closeReport} /> : null}
 
       {stagePreviewOpen && gen ? (
         <DrawingPreviewModal
@@ -2857,7 +2928,11 @@ export default function App() {
 
       <div className="toast-stack" aria-live="polite">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`} role="status">
+          <div
+            key={t.id}
+            className={`toast toast-${t.kind}${t.action ? ' has-action' : ''}${t.detail ? ' has-detail' : ''}`}
+            role="status"
+          >
             {t.kind === 'ok' ? (
               <IconCheck size={15} />
             ) : t.kind === 'error' ? (
@@ -2865,7 +2940,27 @@ export default function App() {
             ) : (
               <IconInfo size={15} />
             )}
-            <span className="toast-text">{t.text}</span>
+            <span className="toast-body">
+              <span className="toast-text">{t.text}</span>
+              {t.detail ? (
+                <span className="toast-detail mono" title={t.detail}>
+                  {t.detail}
+                </span>
+              ) : null}
+            </span>
+            {t.action ? (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={() => {
+                  t.action?.onClick();
+                  dismissToast(t.id);
+                }}
+                title={t.action.title ?? t.action.label}
+              >
+                {t.action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               className="toast-close"

@@ -14,6 +14,7 @@ import type { GenerateResponse } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
 import { QaBadge, normalizeDrawingQA, qaIdentityText } from './DrawingQa';
 import { IconAlert, IconCheck, IconCube, IconDrawing, IconPlay, IconRefresh } from './icons';
+import { ExportButton } from './ui';
 
 // --- Choice card (QA passed) -------------------------------------------------
 
@@ -244,16 +245,14 @@ export function QaBlockedCard({
               </button>
             ) : null}
             {canOpenQa && qaUrl ? (
-              <a
+              <ExportButton
                 className="btn btn-sm qa-blocked-qa-link"
-                href={qaUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 QA 检验报告（JSON）"
-              >
-                查看 QA 检验报告
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing_qa.json"
+                label="导出 QA 检验报告"
+                title="导出 QA 检验报告（JSON）到导出文件夹"
+                icon={false}
+              />
             ) : canOpenQa ? (
               <button
                 type="button"

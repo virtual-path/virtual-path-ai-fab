@@ -83,11 +83,15 @@ export const IconImagePlus = makeIcon(
   </>,
 );
 
-export const IconSliders = makeIcon(
+// Export: tray with an upward arrow (native export into the exports folder).
+export const IconExport = makeIcon(
   <>
-    <path d="M4 7h8M16 7h4M4 12h3M11 12h9M4 17h11M19 17h1" />
-    <circle cx="14" cy="7" r="2" />
-    <circle cx="9" cy="12" r="2" />
-    <circle cx="17" cy="17" r="2" />
+    <path d="M12 15V3.5" />
+    <path d="m7.5 8 4.5-4.5L16.5 8" />
+    <path d="M4.5 14.5v3.2A2.3 2.3 0 0 0 6.8 20h10.4a2.3 2.3 0 0 0 2.3-2.3v-3.2" />
   </>,
+);
+
+export const IconFolderOpen = makeIcon(
+  <path d="M3 8.5V6.8A2.3 2.3 0 0 1 5.3 4.5h3.9l2 2.1h7.5A2.3 2.3 0 0 1 21 8.9V10M3.4 10h18.2l-1.8 7.7a2 2 0 0 1-2 1.6H5.2a2 2 0 0 1-2-1.6L3.4 10Z" />,
 );

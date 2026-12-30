@@ -134,3 +134,39 @@ class LLMTestRequest(BaseModel):
     @classmethod
     def _test_strip(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
+
+
+ExportArtifact = Literal[
+    "drawing.dxf",
+    "drawing.svg",
+    "drawing.pdf",
+    "drawing_qa.json",
+    "mbd.json",
+    "report.html",
+    "report.json",
+    "ai_log.json",
+    "ai_log.md",
+    "ai_log.zip",
+    "ai_log_all.zip",
+]
+
+
+class ExportRequest(BaseModel):
+    """POST /api/export — copy/generate one artifact into the local exports folder.
+
+    ``task_id`` is required for every task artifact; ``ai_log_all.zip`` ignores it.
+    """
+
+    artifact: ExportArtifact
+    task_id: str | None = Field(default=None, max_length=64)
+
+
+class ExportFileRequest(BaseModel):
+    """POST /api/export/file — write a frontend-generated text file (e.g. ``*.aifab.json``).
+
+    ``filename`` is validated server-side (basename only, no traversal, Windows-safe);
+    ``content`` is capped at 10 MB of characters.
+    """
+
+    filename: str
+    content: str = Field(max_length=10_000_000)

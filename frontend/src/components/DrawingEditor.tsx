@@ -5,7 +5,6 @@
 // changed sections / items are sent. Failures (422 / 409 / network) keep the
 // modal open with the backend message and leave the previous revision intact.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { api } from '../api/client';
 import { drawingPreviewUrl, drawingRevision, resolveDrawingViews } from '../drawing';
 import { errorMessage, formatMass } from '../format';
@@ -16,7 +15,8 @@ import type {
   GenerateResponse,
 } from '../types';
 import DrawingSheetView, { ViewChips, ZoomControls, clampZoom } from './DrawingSheetView';
-import { IconAlert, IconDrawing, IconPlus, IconTrash, IconX } from './icons';
+import { IconAlert, IconDrawing, IconPlus, IconTrash } from './icons';
+import { Modal } from './ui';
 
 export interface DrawingEditorProps {
   gen: GenerateResponse;
@@ -400,36 +400,11 @@ export default function DrawingEditor({ gen, taskId, onClose, onApplied, notify 
   const [attempted, setAttempted] = useState(false);
 
   const aliveRef = useRef(true);
-  const modalRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const submittingRef = useRef(submitting);
-  submittingRef.current = submitting;
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submittingRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    modalRef.current?.focus();
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
-      if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
     };
   }, []);
 
@@ -489,7 +464,7 @@ export default function DrawingEditor({ gen, taskId, onClose, onApplied, notify 
       if (!aliveRef.current) return;
       setSubmitting(false);
       onApplied(res);
-      onCloseRef.current();
+      onClose();
     } catch (err) {
       if (!aliveRef.current) return;
       setSubmitting(false);
@@ -531,47 +506,65 @@ export default function DrawingEditor({ gen, taskId, onClose, onApplied, notify 
     );
   };
 
-  return createPortal(
-    <div
-      className="modal-backdrop drawing-editor-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
-    >
-      <div
-        className="modal drawing-editor-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="drawing-editor-title"
-        ref={modalRef}
-        tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key === ' ') e.stopPropagation();
-        }}
+  const footer = (
+    <>
+      <span
+        className="drawing-edit-note"
+        title="事务性修改：失败时保留上一版本；成功会生成新版本号并刷新全部图纸产物"
       >
-        <div className="modal-header drawing-editor-head">
-          <div className="modal-title-wrap">
-            <div className="eyebrow">工程图编辑 · 当前版本 {revision}</div>
-            <div className="modal-title" id="drawing-editor-title">
-              <IconDrawing size={18} /> 编辑工程图
-            </div>
-          </div>
-          {tid ? (
-            <span className="badge badge-slate mono drawing-editor-task" title={`任务 ${tid}`}>
-              {tid}
-            </span>
-          ) : null}
-          <button
-            type="button"
-            className="icon-btn modal-close"
-            onClick={onClose}
-            disabled={submitting}
-            aria-label="关闭图纸编辑器"
-            title="关闭图纸编辑器"
-          >
-            <IconX size={16} />
-          </button>
-        </div>
+        失败时保留上一版本；成功将生成新版本号并刷新 MBD/工程图/QA/PDF。
+      </span>
+      <button
+        type="button"
+        className="btn btn-sm drawing-edit-cancel"
+        onClick={onClose}
+        disabled={submitting}
+      >
+        取消
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm drawing-edit-apply"
+        onClick={() => void handleApply()}
+        disabled={applyDisabled}
+        title={
+          !model
+            ? '当前任务没有可编辑的图纸数据'
+            : !hasChanges
+              ? '请先修改至少一项图纸内容'
+              : '应用图纸修改并重新生成工程图、重跑 QA 门禁'
+        }
+      >
+        {submitting ? <span className="spinner spinner-sm" /> : null}
+        应用图纸修改
+      </button>
+    </>
+  );
+
+  return (
+    <Modal
+      onClose={onClose}
+      closeDisabled={submitting}
+      backdropClassName="drawing-editor-backdrop"
+      className="drawing-editor-modal"
+      labelledBy="drawing-editor-title"
+      eyebrow={`工程图编辑 · 当前版本 ${revision}`}
+      title="编辑工程图"
+      titleId="drawing-editor-title"
+      titleIcon={<IconDrawing size={18} />}
+      headerClassName="drawing-editor-head"
+      headerExtra={
+        tid ? (
+          <span className="badge badge-slate mono drawing-editor-task" title={`任务 ${tid}`}>
+            {tid}
+          </span>
+        ) : null
+      }
+      closeLabel="关闭图纸编辑器"
+      initialFocus="dialog"
+      footer={footer}
+      footerClassName="drawing-edit-foot"
+    >
 
         <div className="drawing-editor-body">
           <div className="de-preview-pane">
@@ -1019,41 +1012,6 @@ export default function DrawingEditor({ gen, taskId, onClose, onApplied, notify 
         </div>
 
         {renderStrip()}
-
-        <div className="modal-footer drawing-edit-foot">
-          <span
-            className="drawing-edit-note"
-            title="事务性修改：失败时保留上一版本；成功会生成新版本号并刷新全部图纸产物"
-          >
-            失败时保留上一版本；成功将生成新版本号并刷新 MBD/工程图/QA/PDF。
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm drawing-edit-cancel"
-            onClick={onClose}
-            disabled={submitting}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm drawing-edit-apply"
-            onClick={() => void handleApply()}
-            disabled={applyDisabled}
-            title={
-              !model
-                ? '当前任务没有可编辑的图纸数据'
-                : !hasChanges
-                  ? '请先修改至少一项图纸内容'
-                  : '应用图纸修改并重新生成工程图、重跑 QA 门禁'
-            }
-          >
-            {submitting ? <span className="spinner spinner-sm" /> : null}
-            应用图纸修改
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+    </Modal>
   );
 }

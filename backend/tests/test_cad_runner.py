@@ -98,6 +98,34 @@ def test_static_rejection_short_circuits(settings):
     assert not (settings.files_dir / "tsk_reject" / "final").exists()
 
 
+def test_worker_accepts_cadquery_vector_compat_aliases(settings):
+    """Scripts using CadQuery-style Vector.Length / Vector.rotation_to() build in the worker."""
+    script = (
+        "from build123d import *\n"
+        "import math\n\n"
+        "PARAMS = {\"shape\": \"compat_tube\", \"material\": \"45钢\", "
+        "\"assumptions\": [\"兼容性探针：验证 Vector.Length 与 Vector.rotation_to 别名。\"]}\n\n\n"
+        "def tube(a, b, r):\n"
+        "    a = Vector(a)\n"
+        "    b = Vector(b)\n"
+        "    d = b - a\n"
+        "    if d.Length < 1e-6:\n"
+        "        return None\n"
+        "    mid = (a + b) * 0.5\n"
+        "    q = Vector((0, 0, 1)).rotation_to(d.normalized())\n"
+        "    return Pos(mid.X, mid.Y, mid.Z) * q * Cylinder(r, d.Length, align=(Align.CENTER, Align.CENTER, Align.CENTER))\n\n\n"
+        "def build_part():\n"
+        "    return tube((0, 0, 0), (40, 0, 0), 6)\n\n\n"
+        "part = build_part()\n"
+    )
+    result = run_cad_script(script, "tsk_test_compat", "a1", settings)
+    assert result.ok, result.error
+    bbox = result.metrics["bbox_mm"]
+    assert bbox[0] == pytest.approx(40.0, abs=0.05)
+    assert bbox[1] == pytest.approx(12.0, abs=0.05)
+    assert bbox[2] == pytest.approx(12.0, abs=0.05)
+
+
 def test_runtime_error_returns_traceback(settings):
     script = "from build123d import *\n\nPARAMS = {'x': 1}\n\npart = 1 / 0\n"
     result = run_cad_script(script, "tsk_boom", "a1", settings)

@@ -58,7 +58,7 @@ HARD RULES (enforced by a sandbox)
 2. Define a top-level literal dict `PARAMS = {...}` with every driving dimension in millimetres, feature counts, and the keys `"shape"`, `"material"` (string) and `"assumptions"` (list of short Chinese sentences). Plain numbers, strings and lists only.
 3. Define `def build_part():` that returns a build123d Part/Solid/Compound, and assign `part = build_part()` at module level.
 4. Do NOT export or read files, do not print results, do not use os/sys/subprocess/socket/eval/exec/open, and do not access attributes starting with `__`.
-5. Keep it robust: up to 200 lines, under 8 seconds, all units millimetres. Prefer builder mode (BuildPart / BuildSketch / extrude). Avoid fillets/chamfers on ambiguous edge selections; if a feature is risky, skip it rather than fail.
+5. Keep it robust and COMPLETE: at most ~200 lines total, under 8 seconds, all units millimetres. A reply cut off by the output limit is always rejected, so stay compact. Prefer builder mode or algebra mode. For complex assemblies (engines, gearboxes, machine tools...) model the recognisable main assembly with loops/helpers for repeated features (cylinders, pistons, rods, bolts) and skip hidden internals instead of writing a huge script. Avoid fillets/chamfers on ambiguous edge selections; if a feature is risky, skip it rather than fail.
 
 MATERIAL
 - The user message gives the material to use (`Material: ...`). Use it, put `"material": "<that name>"` in PARAMS and size features for manufacturing it. If there is no Material line and the prompt names a material, honour the prompt and set `PARAMS["material"]` to it.
@@ -77,6 +77,8 @@ BUILD123D 0.15 API NOTES (common mistakes)
 - Algebra mode also works: `part = Box(40, 40, 10) - Cylinder(5, 12)` (combine shapes with `+`, `-`, `&`; specify `Locations`/`Rotation` via `.locate(...)` or `Pos(...) * shape`).
 - To cut a bore/hole, subtract a cylinder with `mode=Mode.SUBTRACT` (slightly longer than the part so it breaks through) or use `Hole(radius, depth)` inside `BuildPart`.
 - `fillet(edges, radius)` / `chamfer(edges, length)` need a valid edge selection (e.g. `body.edges().filter_by(Axis.Z)` or `body.edges().sort_by(Axis.Z)[-1]`). Use `offset` / `shell` sparingly.
+- `BuildSketch` exposes `.sketch` (a Sketch; there is NO `.part`); `BuildPart` exposes `.part`. `extrude(amount=...)` is a BuildPart operation: inside `with BuildPart() as p:` place the `with BuildSketch(...): ...` block first and call `extrude(amount=...)` AFTER it (outside the BuildSketch block). Calling `extrude` inside `with BuildSketch(...)` raises `RuntimeError: extrude doesn't apply to ['BuildPart']`. Algebra mode: `solid = extrude(face, amount=...)`.
+- `Vector`: distance is `.length` (lowercase — `.Length` raises AttributeError), direction `.normalized()`, then `.cross()` / `.dot()`. There is NO `Vector.rotation_to()` method. To model a cylinder/tube between points a and b: `a = Vector(a); b = Vector(b); d = b - a; mid = (a + b) * 0.5; cyl = Plane(origin=mid, z_dir=d) * Cylinder(r, d.length, align=(Align.CENTER, Align.CENTER, Align.CENTER))` (skip when `d.length <= 1e-6`). `Pos(x, y, z) * shape`, `Pos(x, y, z) * Rot(x, y, z) * shape` (degrees) and `Plane(origin=..., z_dir=...) * shape` are valid placements.
 
 EXAMPLE 1 (square flange plate with centre bore and four M8 corner holes)
 ```python
@@ -268,14 +270,17 @@ def _fix_message(error: str, script: str) -> str:
         "never silently invent key dimensions).\n"
         "Top pitfalls: do not pass `centered=` (CadQuery only; use align=(Align.CENTER, Align.CENTER, Align.MIN)); "
         "allowed imports are ONLY build123d and math; define PARAMS and build_part() and assign part = build_part(); "
-        "keep fillet/chamfer edge selections simple or skip them."
+        "keep fillet/chamfer edge selections simple or skip them. build123d 0.15 Vector uses `.length` (lowercase; NO "
+        "`.Length`) and has NO `rotation_to()` — orient cylinders with `Plane(origin=mid, z_dir=d) * Cylinder(...)`; "
+        "call `extrude(...)` inside BuildPart AFTER the BuildSketch block (never inside BuildSketch) and read `sk.sketch` "
+        "(BuildSketch has no `.part`); keep the script compact and complete so it fits the output budget."
     )
     lowered = (error or "").lower()
     if "syntaxerror" in lowered or "unterminated" in lowered:
         message += (
-            " The reply looks truncated (SyntaxError / unterminated string or fence): keep the script concise "
-            "(≤ 200 lines), avoid huge PARAMS arrays or long comments, and return the COMPLETE script in one "
-            "```python block so it fits within max tokens."
+            " The reply looks truncated (SyntaxError / unterminated string or fence, or finish_reason=length): keep the script concise "
+            "(≤ 200 lines), merge repeated features into loops/helpers, avoid huge PARAMS arrays or long comments, and return the COMPLETE script in one "
+            "```python block so it fits within max tokens. The next attempt gets a larger output budget."
         )
     return message
 
@@ -366,6 +371,23 @@ def _qa_gate_retryable(run: CadRunResult) -> bool:
             texts.append(f"{item.get('rule_id') or ''}: {item.get('message') or item.get('title') or ''}")
     joined = "\n".join(texts)
     return any(marker in joined for marker in _QA_RETRYABLE_MARKERS)
+
+
+def _qa_retry_affordable(run: CadRunResult, settings: Settings) -> bool:
+    """False when a QA-feedback retry would likely time out the CAD worker.
+
+    A QA retry regenerates the script and re-runs the whole CAD worker. When the blocked
+    build already consumed more than 40% of the CAD timeout (36 s with the desktop's 90 s,
+    24 s with the backend's default 60 s), the corrected (usually heavier) script has too
+    little headroom: return the blocked result gracefully instead of burning the remaining
+    attempts on CAD timeouts (a real V8-engine run spent 62-72 s per build and every QA
+    retry hit the 90 s limit).
+    """
+    duration = getattr(run, "duration_ms", None)
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+        return True
+    budget_ms = max(15.0, 0.4 * float(settings.cad_timeout_s)) * 1000.0
+    return float(duration) < budget_ms
 
 
 def _qa_failure_details(run: CadRunResult, *, limit: int = _QA_GATE_ERROR_MAX_CHARS) -> str:
@@ -844,6 +866,35 @@ def _cap_text(value: Any, limit: int) -> str:
 
 _TOKEN_BUDGET_CEILING = 8192
 _TOKEN_BUDGET_FLOOR = 4096
+# Output truncation is a different failure from reasoning-only empty content: with thinking
+# disabled the script itself can exceed a small budget (complex assemblies, ~9000 chars), so a
+# cut-off reply escalates the next attempt further — up to 16384 completion tokens.
+_TRUNCATION_BUDGET_FLOOR = 8192
+_TRUNCATION_BUDGET_CEILING = 16384
+_TRUNCATION_ERROR_RE = re.compile(
+    r"was never closed|unterminated|unexpected eof|expected an indented block|unexpected end of",
+    re.IGNORECASE,
+)
+
+
+def _looks_truncated_script_error(error: str | None, finish_reason: str | None = None) -> bool:
+    """True when the reply was cut off by the completion limit.
+
+    `finish_reason == 'length'` is authoritative; when a gateway omits the stop reason, the
+    EOF-style SyntaxError messages a truncated Python block produces are used as a fallback.
+    """
+    if (finish_reason or "").strip().lower() == "length":
+        return True
+    text = error or ""
+    lowered = text.lower()
+    if "syntaxerror" not in lowered and "scriptrejected" not in lowered:
+        return False
+    return bool(_TRUNCATION_ERROR_RE.search(text))
+
+
+def _escalate_token_budget_for_truncation(budget: int) -> int:
+    """Next completion budget after a truncated reply (floor 8192, doubled, capped at 16384)."""
+    return min(_TRUNCATION_BUDGET_CEILING, max(_TRUNCATION_BUDGET_FLOOR, budget * 2))
 
 
 def _is_reasoning_only_error(message: str) -> bool:
@@ -1151,6 +1202,30 @@ def _generate_cad_impl(
     # Reasoning-only models can burn the whole default budget on hidden reasoning and
     # return empty content; escalate the budget for subsequent attempts when that happens.
     attempt_max_tokens = settings.llm_max_tokens
+    # Last built-but-QA-blocked attempt: if a later QA-feedback retry fails harder (timeout,
+    # syntax error, ...), return this earlier build instead of discarding it.
+    best_blocked: dict[str, Any] | None = None
+
+    def _bump_budget_for_truncation(attempt_no: int, error_text: str | None, finish_reason: str | None) -> None:
+        """Give the next attempt a larger completion budget when this reply was cut off.
+
+        Recorded as a `token_budget` trace event with `reason="truncated_reply"`; the raised
+        budget persists for the rest of the run and is never reset.
+        """
+        nonlocal attempt_max_tokens
+        if attempt_no >= max_attempts or not _looks_truncated_script_error(error_text, finish_reason):
+            return
+        escalated = _escalate_token_budget_for_truncation(attempt_max_tokens)
+        if escalated == attempt_max_tokens:
+            return
+        previous_budget = attempt_max_tokens
+        attempt_max_tokens = escalated
+        if trace is not None:
+            trace.record(
+                "token_budget",
+                attempt_no=attempt_no + 1,
+                **{"from": previous_budget, "to": attempt_max_tokens, "reason": "truncated_reply"},
+            )
 
     if use_llm:
         for attempt_no in range(1, max_attempts + 1):
@@ -1160,6 +1235,7 @@ def _generate_cad_impl(
             raw_content: str | None = None
             error: str | None = None
             fail_fast = False
+            finish_reason: str | None = None
             _emit_stage(emit, "llm", "start", attempt=attempt_no, trace=trace)
             llm_started = time.monotonic()
             streamed = emit is not None
@@ -1212,6 +1288,8 @@ def _generate_cad_impl(
                     )
                 called_model = result.model
                 raw_content = result.content
+                raw_finish = getattr(result, "finish_reason", None)
+                finish_reason = raw_finish.strip() if isinstance(raw_finish, str) and raw_finish.strip() else None
                 llm_duration_ms = int((time.monotonic() - llm_started) * 1000)
                 if trace is not None:
                     trace.record(
@@ -1222,6 +1300,7 @@ def _generate_cad_impl(
                         first_token_ms=first_token_ms if streamed else None,
                         delta_count=delta_count,
                         content_chars=len(result.content or ""),
+                        finish_reason=finish_reason,
                         content=result.content,
                     )
                 try:
@@ -1376,10 +1455,29 @@ def _generate_cad_impl(
 
                 duration_ms = int((time.monotonic() - started) * 1000)
                 if run is not None and run.ok:
-                    if _qa_gate_retryable(run) and attempt_no < max_attempts:
+                    qa_retry_wanted = _qa_gate_retryable(run) and attempt_no < max_attempts
+                    if qa_retry_wanted and not _qa_retry_affordable(run, settings):
+                        # The build already used too much of the CAD timeout: a regenerated
+                        # script would likely time out. Fall through and return this build as
+                        # a graceful QA-blocked result instead of burning the remaining attempts.
+                        if trace is not None:
+                            trace.record(
+                                "qa_retry_skipped",
+                                attempt_no=attempt_no,
+                                reason="build_too_slow",
+                                build_ms=getattr(run, "duration_ms", None),
+                                cad_timeout_ms=int(float(settings.cad_timeout_s) * 1000),
+                            )
+                    if qa_retry_wanted and _qa_retry_affordable(run, settings):
                         # The CAD solid built, but the automatic drawing/DFM QA gate blocked publishing
                         # because of a geometry/DFM defect the model can repair. Feed those failures
                         # back and use the remaining retries instead of returning a blocked result.
+                        best_blocked = {
+                            "attempt_no": attempt_no,
+                            "script": script,
+                            "run": run,
+                            "duration_ms": duration_ms,
+                        }
                         error = _qa_gate_error(run)
                         attempts_view.append(
                             {"attempt_no": attempt_no, "source": "llm", "ok": False, "error": error, "duration_ms": duration_ms}
@@ -1459,6 +1557,7 @@ def _generate_cad_impl(
                 break
 
             if attempt_no < max_attempts:
+                _bump_budget_for_truncation(attempt_no, error, finish_reason if raw_content is not None else None)
                 if raw_content is not None and script is not None:
                     feedback = _fix_message(error or "", script)
                     if trace is not None:
@@ -1497,6 +1596,41 @@ def _generate_cad_impl(
                             history_len=len(history),
                             next_attempt=attempt_no + 1,
                         )
+
+    # ---- a later QA-feedback retry failed harder than an earlier built attempt ----------
+    # (e.g. the regenerated script hit the CAD timeout): never discard a part that actually
+    # built. Return the earlier build as the same graceful QA-blocked result a last-attempt
+    # block returns (source llm, drawing_qa publishable False, drawing_error, mbd_url, no
+    # drawing URLs), marking its attempt entry as the successful one.
+    if use_llm and best_blocked is not None:
+        recovered_attempts = [dict(item) for item in attempts_view]
+        for item in reversed(recovered_attempts):
+            if item.get("attempt_no") == best_blocked["attempt_no"] and item.get("source") == "llm":
+                item["ok"] = True
+                item["error"] = None
+                break
+        if image is not None:
+            input_image_url = publish_reference_image(settings, task_id, image)
+            input_image = img_meta if input_image_url else None
+        else:
+            remove_reference_image(settings, task_id)
+            input_image_url = None
+            input_image = None
+        response = _build_response(
+            prompt=prompt,
+            task_id=task_id,
+            script=best_blocked["script"],
+            run=best_blocked["run"],
+            retries=max(0, llm_attempts - 1),
+            source="llm",
+            model=called_model,
+            attempts=recovered_attempts,
+            material=resolved_material,
+            input_image_url=input_image_url,
+            input_image=input_image,
+        )
+        _trace_run_done(trace, task_id, response, best_blocked["run"])
+        return response
 
     # ---- image runs never fall back to the cached text scripts --------------
     if image is not None:

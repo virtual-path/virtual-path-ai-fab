@@ -1,6 +1,9 @@
 // Typed fetch wrappers for every endpoint in docs/api-contract.md.
 import type {
   EditRequest,
+  ExportFileRequest,
+  ExportRequest,
+  ExportResult,
   GenerateRequest,
   GenerateResponse,
   HealthResponse,
@@ -56,11 +59,6 @@ export function fileUrl(path: string | null | undefined): string {
   return apiUrl(path);
 }
 
-export function reportUrl(taskId: string, format: 'json' | 'html' = 'json'): string {
-  const base = apiUrl(`/api/report/${encodeURIComponent(taskId)}`);
-  return format === 'html' ? `${base}?format=html` : base;
-}
-
 /** Append a query parameter to an absolute/relative URL (keeps existing query strings). */
 export function withQuery(url: string, query: string): string {
   if (!url) return '';
@@ -95,47 +93,6 @@ export function drawingSvgUrl(
     apiUrl(raw),
     `rev=${encodeURIComponent(rev)}&_=${encodeURIComponent(at)}`,
   );
-}
-
-export interface DiagnosticsUrls {
-  /** Diagnostics JSON (`aifab.ai_log.v1`) served inline. */
-  json: string;
-  /** Same JSON forced as an attachment (`?download=1`). */
-  jsonDownload: string;
-  /** Markdown report download. */
-  report: string;
-  /** ZIP bundle: diagnostics.json, report.md, events.jsonl, attempts/*, QA/MBD, README. */
-  bundle: string;
-}
-
-/**
- * Plain GET download URLs for one task's AI generation log (no auth required).
- * The task id is URL-encoded so unusual ids still resolve.
- */
-export function diagnosticsUrls(taskId: string): DiagnosticsUrls {
-  const id = encodeURIComponent(taskId);
-  return {
-    json: apiUrl(`/api/tasks/${id}/diagnostics`),
-    jsonDownload: apiUrl(`/api/tasks/${id}/diagnostics?download=1`),
-    report: apiUrl(`/api/tasks/${id}/diagnostics/report.md`),
-    bundle: apiUrl(`/api/tasks/${id}/diagnostics/bundle.zip`),
-  };
-}
-
-/** Plain GET download URL for the ZIP bundle of every task's AI generation log. */
-export function allDiagnosticsExportUrl(): string {
-  return apiUrl('/api/diagnostics/export.zip');
-}
-
-/** Absolute URL for sharing / copying (uses the current page origin for relative bases). */
-export function absoluteUrl(path: string): string {
-  const url = apiUrl(path);
-  if (/^https?:\/\//i.test(url)) return url;
-  try {
-    return new URL(url, window.location.origin).toString();
-  } catch {
-    return url;
-  }
 }
 
 function describeDetail(detail: unknown): string {
@@ -409,6 +366,21 @@ export const api = {
    */
   checkVision: (req: VisionCheckRequest = {}, timeoutMs = 20000) =>
     request<VisionCheckResponse>('/api/vision/check', { method: 'POST', body: req, timeoutMs }),
+
+  /**
+   * POST /api/export — ask the backend to write a task artifact (drawing, QA,
+   * MBD report, AI log …) into `<data>/exports/<task_id>/<filename>`.
+   * No browser download / picker is involved. 404/409/422 come back as ApiError.
+   */
+  exportTaskArtifact: (req: ExportRequest, timeoutMs = 30000) =>
+    request<ExportResult>('/api/export', { method: 'POST', body: req, timeoutMs }),
+
+  /**
+   * POST /api/export/file — ask the backend to write a client-generated text
+   * file (e.g. the `.aifab.json` project) into `<data>/exports/<filename>`.
+   */
+  exportTextFile: (req: ExportFileRequest, timeoutMs = 30000) =>
+    request<ExportResult>('/api/export/file', { method: 'POST', body: req, timeoutMs }),
 
   /**
    * POST /api/tasks/{task_id}/edit — transactional CAD / drawing edit. Returns a

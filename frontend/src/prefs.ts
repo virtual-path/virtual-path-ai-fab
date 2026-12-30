@@ -1,8 +1,8 @@
 // Local UI preferences persisted in localStorage under `aifab.prefs`.
-export type ThemeMode = 'light' | 'dark';
-export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
+import { isAccentId, isThemeId, type AccentId, type ThemeId } from './theme';
 
-export const THEME_MODES: readonly ThemeMode[] = ['light', 'dark'];
+export type ThemeMode = ThemeId;
+export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
 export const RENDER_QUALITIES: readonly RenderQuality[] = ['low', 'medium', 'high', 'ultra'];
 
 export interface Prefs {
@@ -15,6 +15,8 @@ export interface Prefs {
   composerCollapsed: boolean;
   /** UI colour theme: cool porcelain light glass (default) or deep-ink dark glass. */
   theme: ThemeMode;
+  /** Accent preset (custom-theme hook): steel (default) / ice / violet / amber. */
+  accent: AccentId;
   /** 3D render quality preset (pixel ratio, shadows, environment lighting). */
   renderQuality: RenderQuality;
   /** Draw part outline edges in the 3D preview. */
@@ -37,6 +39,7 @@ export const DEFAULT_PREFS: Prefs = {
   railCollapsed: false,
   composerCollapsed: false,
   theme: 'light',
+  accent: 'steel',
   renderQuality: 'high',
   showEdges: true,
   autoRotate: false,
@@ -59,10 +62,6 @@ function pickBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
-function pickTheme(value: unknown, fallback: ThemeMode): ThemeMode {
-  return value === 'light' || value === 'dark' ? value : fallback;
-}
-
 function pickQuality(value: unknown, fallback: RenderQuality): RenderQuality {
   return typeof value === 'string' && (RENDER_QUALITIES as readonly string[]).includes(value)
     ? (value as RenderQuality)
@@ -71,7 +70,7 @@ function pickQuality(value: unknown, fallback: RenderQuality): RenderQuality {
 
 /**
  * Coerce arbitrary input into a valid Prefs object; missing/bad fields fall back to `base`.
- * Older stored prefs (without rail/composer folding or appearance fields) stay compatible.
+ * Older stored prefs (without folding / appearance / accent fields) stay compatible.
  */
 export function sanitizePrefs(input: unknown, base: Prefs = DEFAULT_PREFS): Prefs {
   const raw = input && typeof input === 'object' ? (input as Partial<Prefs>) : {};
@@ -82,7 +81,8 @@ export function sanitizePrefs(input: unknown, base: Prefs = DEFAULT_PREFS): Pref
       typeof raw.sidebarCollapsed === 'boolean' ? raw.sidebarCollapsed : base.sidebarCollapsed,
     railCollapsed: pickBool(raw.railCollapsed, base.railCollapsed),
     composerCollapsed: pickBool(raw.composerCollapsed, base.composerCollapsed),
-    theme: pickTheme(raw.theme, base.theme),
+    theme: isThemeId(raw.theme) ? raw.theme : base.theme,
+    accent: isAccentId(raw.accent) ? raw.accent : base.accent,
     renderQuality: pickQuality(raw.renderQuality, base.renderQuality),
     showEdges: pickBool(raw.showEdges, base.showEdges),
     autoRotate: pickBool(raw.autoRotate, base.autoRotate),
@@ -107,12 +107,4 @@ export function savePrefs(prefs: Prefs): void {
   } catch {
     // Storage may be unavailable (private mode / quota); preferences stay in memory.
   }
-}
-
-/** Apply the colour theme to the document root (drives CSS tokens, body glow, native controls). */
-export function applyThemeToDocument(theme: ThemeMode): void {
-  if (typeof document === 'undefined') return;
-  const root = document.documentElement;
-  if (root.dataset.theme !== theme) root.dataset.theme = theme;
-  root.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
 }

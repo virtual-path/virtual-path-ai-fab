@@ -40,7 +40,6 @@ import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
   IconAlert,
   IconCheck,
-  IconChevronRight,
   IconClock,
   IconCopy,
   IconCube,
@@ -51,6 +50,7 @@ import {
 } from './icons';
 import { SourceBadge } from './KpiPanel';
 import { opMeta } from './ProcessChain';
+import { Disclosure, ExportButton } from './ui';
 
 export interface ChatActions {
   /** Click on a welcome example chip — fills the composer prompt, never auto-runs. */
@@ -251,12 +251,7 @@ function ScriptDetails({ script }: { script: string }) {
   };
 
   return (
-    <details className="script chat-script">
-      <summary title="展开 / 收起 build123d 脚本">
-        <IconChevronRight size={13} className="chev" />
-        <span>查看 build123d 脚本</span>
-        <span className="muted">（{lines} 行）</span>
-      </summary>
+    <Disclosure className="chat-script" summary="查看 build123d 脚本" meta={`（${lines} 行）`} title="展开 / 收起 build123d 脚本">
       <div className="script-body">
         <div className="script-tools">
           <button
@@ -271,7 +266,7 @@ function ScriptDetails({ script }: { script: string }) {
         </div>
         <pre className="code-block script-pre">{script || '# (空脚本)'}</pre>
       </div>
-    </details>
+    </Disclosure>
   );
 }
 
@@ -392,16 +387,16 @@ function GenResult({
       ) : null}
 
       {paramCount > 0 ? (
-        <details className="script chat-script chat-params-details">
-          <summary title="展开 / 收起建模参数">
-            <IconChevronRight size={13} className="chev" />
-            <span>参数</span>
-            <span className="muted">（{paramCount} 项）</span>
-          </summary>
+        <Disclosure
+          className="chat-script chat-params-details"
+          summary="参数"
+          meta={`（${paramCount} 项）`}
+          title="展开 / 收起建模参数"
+        >
           <div className="chat-params-body">
             <ParamsSummary params={gen.params} />
           </div>
-        </details>
+        </Disclosure>
       ) : null}
       <ScriptDetails script={gen.script ?? ''} />
 
@@ -440,40 +435,37 @@ function GenResult({
               <IconDrawing size={13} /> 查看工程图
             </button>
             {dxfUrl ? (
-              <a
+              <ExportButton
                 className="chat-drawing-link"
-                href={dxfUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 DXF 工程图文件"
-              >
-                下载 DXF ↗
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.dxf"
+                label="导出 DXF"
+                title="导出 DXF 工程图到导出文件夹"
+                icon={false}
+                busyLabel="导出中…"
+              />
             ) : null}
             {svgUrl ? (
-              <a
+              <ExportButton
                 className="chat-drawing-link"
-                href={svgUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 SVG 工程图文件"
-              >
-                下载 SVG ↗
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.svg"
+                label="导出 SVG"
+                title="导出 SVG 工程图到导出文件夹"
+                icon={false}
+                busyLabel="导出中…"
+              />
             ) : null}
             {pdfUrl ? (
-              <a
+              <ExportButton
                 className="chat-drawing-link"
-                href={pdfUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 PDF 工程图文件"
-              >
-                下载 PDF ↗
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.pdf"
+                label="导出 PDF"
+                title="导出 PDF 工程图到导出文件夹"
+                icon={false}
+                busyLabel="导出中…"
+              />
             ) : null}
           </div>
         </div>

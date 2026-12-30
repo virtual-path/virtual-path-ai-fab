@@ -5,13 +5,13 @@
 // network) keep the modal open with the backend message and leave the previous
 // revision intact.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { api } from '../api/client';
 import { MATERIAL_OPTIONS } from '../constants';
 import { drawingRevision } from '../drawing';
 import { errorMessage, paramValueText } from '../format';
 import type { EditRequest, GenerateResponse } from '../types';
-import { IconAlert, IconCube, IconRefresh, IconX } from './icons';
+import { IconAlert, IconCube, IconRefresh } from './icons';
+import { Modal } from './ui';
 
 export interface CadEditorProps {
   gen: GenerateResponse;
@@ -181,38 +181,10 @@ export default function CadEditor({ gen, taskId, onClose, onApplied, notify }: C
   const [attempted, setAttempted] = useState(false);
   const aliveRef = useRef(true);
 
-  const modalRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-  const submittingRef = useRef(submitting);
-  submittingRef.current = submitting;
-
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
-    };
-  }, []);
-
-  // Esc to close (unless submitting), body scroll lock, focus management.
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    document.body.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !submittingRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    modalRef.current?.focus();
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
-      if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
     };
   }, []);
 
@@ -274,7 +246,7 @@ export default function CadEditor({ gen, taskId, onClose, onApplied, notify }: C
       if (!aliveRef.current) return;
       setSubmitting(false);
       onApplied(res);
-      onCloseRef.current();
+      onClose();
     } catch (err) {
       if (!aliveRef.current) return;
       setSubmitting(false);
@@ -303,7 +275,7 @@ export default function CadEditor({ gen, taskId, onClose, onApplied, notify }: C
       if (!aliveRef.current) return;
       setSubmitting(false);
       onApplied(res);
-      onCloseRef.current();
+      onClose();
     } catch (err) {
       if (!aliveRef.current) return;
       setSubmitting(false);
@@ -323,50 +295,65 @@ export default function CadEditor({ gen, taskId, onClose, onApplied, notify }: C
 
   const scriptLines = scriptText ? scriptText.split('\n').length : 0;
 
-  return createPortal(
-    <div
-      className="modal-backdrop cad-editor-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
-    >
-      <div
-        className="modal cad-editor-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="cad-editor-title"
-        ref={modalRef}
-        tabIndex={-1}
-        onKeyDown={(e) => {
-          if (e.key === ' ') e.stopPropagation();
-        }}
+  const footer = (
+    <>
+      <span className="cad-edit-note" title="事务性修改：失败时保留上一版本">
+        将重写脚本中的 PARAMS 并在沙箱中重新建模、重建 MBD/工程图并重跑 QA 门禁；失败时保留上一版本。
+      </span>
+      <button
+        type="button"
+        className="btn btn-sm cad-edit-cancel"
+        onClick={onClose}
+        disabled={submitting}
       >
-        <div className="modal-header cad-editor-head">
-          <div className="modal-title-wrap">
-            <div className="eyebrow">CAD 编辑 · 当前版本 {revision}</div>
-            <div className="modal-title" id="cad-editor-title">
-              <IconCube size={18} /> 编辑 CAD 模型
-            </div>
-          </div>
-          {tid ? (
-            <span className="badge badge-slate mono cad-editor-task" title={`任务 ${tid}`}>
-              {tid}
-            </span>
-          ) : null}
-          <button
-            ref={closeRef}
-            type="button"
-            className="icon-btn modal-close"
-            onClick={onClose}
-            disabled={submitting}
-            aria-label="关闭 CAD 编辑器"
-            title="关闭 CAD 编辑器"
-          >
-            <IconX size={16} />
-          </button>
-        </div>
+        取消
+      </button>
+      <button
+        type="button"
+        className="btn btn-primary btn-sm cad-edit-apply"
+        onClick={handleApply}
+        disabled={applyDisabled}
+        title={
+          tab === 'params'
+            ? !paramsHasChange
+              ? '请先修改参数或材料'
+              : '应用修改并重新生成模型与工程图'
+            : !scriptChanged
+              ? '脚本未修改'
+              : '应用脚本并重新生成模型与工程图'
+        }
+      >
+        {submitting ? <span className="spinner spinner-sm" /> : null}
+        {tab === 'params' ? '应用并重新生成' : '应用脚本并重新生成'}
+      </button>
+    </>
+  );
 
-        <div className="settings-tabs cad-edit-tabs" role="tablist" aria-label="CAD 编辑模式">
+  return (
+    <Modal
+      onClose={onClose}
+      closeDisabled={submitting}
+      backdropClassName="cad-editor-backdrop"
+      className="cad-editor-modal"
+      labelledBy="cad-editor-title"
+      eyebrow={`CAD 编辑 · 当前版本 ${revision}`}
+      title="编辑 CAD 模型"
+      titleId="cad-editor-title"
+      titleIcon={<IconCube size={18} />}
+      headerClassName="cad-editor-head"
+      headerExtra={
+        tid ? (
+          <span className="badge badge-slate mono cad-editor-task" title={`任务 ${tid}`}>
+            {tid}
+          </span>
+        ) : null
+      }
+      closeLabel="关闭 CAD 编辑器"
+      initialFocus="dialog"
+      footer={footer}
+      footerClassName="cad-edit-foot"
+    >
+      <div className="settings-tabs cad-edit-tabs" role="tablist" aria-label="CAD 编辑模式">
           <button
             type="button"
             role="tab"
@@ -608,40 +595,6 @@ export default function CadEditor({ gen, taskId, onClose, onApplied, notify }: C
             )}
           </div>
         ) : null}
-
-        <div className="modal-footer cad-edit-foot">
-          <span className="cad-edit-note" title="事务性修改：失败时保留上一版本">
-            将重写脚本中的 PARAMS 并在沙箱中重新建模、重建 MBD/工程图并重跑 QA 门禁；失败时保留上一版本。
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm cad-edit-cancel"
-            onClick={onClose}
-            disabled={submitting}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm cad-edit-apply"
-            onClick={handleApply}
-            disabled={applyDisabled}
-            title={
-              tab === 'params'
-                ? !paramsHasChange
-                  ? '请先修改参数或材料'
-                  : '应用修改并重新生成模型与工程图'
-                : !scriptChanged
-                  ? '脚本未修改'
-                  : '应用脚本并重新生成模型与工程图'
-            }
-          >
-            {submitting ? <span className="spinner spinner-sm" /> : null}
-            {tab === 'params' ? '应用并重新生成' : '应用脚本并重新生成'}
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+    </Modal>
   );
 }

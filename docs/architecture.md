@@ -1290,3 +1290,154 @@ generated script (PARAMS) ──► worker exports STL + STEP (STEP timestamp pi
   supersamples (heaviest); DFM gate may legitimately block complex LLM geometry (feedback
   retry tries to repair, otherwise user edits script/parameters).
 
+## 19. Round-6: native export-to-folder, UI design system & theme tokens, LLM robustness for complex assemblies, cleanup
+
+### 19.1 Native export-to-folder (no browser downloads, no folder pickers)
+
+- **Backend** (`backend/app/exports.py`, `backend/app/routes/exports.py`):
+  - `POST /api/export` `{task_id?, artifact}` with `artifact` in `drawing.dxf|svg|pdf`,
+    `drawing_qa.json`, `mbd.json`, `report.html|json`, `ai_log.json|md|zip`, `ai_log_all.zip`.
+    Task artifacts are written atomically (temp + `os.replace`) to
+    `<AIFAB_DATA_DIR>/exports/<task_id>/<filename>`; `ai_log_all.zip` writes
+    `<exports>/ai_log_all_<YYYYMMDD>.zip`; the response is
+    `{ok, artifact, filename, path, folder, size}` with absolute resolved paths.
+  - `POST /api/export/file` `{filename, content}` writes UTF-8 text (frontend-generated project
+    `.aifab.json`, <= 10,000,000 chars) to `<exports>/<filename>`; filename validation rejects
+    empty/blank, >120 chars, `..`, path separators, Windows-invalid chars, control chars,
+    trailing dot/space and reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`,
+    `LPT1-9`) with `422 {"detail": "文件名非法：…"}`.
+  - Status codes: missing/empty drawing or QA/MBD file `409` (drawing message
+    `该任务没有可导出的工程图（尚未生成或 QA 门禁未通过）`), unknown task `404`, incomplete report
+    `409` with the `ReportIncomplete` message, bogus artifact Pydantic `422`. Nothing is
+    written outside `<data>/exports`; exports are not served over `/files` or any GET route.
+  - Existing `GET /api/report/{id}` and diagnostics download routes stay for backward
+    compatibility. Contract: `docs/api-contract.md` §14. Tests: `backend/tests/test_exports.py`
+    (10 tests, real cache-mode flange task + diagnostics/redaction/zip content checks).
+- **Desktop launcher** (`scripts/launcher/Launcher.cs`): handles the new WebView2 bridge
+  message `win:open:exports` by creating and opening `<package>/data/exports` in Explorer
+  (`OpenExportsFolder`, logged). The embedded fallback splash page was reduced to a minimal
+  dark page (the real glass splash lives only in `scripts/launcher/splash.html`), shrinking
+  the exe from 64,000 to 56,832 bytes.
+- **Frontend**: every export action is a shared `ExportButton` (`POST /api/export` or
+  `/api/export/file`, busy state, never `<a download>`, Blob, `window.open` or a folder
+  picker) that emits `aifab:export-result`. `App.tsx` turns it into a toast
+  `已导出：<filename>` + saved absolute path (`.toast-detail`, tooltip) and, only inside the
+  desktop host, an `打开导出文件夹` action posting `win:open:exports`; failures show
+  `导出失败：<detail>`. Replaced: chat-card drawing + log exports, failure-card log exports,
+  record-tab drawing/QA/MBD/log exports, drawing preview modal meta + footer buttons, QA
+  blocked card, report drawer (`report.html`/`report.json`), Settings → 关于
+  (`ai_log_all.zip` + `打开导出文件夹`, disabled with a hint in plain browsers), project
+  export (`virtual-path-project-<timestamp>.aifab.json`). External repo links became copyable
+  text + 复制地址; the reference-image preview is an in-app Modal. Static + runtime audit
+  finds zero `a[download]`, `target="_blank"`, `/files` anchors, `window.open` or
+  `URL.createObjectURL` usages.
+
+### 19.2 Frontend design system, unified theme tokens and custom themes
+
+- **Shared primitives** (`frontend/src/components/ui/`): `Modal` (portal, backdrop click,
+  topmost-only Esc, reference-counted body scroll lock, focus restore, close-or-dialog
+  initial focus, `role=dialog aria-modal`, header/footer slots), `ExportButton`,
+  `Disclosure`, `IconButton`, `SwitchRow`, `OptionCard`. `Modal` replaces duplicated
+  portal/Esc/scroll-lock/focus code in SettingsModal, DrawingPreview, CadEditor,
+  DrawingEditor, ReportPanel and the InputImage preview; `ExportButton` is reused across all
+  export surfaces; `Disclosure` replaces raw `<details>` in chat params/attempts and record
+  sections; `SwitchRow`/`OptionCard` drive the appearance settings.
+- **Theme registry** (`frontend/src/theme.ts`): `LAW_FIRM` base palette, `THEMES`
+  (`light`/`dark` semantic token mirrors: bg/ink/muted/faint, glass, borders, ok/warn/bad/
+  info, chart colors), `ACCENTS` (`steel` default / `ice` / `violet` / `amber`, each with
+  light+dark `base/strong/ink/soft/line/focus/grad*`), and
+  `applyThemeToDocument(theme, { accent, overrides })` which sets `data-theme` and writes
+  validated CSS variables onto `<html>`. CSS remains the single runtime styling source:
+  `styles.css` starts with a `/* ==== THEME TOKENS ==== */` block (`:root` light,
+  `:root[data-theme='dark']` dark) and `--blue*`/gradients derive from the accent tokens, so
+  switching accent recolors buttons, focus rings, gradients and export buttons immediately in
+  both themes. `prefs.accent` is persisted (default `steel`). Custom themes: add a
+  `THEMES`/CSS entry or pass `{ overrides: { token: color } }` — only whitelisted semantic
+  token names and safe color literals (`#hex`, `rgb()/rgba()`, `hsl()/hsla()`) are accepted,
+  everything else is ignored. `three/studio.ts` reads its 14 Law-Firm brand colors from
+  `theme.ts` (same numeric values). Settings → 外观 gains the 4 accent cards + reset
+  (`恢复默认外观`).
+- **Clarity & responsive pass**: 173 sub-11px font sizes raised (10.5/11px), unified font
+  stack + antialiasing + `text-rendering: optimizeLegibility`, contrast kept >= 4.5 for
+  muted/faint text in both themes, SVG `shape-rendering="geometricPrecision"`, focus rings
+  visible; responsive matrix 1440x900 / 1280x720 / 1100x800 / 1000x660 in light + dark
+  (empty, line, drawing, record, settings all 4 tabs, drawing preview, CAD editor, drawing
+  editor, report drawer) with no horizontal overflow; modals keep their footer visible and
+  scroll internally at 1000x660.
+- **Cleanup**: untouched user brand rollback preserved; removed 6 unreferenced old
+  `docs/screenshots/*.png` (~2.9 MB); frontend dead exports removed (`downloadProjectFile`/
+  `projectFileName`, `reportUrl`/`diagnosticsUrls`/`allDiagnosticsExportUrl`/`absoluteUrl`,
+  `isAbortOrNetwork`, `STAGE_SHORT`, `isLegacyGate`/`drawingViewLabel`, `IconSliders`,
+  `THEME_MODES`, `scenePaletteHex`); ~255 lines (~7 KB) of dead/duplicate CSS removed while
+  adding the accent-token block and new primitive styles; `tsc --noUnusedLocals
+  --noUnusedParameters` clean. Build output: `dist/index.html` 0.78 kB,
+  `assets/index-DX62LIld.css` 187.53 kB (gzip 33.16 kB),
+  `assets/index-DlSdHZ2Y.js` 1,192.91 kB (gzip 329.64 kB).
+
+### 19.3 LLM robustness for complex assemblies (the V8-engine log)
+
+The exported log `tsk_29614bf843` (`生成完整V8发动机`) failed with 4 attempts: two
+truncated scripts at exactly 4096 tokens (`'(' was never closed`, `expected an indented
+block`), one `RuntimeError: extrude doesn't apply to ['BuildPart']`, and one
+`AttributeError: 'Vector' object has no attribute 'Length'`.
+
+- **Budget & truncation**: default `LLM_MAX_TOKENS` 8192; `ChatResult.finish_reason`
+  (`client.py`) flows into `llm_response` trace events; truncated replies
+  (`finish_reason == "length"` or EOF-style SyntaxError) escalate the next attempt to
+  `min(16384, max(8192, budget x 2))` (`token_budget`, `reason="truncated_reply"`), persisted
+  for the rest of the run.
+- **build123d 0.15 pitfalls**: system prompt and `_fix_message` now state `Vector.length`
+  (lowercase, no `.Length`, no `rotation_to()`), `Plane(origin=mid, z_dir=d) * Cylinder(...)`
+  for point-to-point tubes, `extrude` inside `BuildPart` after the `BuildSketch` block, and
+  `BuildSketch.sketch` (no `.part`). The worker installs additive CadQuery-style aliases
+  (`Vector.Length`, `Vector.rotation_to`) inside its isolated process only.
+- **QA feedback guard**: `_qa_retry_affordable` skips QA-feedback retries when the blocked
+  build already used >= 40% of `cad_timeout_s` (`max(15 s, 0.4 x cad_timeout_s)`), returning
+  the blocked build gracefully (`qa_retry_skipped`, `reason="build_too_slow"`); a
+  `best_blocked` snapshot is returned if a later QA retry fails harder (timeout/syntax).
+- **DFM**: `HOLE_SPACING` requires axial overlap of the two holes' `axial_min/axial_max`
+  extents (projected onto a common axis direction), so parallel holes at different axial
+  stations (e.g. front/rear cover holes) are no longer falsely flagged as overlapping.
+- **Live verification** (snapshot of the user's packaged DB, isolated backend port 8123,
+  `CAD_TIMEOUT_S=90`, Doubao `doubao-seed-2.2-turbo` thinking-disabled): the exact prompt
+  `生成完整V8发动机` returned `source=llm`, `task tsk_41f67fe26e`, retries 3 (attempts 1-2
+  runtime script errors fed back; attempt 3 timed out at 90 s; attempt 4 built in 3.7 s),
+  shape `V8_engine_assembly`, 4 modelling assumptions, 1,108 triangles, 41.60e6 mm3,
+  326.6 kg, bbox 540x370x505 mm, **QA 14/14 passed**, DXF/SVG/PDF/MBD + 4 views generated
+  in 181.2 s total, and native exports verified (`drawing.dxf` 108,274 B, `drawing.pdf`
+  11,114 B, `drawing_qa.json` 4,392 B, `ai_log.zip` 372,041 B written under
+  `data/exports/tsk_41f67fe26e`, `report.json` 409 until simulation). No fallback part; mode
+  stayed `auto`.
+
+### 19.4 Verification snapshot (round 6, 2026-12-30)
+
+- Backend full suite (no parallel load): **630 passed, 1 skipped** in 343 s (`pytest tests -q`), including the
+  10 export tests, 4 truncation-escalation tests, QA affordability/best-blocked-recovery tests, DFM
+  axial-overlap tests and a real-worker `Vector.Length`/`rotation_to` test. `tsc --noUnusedLocals
+  --noUnusedParameters` clean; `npm run build` = `index.html` 0.78 kB, `index-DX62LIld.css` 187.53 kB,
+  `index-DlSdHZ2Y.js` 1,192.91 kB.
+- Real-backend browser E2E on the production build (cache mode, 69 checks, 0 console errors): native
+  exports from chat / drawing preview modal / record tab / About / project export with files verified in
+  `exports/`, zero anchor-download/`window.open`/`createObjectURL` calls, theme + accent (violet
+  light/dark) live + persisted + reset, Modal `role=dialog`/scroll-lock/Esc/close, 1000x660 light+dark
+  overflow and footer checks, image-drop vision gate.
+- Frontend mock QA 99/99 (exports, Modal, themes/accent, responsive matrix, desktop host mock posting
+  `win:open:exports`); 3D studio 35/35 and earlier suites unchanged.
+- Packaged desktop E2E (clean zip-extracted copy, three runs, 54 checks; every check passed across the
+  runs): WebView2 HTML splash (`splash.html`, 540x300 CSS / 675x375 window, `vpSplash` object) → same
+  window 1800x1125 with the new bundle assets; launcher log `splash html loaded … splash.html` + `main
+  window shown`; cache notice; dark + amber accent; 一键演示 flange; chat `导出 DXF` toast with
+  desktop-only `打开导出文件夹` → launcher log `window message: win:open:exports` + `open exports folder:
+  …\data\exports` (Explorer opened); preview modal `导出 PDF`; record `导出 MBD` + `ai_log.zip`; About
+  `ai_log_all_20261230.zip` + enabled `打开导出文件夹`; bundled sim (`source=sim`, steps >= 3, timeline
+  only in line mode); OS fullscreen 2560x1440 ↔ 1800x1125; real Doubao vision probe `ok`; 0 console
+  errors; zero download primitives; close left 0 child processes. Harness-side single misses: one CDP
+  attach after the 10 s splash window and one transient Ark `ConnectError` in the live vision probe
+  (immediate direct re-probe returned `supported: true`).
+- Live Doubao `生成完整V8发动机`: see §19.3 (181.2 s, `source=llm`, retries 3, QA 14/14 passed, native
+  exports verified).
+- Known limitations (honest): the drawing hole-callout stack is finite — a very large assembly with many
+  hole groups can still exhaust the callout block area so `HOLE-CALLOUTS` legitimately blocks the drawing
+  (the 3D model, MBD and QA report are still returned); generated V8-class assemblies can take 60-90 s
+  per CAD run (desktop timeout 90 s); project import still uses the native file-open dialog; WinForms
+  remains the thin Windows host (not a cross-platform desktop shell yet).

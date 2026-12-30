@@ -78,6 +78,9 @@ class ChatResult:
     content: str
     model: str
     usage: dict[str, Any] | None = None
+    # Provider stop reason from the first choice (`stop`, `length`, ...) when reported.
+    # `length` means the reply was cut off by the completion-token limit.
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -485,10 +488,12 @@ def _completion_from_json(data: Any, cfg_model: str, api_key: str | None) -> Cha
 
     model = data.get("model")
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+    finish_reason = choice.get("finish_reason")
     return ChatResult(
         content=content,
         model=str(model) if isinstance(model, str) and model.strip() else cfg_model,
         usage=usage,
+        finish_reason=finish_reason.strip() if isinstance(finish_reason, str) and finish_reason.strip() else None,
     )
 
 
@@ -600,11 +605,12 @@ def _stream_sse_content(
     model_fallback: str,
     api_key: str | None = None,
     on_delta: Callable[[str], None] | None = None,
-) -> tuple[str, str]:
-    """Parse OpenAI-compatible SSE events and return (full_content, model)."""
+) -> tuple[str, str, str | None]:
+    """Parse OpenAI-compatible SSE events and return (full_content, model, finish_reason)."""
     parts: list[str] = []
     model: str | None = None
     reasoning_seen = False
+    finish_reason: str | None = None
     for event_type, payload in _iter_sse_events(lines):
         event_name = (event_type or "").strip().lower()
         if event_name in ("ping", "heartbeat", "keepalive", "keep-alive"):
@@ -646,6 +652,9 @@ def _stream_sse_content(
         choice = choices[0]
         if not isinstance(choice, dict):
             raise LLMError("LLM returned an unexpected response shape (TypeError)")
+        raw_finish = choice.get("finish_reason")
+        if isinstance(raw_finish, str) and raw_finish.strip():
+            finish_reason = raw_finish.strip()
         if _has_reasoning_field(choice):
             reasoning_seen = True
         content_text = ""
@@ -684,7 +693,7 @@ def _stream_sse_content(
     full = "".join(parts)
     if not full.strip():
         raise _empty_content_error(reasoning_seen)
-    return full, model or model_fallback
+    return full, model or model_fallback, finish_reason
 
 
 def _looks_like_sse(text: str) -> bool:
@@ -703,7 +712,7 @@ def _non_stream_content(
     text: str,
     cfg: LLMConfig,
     on_delta: Callable[[str], None] | None,
-) -> tuple[str, str]:
+) -> tuple[str, str, str | None]:
     """Handle an endpoint that ignored `stream: true` and answered with a whole body."""
     stripped = (text or "").lstrip("\ufeff").strip()
     if not stripped:
@@ -727,14 +736,14 @@ def _non_stream_content(
             on_delta(result.content)
         except Exception:
             pass
-    return result.content, result.model
+    return result.content, result.model, result.finish_reason
 
 
 def _read_stream_completion(
     response: httpx.Response,
     cfg: LLMConfig,
     on_delta: Callable[[str], None] | None,
-) -> tuple[str, str]:
+) -> tuple[str, str, str | None]:
     content_type = (response.headers.get("content-type") or "").lower()
     if "text/event-stream" in content_type:
         line_iter = iter(response.iter_lines())
@@ -819,8 +828,13 @@ def stream_chat_completion(
                             if next_variant is None:
                                 raise _http_error(response.status_code, raw_body, cfg.api_key)
                     else:
-                        content, model = _read_stream_completion(response, cfg, on_delta)
-                        return ChatResult(content=content, model=model or cfg.model, usage=None)
+                        content, model, finish_reason = _read_stream_completion(response, cfg, on_delta)
+                        return ChatResult(
+                            content=content,
+                            model=model or cfg.model,
+                            usage=None,
+                            finish_reason=finish_reason,
+                        )
         except httpx.TimeoutException:
             raise LLMError(f"LLM request timed out after {timeout_s:.0f}s") from None
         except _NETWORK_ERRORS as exc:

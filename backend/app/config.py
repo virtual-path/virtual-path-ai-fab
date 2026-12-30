@@ -104,8 +104,10 @@ def get_settings() -> Settings:
         llm_timeout_s=max(5.0, _env_float("LLM_TIMEOUT_S", 60.0)),
         llm_max_retries=max(0, min(5, _env_int("LLM_MAX_RETRIES", 3))),
         llm_temperature=_env_float("LLM_TEMPERATURE", 0.2),
-        # 4096 default: with thinking disabled, a concise build123d script (~200 lines) fits comfortably.
-        llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 4096)),
+        # 8192 default: thinking is disabled for Ark/Doubao, so the output budget belongs to the
+        # script itself. Complex assemblies (e.g. a V8 engine, ~9000 chars) exceed 4096 tokens;
+        # truncated replies escalate further automatically (up to 16384 tokens).
+        llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 8192)),
         cors_origins=origins or ("http://localhost:5173",),
         # Built frontend bundle for single-origin serving (desktop package: backend/web).
         web_dir=web_dir,

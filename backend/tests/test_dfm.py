@@ -200,6 +200,40 @@ def test_coaxial_stepped_holes_are_ignored_by_spacing_rule():
     assert not _items(review_dfm(mbd), "HOLE_SPACING")
 
 
+def test_hole_spacing_ignores_parallel_holes_at_different_axial_stations():
+    # Two Ø10/Ø8 holes on nearly the same line (15 mm apart) but drilled from opposite faces
+    # into separate axial stations: centre distance 15 < 2*max(10, 8) = 20, yet their axial
+    # extents do not overlap, so they cannot weaken each other.  (A V8 engine's front and rear
+    # cover holes produced exactly this false positive with the axis-only rule.)
+    block = Box(100, 100, 60, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    block -= Pos(0, 0, -1) * Cylinder(5, 13, align=(Align.CENTER, Align.CENTER, Align.MIN))     # z -1..12 at y=0
+    block -= Pos(0, 15, 49) * Cylinder(4, 12, align=(Align.CENTER, Align.CENTER, Align.MIN))   # z 49..61 at y=15
+    mbd, feats = _mbd_from_part(block)
+    assert len(feats["holes"]) == 2
+    assert not _items(review_dfm(mbd), "HOLE_SPACING")
+
+    # A third hole at the same axial station as the first one (z -1..12, y=15) DOES overlap
+    # axially with the Ø10 hole 15 mm away -> the genuine close pair is still reported.
+    block2 = block - Pos(0, 15, -1) * Cylinder(4, 13, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    mbd2, feats2 = _mbd_from_part(block2)
+    assert len(feats2["holes"]) == 3
+    spacing2 = _items(review_dfm(mbd2), "HOLE_SPACING")
+    assert len(spacing2) == 1 and spacing2[0]["severity"] == "warn"
+    assert "15.00" in spacing2[0]["message"] and "20.00" in spacing2[0]["message"]
+
+
+def test_axial_overlap_helper_handles_opposite_axis_directions():
+    a = {"axial_min": -10.0, "axial_max": 0.0}
+    b = {"axial_min": 0.0, "axial_max": 10.0}
+    ua, ub, pa = (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    # b runs along -X from pb=(5,0,0) by 0..10 -> x -5..5 overlaps a (-10..0).
+    assert dfm_module._axial_overlap(a, b, ua, ub, pa, (5.0, 0.0, 0.0)) is True
+    # b from pb=(210,0,0) by 0..10 along -X -> x 200..210: no overlap with a.
+    assert dfm_module._axial_overlap(a, b, ua, ub, pa, (210.0, 0.0, 0.0)) is False
+    # Missing extents keep the conservative axis-only behaviour.
+    assert dfm_module._axial_overlap({}, {}, ua, ub, pa, (5.0, 0.0, 0.0)) is True
+
+
 # --------------------------------------------------------------------------- DEEP_HOLE
 
 def test_deep_blind_hole_warns():

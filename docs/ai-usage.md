@@ -374,3 +374,48 @@ Versions are pinned in `backend/requirements.txt` and
 - **Verification**: live Doubao GPU-shroud prompt succeeded (70.3 s, graphics_card_shell,
   QA passed 14/14); frontend mock suite 83/83; 3D suite 35/35.
 
+
+---
+
+## Round-6 additions (2026-12-30)
+
+- **Native export-to-folder**: new `backend/app/exports.py` + `routes/exports.py`
+  (`POST /api/export`, `POST /api/export/file`) write every artifact into the fixed local
+  folder `<AIFAB_DATA_DIR>/exports/<task_id>/` (or the exports root) with atomic
+  `os.replace`, absolute `path`/`folder` responses, filename validation and a 10 MB content
+  cap; `backend/tests/test_exports.py` adds 10 tests. The frontend `ExportButton` posts to
+  these endpoints and shows a toast (`已导出：<filename>` + saved path); the desktop
+  launcher opens `data\exports` on the `win:open:exports` bridge message. No browser
+  download links (`a[download]`, Blob, `window.open`, folder pickers) remain; no model/LLM
+  is involved at runtime for exports.
+- **UI design system & theme registry**: new shared primitives
+  `frontend/src/components/ui/{Modal,ExportButton,Disclosure,IconButton,SwitchRow,OptionCard}`
+  reused across settings, drawing preview, CAD/drawing editors, report drawer, image preview,
+  chat/record/log exports; new `frontend/src/theme.ts` semantic token registry (Law-Firm
+  base palette, light/dark `THEMES`, 4 `ACCENTS`, validated `overrides` for future custom
+  themes) mirrored by the single `/* ==== THEME TOKENS ==== */` block in `styles.css`.
+- **LLM robustness for complex assemblies** (from exported log `tsk_29614bf843`,
+  `生成完整V8发动机`): default `LLM_MAX_TOKENS` 8192; `ChatResult.finish_reason` recorded in
+  `llm_response`; truncated replies (`finish_reason="length"` or EOF-style `SyntaxError`)
+  escalate `max_tokens` to 8192 then 16384 (`token_budget`, `reason="truncated_reply"`);
+  system prompt/retry feedback teach build123d 0.15 pitfalls (`Vector.length`, no
+  `rotation_to()`, `Plane(origin=mid, z_dir=d) * Cylinder(...)`, `extrude` in `BuildPart`
+  after `BuildSketch`, `BuildSketch.sketch`); the isolated CAD worker installs additive
+  `Vector.Length` / `Vector.rotation_to()` aliases; QA-feedback retries are skipped when the
+  blocked build used >= 40% of the CAD timeout (`qa_retry_skipped`) and a `best_blocked`
+  build is returned if a later retry fails harder; DFM `HOLE_SPACING` now requires axial
+  overlap of the two holes (`axial_min`/`axial_max`). New/updated tests in
+  `test_llm_client.py`, `test_llm_retry.py`, `test_dfm.py`, `test_cad_runner.py`.
+- **Cleanup**: removed 6 unreferenced old `docs/screenshots/*.png` (~2.9 MB); deleted unused
+  frontend exports (Blob project download helpers, `reportUrl`/`diagnosticsUrls`/
+  `allDiagnosticsExportUrl`/`absoluteUrl`, misc helpers/icons) and ~255 lines (~7 KB) of
+  dead/duplicate CSS; trimmed the launcher's embedded fallback splash page to a minimal
+  page (real glass splash stays in `splash.html`). `tsc --noUnusedLocals
+  --noUnusedParameters` passes; `npm run build` emits `index-DX62LIld.css` 187.53 kB and
+  `index-DlSdHZ2Y.js` 1,192.91 kB.
+- **Verification**: live Doubao `生成完整V8发动机` succeeded (181.2 s, `source=llm`,
+  retries 3, `V8_engine_assembly`, QA 14/14 passed, DXF/SVG/PDF/MBD; exports verified);
+  real-backend browser E2E 69/69 (0 console errors); frontend mock 99/99; backend suite
+  result in README verification snapshot. AI coding agents (OpenCode) were used to draft
+  code and docs for this round; every change was reviewed and verified by the test suites
+  and live QA above.

@@ -1,13 +1,14 @@
-// AI generation log export links (ZIP bundle + Markdown report) shared by the
+// AI generation log export buttons (ZIP bundle + Markdown report) shared by the
 // chat result card, the failed-generation card and the generation record tab.
-// Plain <a download> links: the backend export endpoints are unauthenticated GETs.
-import { diagnosticsUrls } from '../api/client';
+// Native exports through POST /api/export into <data>/exports/<task_id>/ —
+// no browser download links.
+import { ExportButton } from './ui';
 
 export const LOG_EXPORT_TITLE =
-  '下载完整生成日志（LLM 原始回复、提示词、每次尝试脚本与报错、CAD 日志、QA/DFM）';
-export const LOG_REPORT_TITLE = '下载 Markdown 格式的 AI 生成日志报告';
+  '导出完整生成日志（LLM 原始回复、提示词、每次尝试脚本与报错、CAD 日志、QA/DFM）到导出文件夹';
+export const LOG_REPORT_TITLE = '导出 Markdown 格式的 AI 生成日志报告到导出文件夹';
 
-export type LogExportVariant = 'chat' | 'error' | 'gen';
+type LogExportVariant = 'chat' | 'error' | 'gen';
 
 const LABELS: Record<LogExportVariant, { bundle: string; report: string }> = {
   chat: { bundle: '导出 AI 日志', report: '日志报告' },
@@ -27,36 +28,32 @@ export interface TaskLogLinksProps {
   variant?: LogExportVariant;
 }
 
-/** Per-task AI log download links; renders nothing when no task id is known. */
+/** Per-task AI log export buttons; renders nothing when no task id is known. */
 export function TaskLogLinks({ taskId, variant = 'chat' }: TaskLogLinksProps) {
   const id = typeof taskId === 'string' ? taskId.trim() : '';
   if (!id) return null;
-  const urls = diagnosticsUrls(id);
   const labels = LABELS[variant];
-  const linkClass =
-    variant === 'gen' ? 'drawing-btn log-export-btn' : 'chat-drawing-link chat-log-link';
+  const btnClass = variant === 'gen' ? 'drawing-btn log-export-btn' : 'chat-drawing-link chat-log-link';
   return (
     <div className={ROW_CLASS[variant]} aria-label="AI 生成日志导出">
-      <a
-        className={linkClass}
-        href={urls.bundle}
-        download
-        target="_blank"
-        rel="noreferrer"
+      <ExportButton
+        className={btnClass}
+        taskId={id}
+        artifact="ai_log.zip"
+        label={labels.bundle}
         title={LOG_EXPORT_TITLE}
-      >
-        {labels.bundle}
-      </a>
-      <a
-        className={linkClass}
-        href={urls.report}
-        download
-        target="_blank"
-        rel="noreferrer"
+        icon={false}
+        busyLabel="导出中…"
+      />
+      <ExportButton
+        className={btnClass}
+        taskId={id}
+        artifact="ai_log.md"
+        label={labels.report}
         title={LOG_REPORT_TITLE}
-      >
-        {labels.report}
-      </a>
+        icon={false}
+        busyLabel="导出中…"
+      />
     </div>
   );
 }

@@ -1,4 +1,6 @@
-// Project file (.aifab.json) serialization, validation and browser download.
+// Project file (.aifab.json) serialization and validation. Export goes through
+// the backend (`POST /api/export/file`) into `<data>/exports/` — no browser
+// download / Blob URL / save dialog.
 import { clampWorkpieces } from './format';
 import type {
   GenerateResponse,
@@ -53,21 +55,19 @@ export function buildProjectFile(input: ProjectInput): ProjectFile {
   };
 }
 
-export function projectFileName(taskId: string | null): string {
-  return `aifab_${taskId || 'project'}.aifab.json`;
+/** Two-digit zero padded number. */
+function p2(n: number): string {
+  return String(n).padStart(2, '0');
 }
 
-/** Trigger a client-side download of the project JSON (no backend round-trip). */
-export function downloadProjectFile(file: ProjectFile): void {
-  const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = projectFileName(file.task_id);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+/**
+ * Export file name for the current project: `virtual-path-project-<stamp>.aifab.json`
+ * (stamp = local `YYYYMMDD-HHMMSS`; safe characters only, written by the backend).
+ */
+export function projectExportName(date: Date = new Date()): string {
+  const d = Number.isNaN(date.getTime()) ? new Date() : date;
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  return `virtual-path-project-${stamp}.aifab.json`;
 }
 
 // ---------------------------------------------------------------------------

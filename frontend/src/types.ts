@@ -447,3 +447,42 @@ export interface TaskDeletedResponse {
   deleted: boolean;
   id: string;
 }
+
+
+// --- Native exports (POST /api/export, POST /api/export/file) -----------------
+// All exports are written by the backend into <data>/exports (no browser
+// download, no save dialog); the desktop host opens the folder on request.
+
+export type ExportArtifact =
+  | 'drawing.dxf'
+  | 'drawing.svg'
+  | 'drawing.pdf'
+  | 'drawing_qa.json'
+  | 'mbd.json'
+  | 'report.html'
+  | 'report.json'
+  | 'ai_log.json'
+  | 'ai_log.md'
+  | 'ai_log.zip'
+  | 'ai_log_all.zip';
+
+export interface ExportRequest {
+  task_id?: string | null;
+  artifact: ExportArtifact;
+}
+
+export interface ExportFileRequest {
+  filename: string;
+  content: string;
+}
+
+export interface ExportResult {
+  ok: boolean;
+  artifact: string;
+  filename: string;
+  /** Absolute path of the written file. */
+  path: string;
+  /** Absolute path of the folder containing the file. */
+  folder: string;
+  size?: number;
+}

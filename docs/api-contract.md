@@ -166,9 +166,10 @@ compatibility payload ladder when a provider rejects `max_tokens` /
 `temperature` (400/422 only, max 3 variants), parses string/list/legacy
 `choices[0].text` content, ignores `reasoning_content` (and reports a clear
 "only reasoning_content was returned" error), tolerates SSE keepalives/usage
-chunks/multi-line data, and automatically escalates the token budget
-(`max_tokens` → `min(8192, max(4096, budget×2))`) for the next attempt when an
-attempt failed with reasoning-only/empty content.
+chunks/multi-line data, and automatically escalates the token budget for the next
+attempt when an attempt failed with reasoning-only/empty content
+(`min(8192, max(4096, budget×2))`) or was cut off (`finish_reason="length"` / EOF
+SyntaxError → `min(16384, max(8192, budget×2))`, `reason="truncated_reply"`, round 6).
 
 ### Image-guided generation, vision preflight & strict model-failure policy (round 5, additive)
 
@@ -221,8 +222,11 @@ Request fields (optional):
   (`volces.com`, `volcengineapi.com`, `ark.cn`, model contains `doubao`/`seed-`) the client
   sends `"thinking": {"type": "disabled"}` by default (streaming, non-streaming, vision probe
   and connection test); providers rejecting that parameter with 400/422 mentioning
-  `thinking` are retried once without it. Default `LLM_MAX_TOKENS` is 4096; reasoning-only
-  empty-content failures still escalate `max_tokens` (`min(8192, max(4096, budget×2))`).
+  `thinking` are retried once without it. Default `LLM_MAX_TOKENS` is 8192 (round 6; 4096 in
+  round 5): thinking is disabled so the budget is all script output, and complex assemblies
+  need >4096 tokens. Truncated replies (`finish_reason="length"` or EOF-style `SyntaxError`)
+  escalate `max_tokens` to 8192 then 16384 (`token_budget`, `reason="truncated_reply"`);
+  reasoning-only empty-content failures escalate `min(8192, max(4096, budget×2))`. See §15.
   Trace `llm_request` records `thinking: "disabled"|"default"` / `thinking_disabled`.
 - **QA-gate feedback retry**: when the CAD solid builds but QA blocks publishing because of a
   geometry/DFM failure marker (`DFM-SEVERITY`, `HOLE_SPACING`, `HOLE_EDGE_DISTANCE`,
@@ -233,7 +237,7 @@ Request fields (optional):
   result with `drawing_qa.publishable=false`, `drawing_error` and no drawing URLs so the user
   can still inspect/edit it. Trace records `retry_feedback` with `reason: "qa_gate_blocked"`.
 - **Timeouts**: backend default `CAD_TIMEOUT_S` is 60 s (desktop launcher passes 90 s);
-  `.env.example` reflects `CAD_TIMEOUT_S=60`, `LLM_MAX_TOKENS=4096`.
+  `.env.example` reflects `CAD_TIMEOUT_S=60`, `LLM_MAX_TOKENS=8192`.
 
 ### Revision, edit and drawing-view fields (round 3, additive)
 
@@ -555,8 +559,11 @@ redacted from any error.
   ignore `stream: true`; non-SSE/non-JSON bodies raise a short redacted error.
 - **Token-budget escalation**: when an LLM attempt fails with reasoning-only /
   empty content, the next attempt runs with `max_tokens = min(8192,
-  max(4096, budget × 2))` (persisted for the rest of the run; recorded in the
-  AI trace as a `token_budget` event).
+  max(4096, budget × 2))`. A truncated reply (`finish_reason == "length"` or an
+  EOF-style `SyntaxError`) escalates to `min(16384, max(8192, budget × 2))` instead
+  (`token_budget` event with `reason: "truncated_reply"`; persisted for the rest of
+  the run; `llm_response` events record `finish_reason`). Default `LLM_MAX_TOKENS`
+  is 8192 (round 6).
 - All error strings are sanitized (key redacted, body truncated to ~300 chars).
 
 ### `POST /api/vision/check`
@@ -1244,3 +1251,108 @@ Response `200`: a complete updated generate payload (all §2 / §11 fields,
   “暂不验证” / “编辑参数” / “编辑图纸”) drives whether `/api/process` →
   `/api/simulate` → report and line playback run. Stateless API calls without
   `task_id` remain allowed.
+
+## 14. Native export-to-folder API (round 6)
+
+The desktop/app UI no longer uses browser downloads or folder pickers. Export actions call these
+endpoints; the backend writes files into a fixed local folder and returns absolute paths.
+
+### `POST /api/export`
+
+```json
+{ "task_id": "tsk_ab12cd34ef", "artifact": "drawing.dxf" }
+```
+
+`artifact` is one of `drawing.dxf`, `drawing.svg`, `drawing.pdf`, `drawing_qa.json`, `mbd.json`,
+`report.html`, `report.json`, `ai_log.json`, `ai_log.md`, `ai_log.zip`, `ai_log_all.zip`.
+`task_id` is required for task artifacts (`422` `导出 <artifact> 需要提供 task_id`); for
+`ai_log_all.zip` it is ignored.
+
+Response `200`:
+
+```json
+{ "ok": true, "artifact": "drawing.dxf", "filename": "drawing.dxf",
+  "path": "C:\\...\\data\\exports\\tsk_ab12cd34ef\\drawing.dxf",
+  "folder": "C:\\...\\data\\exports\\tsk_ab12cd34ef", "size": 96117 }
+```
+
+- Task artifacts are written to `<AIFAB_DATA_DIR>/exports/<task_id>/<filename>` (overwrite,
+  atomic replace); `ai_log_all.zip` writes `<exports>/ai_log_all_<YYYYMMDD>.zip`; `folder` is
+  the absolute directory containing the saved file.
+- `drawing.dxf/svg/pdf`: copies `final/<artifact>`; missing/empty or QA-blocked returns `409`
+  `{"detail": "该任务没有可导出的工程图（尚未生成或 QA 门禁未通过）"}`.
+- `drawing_qa.json` / `mbd.json`: copies `final/<artifact>`; missing returns `409`
+  `该任务没有可导出的 <artifact> 文件`.
+- `report.html` / `report.json`: `build_report(task)` / `render_report_html(report)`; incomplete
+  task (no generate or no simulate) returns `409` with the `ReportIncomplete` message.
+- `ai_log.json` / `ai_log.md` / `ai_log.zip`: generated via the §12 diagnostics functions
+  (redaction / no raw base64 preserved); `ai_log_all.zip` returns the all-tasks bundle.
+- Unknown task returns `404 {"detail":"task not found"}`; invalid artifact returns Pydantic `422`;
+  path traversal / unknown ids are checked before any filesystem path is built; nothing is
+  written outside `<data>/exports`.
+
+### `POST /api/export/file`
+
+```json
+{ "filename": "virtual-path-project-20261230.aifab.json", "content": "{...}" }
+```
+
+Writes UTF-8 `content` (max 10,000,000 characters) to `<data>/exports/<filename>` and returns the
+same response shape with `"artifact": "file"` and normalized `filename`. Filename validation
+returns `422 {"detail": "文件名非法：…"}` for empty/blank, >120 chars, `..`, `/`, `\`,
+Windows-invalid characters `<>:"|?*`, control characters, trailing dot/space, or reserved
+device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`). Unicode filenames are allowed.
+
+The desktop launcher handles the `win:open:exports` bridge message by opening
+`<package>/data/exports` in Explorer; exports are not served over `/files` or any GET route.
+Existing `GET /api/report/{id}` and `/api/tasks/{id}/diagnostics*` remain for backward
+compatibility.
+
+## 15. Round-6 LLM robustness, DFM and QA notes (additive)
+
+### Completion budget, truncation and finish_reason
+
+- `LLM_MAX_TOKENS` default is now **8192** (round 5 was 4096): Ark/Doubao thinking is
+  disabled, so the completion budget is entirely script output, and complex assemblies
+  (e.g. a V8 engine, ~9,000 chars of Python) exceeded 4096 tokens.
+- `ChatResult` carries `finish_reason` from the provider (`stop`, `length`, ...). Every
+  `llm_response` trace event records `finish_reason`.
+- When an attempt fails with a truncated reply — `finish_reason == "length"` or an
+  EOF-style `SyntaxError` (`'(' was never closed`, `unterminated ...`,
+  `expected an indented block ...`) when a gateway omits the stop reason — the next attempt
+  gets a larger completion budget: `min(16384, max(8192, budget x 2))`, persisted for the
+  rest of the run. Recorded as a `token_budget` trace event with
+  `{"from", "to", "attempt_no", "reason": "truncated_reply"}`. Reasoning-only empty-content
+  failures keep their original escalation (`min(8192, max(4096, budget x 2))`,
+  `reason: "reasoning_only"`).
+- Retry feedback (`_fix_message`) and the system prompt now teach the build123d 0.15 pitfalls
+  seen in real failed runs: `Vector.length` is lowercase (no `.Length`), there is no
+  `Vector.rotation_to()` (use `Plane(origin=mid, z_dir=d) * Cylinder(...)`), `extrude(...)`
+  belongs to `BuildPart` (call it after the `BuildSketch` block, never inside it), and
+  `BuildSketch` exposes `.sketch` (no `.part`).
+- Worker compatibility aliases (additive, isolated worker process, script text is never
+  rewritten): `Vector.Length` -> `Vector.length` and `Vector.rotation_to(other)` -> the
+  shortest-arc `Rotation` pointing local +Z at `other`.
+
+### QA-feedback retry guard and best blocked build recovery
+
+- QA-feedback retries re-run the whole CAD worker. When the blocked build already consumed
+  >= 40% of the CAD timeout (`max(15 s, 0.4 x cad_timeout_s)`; 36 s with the desktop's 90 s,
+  24 s with the 60 s default), the retry is skipped and the blocked build is returned
+  gracefully (`drawing_qa.publishable=false`, `drawing_error`, `mbd_url`, no drawing URLs).
+  Trace: `qa_retry_skipped` `{attempt_no, reason: "build_too_slow", build_ms, cad_timeout_ms}`.
+- If a QA-feedback retry is attempted and every later attempt fails harder (e.g. CAD
+  timeout / syntax error), the earlier built QA-blocked build is returned as the same
+  graceful blocked result instead of raising `模型调用失败，未生成模型`; its attempts entry
+  is marked `ok: true` and `retries = attempts - 1`.
+
+### DFM HOLE_SPACING axial-overlap fix
+
+- `HOLE_SPACING` now only compares parallel holes whose axial extents
+  (`axial_min`/`axial_max` along each hole's own axis from `axis_point`) overlap. Coaxial
+  holes and holes drilled at different axial stations (e.g. the front and rear cover holes
+  of a V8 engine sitting on nearly the same line) are ignored, eliminating false-positive
+  `DFM-SEVERITY: HOLE_SPACING` blocks. Missing extents keep the previous conservative
+  axis-only behaviour. Tests: `backend/tests/test_dfm.py`
+  (`test_hole_spacing_ignores_parallel_holes_at_different_axial_stations`,
+  `test_axial_overlap_helper_handles_opposite_axis_directions`).

@@ -1,11 +1,8 @@
 // Generation record: task id, source badges, mesh metrics, attempts (expandable
 // errors), modeling params and the build123d script (copyable) for /api/generate.
+// Artifacts are exported natively through the backend (POST /api/export).
 import { useMemo, useState } from 'react';
-import {
-  canEditCad,
-  drawingRevision,
-  hasDrawingEntry,
-} from '../drawing';
+import { canEditCad, drawingRevision, hasDrawingEntry } from '../drawing';
 import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
 import type { GenerateAttempt, GenerateResponse } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
@@ -13,15 +10,15 @@ import { DrawingQaDetails, QaBadge, normalizeDrawingQA, qaIdentityText, truncate
 import InputImage from './InputImage';
 import { TaskLogLinks } from './LogExport';
 import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
+import { Disclosure, ExportButton, IconButton } from './ui';
 import {
   IconCheck,
   IconChevronDown,
-  IconChevronRight,
   IconCopy,
   IconCube,
-  IconDownload,
   IconDrawing,
 } from './icons';
+import { IconExport } from './workbenchIcons';
 
 export interface GenerationLogProps {
   gen: GenerateResponse;
@@ -126,15 +123,11 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
       <div className="task-line">
         <span className="muted">任务</span>
         <span className="mono task-id">{gen.task_id}</span>
-        <button
-          type="button"
-          className="icon-btn"
+        <IconButton
+          label="复制任务编号"
           onClick={onCopyTask}
-          title="复制任务编号"
-          aria-label="复制任务编号"
-        >
-          {copiedTask ? <IconCheck size={13} /> : <IconCopy size={13} />}
-        </button>
+          icon={copiedTask ? <IconCheck size={13} /> : <IconCopy size={13} />}
+        />
       </div>
 
       <div className="badges">
@@ -170,12 +163,12 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
       ) : null}
 
       {editHistory.length > 0 ? (
-        <details className="script gen-edit-history">
-          <summary title="展开 / 收起修订记录">
-            <IconChevronRight size={13} className="chev" />
-            <span>修订记录</span>
-            <span className="muted">（{editHistory.length} 次）</span>
-          </summary>
+        <Disclosure
+          className="gen-edit-history"
+          summary="修订记录"
+          meta={`（${editHistory.length} 次）`}
+          title="展开 / 收起修订记录"
+        >
           <ul className="gen-edit-list">
             {editHistory.map((e, i) => (
               <li key={`${e.revision}-${i}`}>
@@ -185,7 +178,7 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
               </li>
             ))}
           </ul>
-        </details>
+        </Disclosure>
       ) : null}
 
       <InputImage gen={gen} className="gen-input-image" />
@@ -240,64 +233,54 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
               <IconDrawing size={13} /> 预览工程图
             </button>
             {dxfUrl ? (
-              <a
+              <ExportButton
                 className="drawing-btn"
-                href={dxfUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 DXF 工程图文件"
-              >
-                <IconDownload size={12} /> 下载 DXF
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.dxf"
+                label="导出 DXF"
+                title="导出 DXF 工程图到导出文件夹"
+                icon={<IconExport size={12} />}
+              />
             ) : null}
             {svgUrl ? (
-              <a
+              <ExportButton
                 className="drawing-btn"
-                href={svgUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 SVG 工程图文件"
-              >
-                <IconDownload size={12} /> 下载 SVG
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.svg"
+                label="导出 SVG"
+                title="导出 SVG 工程图到导出文件夹"
+                icon={<IconExport size={12} />}
+              />
             ) : null}
             {pdfUrl ? (
-              <a
+              <ExportButton
                 className="drawing-btn"
-                href={pdfUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 PDF 工程图文件"
-              >
-                <IconDownload size={12} /> 下载 PDF
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing.pdf"
+                label="导出 PDF"
+                title="导出 PDF 工程图到导出文件夹"
+                icon={<IconExport size={12} />}
+              />
             ) : null}
             {qaUrl ? (
-              <a
+              <ExportButton
                 className="drawing-btn"
-                href={qaUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 QA 检验报告（JSON）"
-              >
-                <IconDownload size={12} /> 检验报告
-              </a>
+                taskId={gen.task_id}
+                artifact="drawing_qa.json"
+                label="导出 QA"
+                title="导出 QA 检验报告（JSON）到导出文件夹"
+                icon={<IconExport size={12} />}
+              />
             ) : null}
             {mbdUrl ? (
-              <a
+              <ExportButton
                 className="drawing-btn"
-                href={mbdUrl}
-                download
-                target="_blank"
-                rel="noreferrer"
-                title="下载 MBD 语义模型（JSON）"
-              >
-                <IconDownload size={12} /> MBD
-              </a>
+                taskId={gen.task_id}
+                artifact="mbd.json"
+                label="导出 MBD"
+                title="导出 MBD 语义模型（JSON）到导出文件夹"
+                icon={<IconExport size={12} />}
+              />
             ) : null}
           </div>
         </div>
@@ -337,27 +320,22 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
       ) : null}
 
       {gen.attempts && gen.attempts.length > 0 ? (
-        <details className="script gen-attempts">
-          <summary title="展开 / 收起生成尝试">
-            <IconChevronRight size={13} className="chev" />
-            <span>生成尝试</span>
-            <span className="muted">（{gen.attempts.length} 次）</span>
-          </summary>
+        <Disclosure
+          className="gen-attempts"
+          summary="生成尝试"
+          meta={`（${gen.attempts.length} 次）`}
+          title="展开 / 收起生成尝试"
+        >
           <div className="attempts gen-attempts-body">
             {gen.attempts.map((a, i) => (
               <AttemptRow key={`${a.attempt_no}-${i}`} attempt={a} />
             ))}
           </div>
-        </details>
+        </Disclosure>
       ) : null}
 
       {paramEntries.length > 0 ? (
-        <details className="script">
-          <summary title="展开 / 收起建模参数">
-            <IconChevronRight size={13} className="chev" />
-            <span>建模参数</span>
-            <span className="muted">（{paramEntries.length} 项）</span>
-          </summary>
+        <Disclosure summary="建模参数" meta={`（${paramEntries.length} 项）`} title="展开 / 收起建模参数">
           <div className="params-grid">
             {paramEntries.map(([key, value]) => (
               <div className="param-item" key={key}>
@@ -366,15 +344,10 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
               </div>
             ))}
           </div>
-        </details>
+        </Disclosure>
       ) : null}
 
-      <details className="script">
-        <summary title="展开 / 收起 build123d 脚本">
-          <IconChevronRight size={13} className="chev" />
-          <span>build123d 脚本</span>
-          <span className="muted">（{scriptLines} 行）</span>
-        </summary>
+      <Disclosure summary="build123d 脚本" meta={`（${scriptLines} 行）`} title="展开 / 收起 build123d 脚本">
         <div className="script-body">
           <div className="script-tools">
             <button
@@ -389,7 +362,7 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
           </div>
           <pre className="code-block script-pre">{gen.script || '# (空脚本)'}</pre>
         </div>
-      </details>
+      </Disclosure>
 
       {drawingOpen ? (
         <DrawingPreviewModal

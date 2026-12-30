@@ -3,6 +3,7 @@
 // inside `.topbar` and drives the native window through string messages:
 //   page -> host : 'win:minimize' | 'win:toggleMax' | 'win:close' | 'win:drag'
 //                  | 'win:fullscreen:enter' | 'win:fullscreen:exit'
+//                  | 'win:open:exports' (open <data>/exports in Explorer)
 //   host -> page : 'win:state:max' | 'win:state:normal' | { type: 'win:state', maximized }
 // In a regular browser (Vite, packaged web build, QA) no host is present, so
 // `isDesktop` stays false and `.win-controls` is hidden via CSS.
@@ -22,6 +23,8 @@ export const WIN_DRAG = 'win:drag';
 export const WIN_FULLSCREEN_ENTER = 'win:fullscreen:enter';
 /** Scene fullscreen off: launcher restores the previous window bounds. */
 export const WIN_FULLSCREEN_EXIT = 'win:fullscreen:exit';
+/** Open the native exports folder (`<data>/exports`) in Explorer. */
+export const WIN_OPEN_EXPORTS = 'win:open:exports';
 
 export const WIN_STATE_MAX = 'win:state:max';
 export const WIN_STATE_NORMAL = 'win:state:normal';
@@ -51,6 +54,26 @@ export function getDesktopHost(): WebViewHost | null {
 /** True when the page runs inside the desktop WebView2 launcher. */
 export function isDesktopHost(): boolean {
   return getDesktopHost() !== null;
+}
+
+/** Alias used by export UI: is there a native host that can act on messages? */
+export const hasHost = isDesktopHost;
+
+/** True when the native "open exports folder" bridge is available (desktop host). */
+export function canOpenExports(): boolean {
+  return isDesktopHost();
+}
+
+/**
+ * Ask the desktop host to open `<data>/exports` in Explorer (posts
+ * `win:open:exports`). No-op in a regular browser. Returns true when the
+ * message was handed to a host.
+ */
+export function openExportsFolder(): boolean {
+  const host = getDesktopHost();
+  if (!host) return false;
+  host.postMessage(WIN_OPEN_EXPORTS);
+  return true;
 }
 
 /**
@@ -95,6 +118,8 @@ export interface DesktopWindowApi {
   enterFullscreen: () => void;
   /** Ask the host to restore the window bounds captured before fullscreen. */
   exitFullscreen: () => void;
+  /** Ask the host to open `<data>/exports` in Explorer (desktop only; no-op in browsers). */
+  openExportsFolder: () => void;
   /** Ask the host to start a native window drag (move / snap). */
   startDrag: () => void;
   /** `.topbar` onMouseDown handler: starts a drag from empty title bar space. */
@@ -153,6 +178,10 @@ export function useDesktopWindow(): DesktopWindowApi {
   const close = useCallback(() => send(WIN_CLOSE), [send]);
   const enterFullscreen = useCallback(() => send(WIN_FULLSCREEN_ENTER), [send]);
   const exitFullscreen = useCallback(() => send(WIN_FULLSCREEN_EXIT), [send]);
+  const openExports = useCallback(() => {
+    // Post only when a native host is present (browser = silent no-op).
+    if (hostRef.current ?? getDesktopHost()) send(WIN_OPEN_EXPORTS);
+  }, [send]);
   const startDrag = useCallback(() => send(WIN_DRAG), [send]);
 
   const handleTitlebarMouseDown = useCallback(
@@ -183,6 +212,7 @@ export function useDesktopWindow(): DesktopWindowApi {
     close,
     enterFullscreen,
     exitFullscreen,
+    openExportsFolder: openExports,
     startDrag,
     handleTitlebarMouseDown,
     handleTitlebarDoubleClick,

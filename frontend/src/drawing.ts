@@ -80,10 +80,6 @@ export function hasDrawingEntry(gen: GenerateResponse | null | undefined): boole
   return canEditDrawingModel(gen);
 }
 
-export function isLegacyGate(gen: GenerateResponse | null | undefined): boolean {
-  return lineGateOf(gen).state === 'legacy';
-}
-
 // --- QA gate -----------------------------------------------------------------
 
 /**
@@ -199,11 +195,4 @@ export function resolveDrawingViews(gen: GenerateResponse | null | undefined): D
   const primary = normalizeDrawingViews(gen.drawing_views);
   if (primary.length > 0) return primary;
   return normalizeDrawingViews(gen.drawing_edit?.views);
-}
-
-/** Label for a view id ("full" → 整图, unknown ids pass through). */
-export function drawingViewLabel(viewId: string, views: DrawingViewInfo[]): string {
-  if (viewId === 'full') return '整图';
-  const hit = views.find((v) => v.id === viewId);
-  return hit ? hit.label : viewFallbackLabel(viewId);
 }

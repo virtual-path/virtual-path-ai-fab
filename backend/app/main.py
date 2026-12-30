@@ -16,6 +16,7 @@ from app.config import Settings, get_settings
 from app.llm.client import llm_settings_view
 from app.routes import diagnostics as diagnostics_routes
 from app.routes import edit as edit_routes
+from app.routes import exports as exports_routes
 from app.routes import generate as generate_routes
 from app.routes import process as process_routes
 from app.routes import report as report_routes
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
         tasks_routes.router,
         edit_routes.router,
         diagnostics_routes.router,
+        exports_routes.router,
     ):
         app.include_router(router, prefix="/api")
 

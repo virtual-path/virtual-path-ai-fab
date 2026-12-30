@@ -1549,8 +1549,55 @@ def test_connection_sends_thinking_disabled_for_ark_doubao(monkeypatch):
     assert seen["body"]["max_tokens"] == 512 and seen["body"]["temperature"] == 0.0
 
 
-def test_default_llm_max_tokens_is_4096(monkeypatch):
+def test_default_llm_max_tokens_is_8192(monkeypatch):
     monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
     from app.config import get_settings
 
-    assert get_settings().llm_max_tokens == 4096
+    assert get_settings().llm_max_tokens == 8192
+
+
+def test_chat_completion_records_finish_reason(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _json_response(
+            {
+                "model": "demo-model",
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "partial"},
+                        "finish_reason": "length",
+                    }
+                ],
+            }
+        )
+
+    _patch_transport(monkeypatch, handler)
+    result = chat_completion(_cfg(), MESSAGES, timeout_s=5.0)
+    assert result.content == "partial" and result.finish_reason == "length"
+
+
+def test_stream_chat_completion_records_finish_reason(monkeypatch):
+    sse = "".join(
+        [
+            'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+            "data: [DONE]\n\n",
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _sse_response(sse)
+
+    _patch_transport(monkeypatch, handler)
+    result = stream_chat_completion(_cfg(), MESSAGES, timeout_s=5.0)
+    assert result.content == "partial" and result.finish_reason == "length"
+
+
+def test_stream_chat_completion_finish_reason_defaults_to_none(monkeypatch):
+    sse = 'data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n'
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _sse_response(sse)
+
+    _patch_transport(monkeypatch, handler)
+    result = stream_chat_completion(_cfg(), MESSAGES, timeout_s=5.0)
+    assert result.content == "done" and result.finish_reason is None

@@ -25,8 +25,11 @@ HOLE_EDGE_DISTANCE
     hole breaks outside the part -> ``error``; else centre-to-edge distance
     ``< HOLE_EDGE_DISTANCE_FACTOR * D`` (1.5 D) -> ``warn``.
 HOLE_SPACING
-    Every unordered pair of holes on parallel axes.  Coaxial pairs (distance
-    between axis lines <= 0.05 mm, e.g. counterbore steps) are ignored.  Centre
+    Every unordered pair of holes on parallel axes whose axial extents overlap
+    (a hole's ``axial_min``/``axial_max`` along its own axis from ``axis_point``).
+    Coaxial pairs (distance between axis lines <= 0.05 mm, e.g. counterbore steps)
+    and holes at different axial stations (e.g. a front cover and a rear cover hole
+    on nearly the same line) are ignored.  Centre
     distance ``< HOLE_SPACING_FACTOR * max(D1, D2)`` (2.0) -> ``warn``; wall to
     wall gap ``< HOLE_SPACING_LIGAMENT_MIN_MM`` (0.5) -> ``error``.
 DEEP_HOLE
@@ -117,6 +120,38 @@ def _sub(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
 
 def _norm(a: Sequence[float]) -> float:
     return math.sqrt(_dot(a, a))
+
+
+def _axial_overlap(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    ua: Sequence[float],
+    ub: Sequence[float],
+    pa: Sequence[float],
+    pb: Sequence[float],
+    tol: float = 0.05,
+) -> bool:
+    """True when two parallel holes share some axial extent along their common direction.
+
+    ``axial_min``/``axial_max`` are measured along each hole's own ``axis`` direction from its
+    ``axis_point`` (brep_features contract), so the b interval is shifted/projected onto ``ua``
+    first (handling opposite axis directions too).  Missing or non-finite extents fall back to
+    True, keeping the spacing rule conservative for hand-written/legacy MBD dicts.
+    """
+    a0, a1 = _num(a.get("axial_min")), _num(a.get("axial_max"))
+    b0, b1 = _num(b.get("axial_min")), _num(b.get("axial_max"))
+    if a0 is None or a1 is None or b0 is None or b1 is None:
+        return True
+    if a1 < a0:
+        a0, a1 = a1, a0
+    if b1 < b0:
+        b0, b1 = b1, b0
+    base = _dot(_sub(pb, pa), ua)
+    if _dot(ua, ub) >= 0.0:
+        b_lo, b_hi = base + b0, base + b1
+    else:
+        b_lo, b_hi = base - b1, base - b0
+    return min(a1, b_hi) - max(a0, b_lo) > tol
 
 
 def _item(rule_id: str, severity: str, title: str, message: str, suggestion: str,
@@ -222,6 +257,8 @@ def review_dfm(mbd: dict[str, Any]) -> dict[str, Any]:
             dist = _norm(perp)
             if dist <= 0.05:
                 continue  # coaxial / concentric stepped holes
+            if not _axial_overlap(a, b, ua, ub, pa, pb):
+                continue  # parallel holes at different axial stations do not interact
             limit = HOLE_SPACING_FACTOR * max(da, db)
             if dist >= limit - _TOL:
                 continue

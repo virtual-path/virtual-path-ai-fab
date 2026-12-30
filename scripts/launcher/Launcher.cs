@@ -799,6 +799,23 @@ namespace VirtualPathAiFab
             catch { }
         }
 
+        // "打开导出文件夹": opens the fixed native exports folder in Explorer (no folder picker, no
+        // browser download). The backend writes exports under <root>/data/exports.
+        private void OpenExportsFolder()
+        {
+            string dir = Path.Combine(root, "data", "exports");
+            try
+            {
+                Directory.CreateDirectory(dir);
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + dir + "\"") { UseShellExecute = true });
+                AppendLog("launcher.log", "open exports folder: " + dir);
+            }
+            catch (Exception ex)
+            {
+                AppendLog("launcher.log", "open exports folder failed: " + ex.Message);
+            }
+        }
+
         private void HandleWebMessage(string message)
         {
             if (string.IsNullOrEmpty(message)) return;
@@ -815,8 +832,8 @@ namespace VirtualPathAiFab
             }
 
             // App-phase bridge: "win:minimize" / "win:toggleMax" / "win:close" / "win:drag" /
-            // "win:fullscreen:enter" / "win:fullscreen:exit". Logged always, acted on only once the
-            // main app window is active.
+            // "win:fullscreen:enter" / "win:fullscreen:exit" / "win:open:exports". Logged always,
+            // acted on only once the main app window is active.
             if (msg.StartsWith("win:")) AppendLog("launcher.log", "window message: " + msg);
             if (splashMode || !readyShown) return;
             if (msg == "win:minimize")
@@ -833,6 +850,7 @@ namespace VirtualPathAiFab
             else if (msg == "win:drag") Ui(delegate { if (!isFullscreen) StartNativeDrag(); });
             else if (msg == "win:fullscreen:enter") Ui(delegate { EnterFullscreen(); });
             else if (msg == "win:fullscreen:exit") Ui(delegate { ExitFullscreen(); });
+            else if (msg == "win:open:exports") { if (readyShown) Ui(delegate { OpenExportsFolder(); }); }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -950,59 +968,48 @@ namespace VirtualPathAiFab
             return splashHtml;
         }
 
-        // Minimal self-contained fallback splash (same vpSplash API + splash:retry / splash:exit).
+        // Tiny self-contained fallback (same vpSplash API + splash:retry / splash:exit) used only if
+        // splash.html is missing/unreadable; the real premium design lives in splash.html.
         private const string FallbackSplashHtml = @"<!DOCTYPE html>
 <html lang=""zh-CN""><head><meta charset=""utf-8""><title>Virtual Path AI-Fab</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:#06131F;color:#EDF3F8;font-family:'Segoe UI','Microsoft YaHei UI','PingFang SC',Arial,sans-serif;-webkit-user-select:none;user-select:none}
-#wrap{position:relative;box-sizing:border-box;height:100%;padding:34px 36px 14px;display:flex;flex-direction:column;background:radial-gradient(120% 130% at 80% 0%,rgba(84,169,220,.36),rgba(84,169,220,0) 55%),linear-gradient(135deg,#06131F 0%,#0B2843 52%,#123B5C 100%)}
-#brand{display:flex;align-items:center;gap:16px;height:44px}
-#tile{width:44px;height:44px;border-radius:12px;background:linear-gradient(135deg,#54A9DC,#2F86C4 32%,#1F6FB2 66%,#123B5C);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 16px rgba(2,9,17,.35)}
-#title{margin:0;font-size:21px;font-weight:700;color:#F4F7FA;white-space:nowrap}
-#title span{color:#67BBE9}
-#spacer{flex:1}
-#status{display:flex;align-items:center;gap:11px;height:20px;margin-bottom:14px;font-size:13px;color:#EDF3F8}
-#dot{width:7px;height:7px;border-radius:50%;background:#54A9DC;box-shadow:0 0 8px rgba(84,169,220,.6)}
-body[data-state='loading'] #dot{background:#67BBE9}body[data-state='ready'] #dot{background:#DCE6EF}body[data-state='error'] #dot{background:#EEA4AE}body[data-state='error'] #status{color:#FAD2D6}
-#err{display:none;box-sizing:border-box;min-height:92px;padding:12px 16px 12px 19px;border-radius:10px;border:1px solid rgba(238,164,174,.42);background:rgba(6,19,31,.55);overflow:hidden}
-#errorText{margin:0;color:#F4F7FA;font-size:12.5px;line-height:1.46;word-break:break-word;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
-#hint{display:none;margin:7px 0 0 4px;font-size:11px;color:rgba(220,230,239,.62)}
-body[data-state='error'] #err{display:block}body[data-state='error'] #hint{display:block}
-#bar{height:4px;border-radius:999px;background:rgba(220,230,239,.16);overflow:hidden;position:relative}
-#bar i{position:absolute;left:0;top:0;height:100%;width:36%;border-radius:999px;background:linear-gradient(90deg,rgba(31,111,178,0),rgba(47,134,196,.55) 16%,#54A9DC 42%,#67BBE9 66%,rgba(255,255,255,.84) 80%,rgba(103,187,233,0));animation:sh 2.94s linear infinite}
-body[data-state='error'] #bar{display:none}
-@keyframes sh{0%{transform:translateX(-105%)}100%{transform:translateX(283%)}}
-#foot{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:22px}
-body[data-state='error'] #foot{margin-top:14px}
-#ver{font-size:11px;color:rgba(220,230,239,.55);padding-left:2px}
-#acts{display:flex;gap:8px}
-button{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;height:30px;min-width:84px;padding:0 18px;border-radius:9px;font-family:inherit;font-size:12.5px;line-height:1;cursor:pointer;white-space:nowrap}
-#retry{display:none;border:1px solid rgba(170,222,247,.78);background:linear-gradient(180deg,#3C99D3,#2F86C4 58%,#1F6FB2);color:#F4F7FA;font-weight:700}
-body[data-state='error'] #retry{display:inline-flex}
-#exit{border:1px solid rgba(220,230,239,.34);background:rgba(18,46,72,.66);color:#DCE6EF}
-#exit:hover{background:rgba(26,62,94,.82);color:#F4F7FA}
+#w{box-sizing:border-box;height:100%;padding:34px 36px 14px;display:flex;flex-direction:column}
+#b{flex:none;font-size:21px;font-weight:700;color:#F4F7FA;white-space:nowrap}
+#b span{color:#67BBE9}
+#s{display:flex;align-items:center;gap:11px;height:20px;margin-top:auto;margin-bottom:14px;font-size:13px;color:#EDF3F8}
+#d{flex:none;width:7px;height:7px;border-radius:50%;background:#54A9DC}
+#e{display:none;box-sizing:border-box;min-height:86px;padding:12px 16px;border-radius:10px;border:1px solid rgba(238,164,174,.45);background:rgba(6,19,31,.55);color:#F4F7FA;font-size:12.5px;line-height:1.46;overflow:hidden;word-break:break-word;margin-bottom:8px}
+#h{display:none;margin:0 0 12px 4px;font-size:11px;color:rgba(220,230,239,.62)}
+#f{flex:none;height:30px;display:flex;align-items:center;justify-content:space-between}
+#v{font-size:11px;color:rgba(220,230,239,.55);padding-left:2px}
+#a{display:flex;gap:8px}
+button{height:30px;min-width:84px;padding:0 18px;border-radius:9px;font-family:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap}
+#r{display:none;border:1px solid rgba(170,222,247,.78);background:#2F86C4;color:#F4F7FA;font-weight:700}
+#x{border:1px solid rgba(220,230,239,.34);background:rgba(18,46,72,.66);color:#DCE6EF}
+#x:hover{background:rgba(26,62,94,.82);color:#F4F7FA}
+body[data-state='error'] #e{display:block}body[data-state='error'] #h{display:block}body[data-state='error'] #r{display:inline-block}
+body[data-state='loading'] #d{background:#67BBE9}body[data-state='ready'] #d{background:#DCE6EF}body[data-state='error'] #d{background:#EEA4AE}
+body[data-state='error'] #s{color:#FAD2D6}
 </style></head>
-<body data-state=""starting""><div id=""wrap"">
-<div id=""brand""><div id=""tile""><svg viewBox=""0 0 44 44"" width=""44"" height=""44"" aria-hidden=""true""><polygon points=""24.64,6.6 12.32,24.2 20.24,24.2 18.04,37.4 32.12,18.92 23.76,18.92 26.4,6.6"" fill=""#F4F7FA""/></svg></div><h1 id=""title"">Virtual Path <span>AI-Fab</span></h1></div>
-<div id=""spacer""></div>
-<div id=""status""><span id=""dot""></span><span id=""statusText"" aria-live=""polite"">正在启动…</span></div>
-<div id=""err""><p id=""errorText""></p></div>
-<div id=""hint"">日志目录：data\logs</div>
-<div id=""bar""><i></i></div>
-<div id=""foot""><span id=""ver"">v0.1.0</span><div id=""acts""><button id=""retry"" type=""button"">重试</button><button id=""exit"" type=""button"">退出</button></div></div>
+<body data-state=""starting""><div id=""w"">
+<div id=""b"">Virtual Path <span>AI-Fab</span></div>
+<div id=""s""><span id=""d""></span><span id=""t"">正在启动…</span></div>
+<div id=""e""></div>
+<div id=""h"">日志目录：data\logs</div>
+<div id=""f""><span id=""v"">v0.1.0</span><div id=""a""><button id=""r"" type=""button"">重试</button><button id=""x"" type=""button"">退出</button></div></div>
 </div>
 <script>
 (function(){
-var STATES={starting:1,loading:1,ready:1,error:1},state='starting';
-var stEl=document.getElementById('statusText'),erEl=document.getElementById('errorText');
-function send(m){try{if(window.chrome&&window.chrome.webview&&window.chrome.webview.postMessage)window.chrome.webview.postMessage(m);}catch(e){}}
-function apply(s){state=STATES[s]?s:'starting';document.body.setAttribute('data-state',state);}
-function setStatus(t,s){apply(s);var msg=(t===undefined||t===null||t==='')?(state==='error'?'启动失败':'正在启动…'):String(t);stEl.textContent=msg;if(state==='error'){if(!erEl.textContent)erEl.textContent=msg;}else{erEl.textContent='';}}
-function setError(m){apply('error');stEl.textContent='启动失败';erEl.textContent=(m===undefined||m===null||m==='')?'启动失败':String(m);}
-function reset(){apply('starting');stEl.textContent='正在启动…';erEl.textContent='';}
-document.getElementById('retry').addEventListener('click',function(){send('splash:retry');});
-document.getElementById('exit').addEventListener('click',function(){send('splash:exit');});
-document.addEventListener('keydown',function(e){if(e.repeat)return;if(e.key==='Escape'||e.key==='Esc'||e.keyCode===27){e.preventDefault();send('splash:exit');}else if(state==='error'&&(e.key==='Enter'||e.keyCode===13)){e.preventDefault();send('splash:retry');}});
+var S={starting:1,loading:1,ready:1,error:1},st='starting',t=document.getElementById('t'),e=document.getElementById('e');
+function send(m){try{window.chrome.webview.postMessage(m);}catch(x){}}
+function go(s){st=S[s]?s:'starting';document.body.setAttribute('data-state',st);}
+function setStatus(a,b){go(b);t.textContent=(a===undefined||a===null||a==='')?(st==='error'?'启动失败':'正在启动…'):String(a);if(st!=='error')e.textContent='';}
+function setError(m){go('error');t.textContent='启动失败';e.textContent=(m===undefined||m===null||m==='')?'启动失败':String(m);}
+function reset(){go('starting');t.textContent='正在启动…';e.textContent='';}
+document.getElementById('r').onclick=function(){send('splash:retry');};
+document.getElementById('x').onclick=function(){send('splash:exit');};
+document.addEventListener('keydown',function(k){if(k.repeat)return;if(k.key==='Escape'||k.key==='Esc'){k.preventDefault();send('splash:exit');}else if(st==='error'&&k.key==='Enter'){k.preventDefault();send('splash:retry');}});
 window.vpSplash={setStatus:setStatus,setError:setError,reset:reset};
 reset();
 })();

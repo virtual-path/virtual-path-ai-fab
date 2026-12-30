@@ -185,10 +185,10 @@ def test_cache_mode_never_calls_llm(tmp_path, monkeypatch):
     assert len(result["attempts"]) == 1
 
 
-def test_default_token_budget_is_4096_and_escalates_to_8192(tmp_path, monkeypatch):
+def test_default_token_budget_is_8192_and_reasoning_escalation_is_a_noop_at_ceiling(tmp_path, monkeypatch):
     monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
     settings = _live_settings(tmp_path, monkeypatch)
-    assert settings.llm_max_tokens == 4096
+    assert settings.llm_max_tokens == 8192
     reasoning_error = (
         "LLM returned an unexpected response shape (ValueError): empty content — only reasoning_content "
         "was returned (the reasoning likely consumed max_tokens; increase max_tokens or use a non-reasoning model)"
@@ -207,7 +207,123 @@ def test_default_token_budget_is_4096_and_escalates_to_8192(tmp_path, monkeypatc
     result = cad_generator.generate_cad(PROMPT, task["id"], settings)
 
     assert result["source"] == "llm" and result["retries"] == 1
-    assert [call["kwargs"]["max_tokens"] for call in calls] == [4096, 8192]
+    # The default already sits at the reasoning-only escalation ceiling: no larger request is sent.
+    assert [call["kwargs"]["max_tokens"] for call in calls] == [8192, 8192]
+
+
+# --------------------------------------------------------------------------- truncated replies (finish_reason=length)
+
+# Cut off inside `Box(` — the exact failure shape of a reply stopped at max_tokens.
+TRUNCATED_REPLY = (
+    "```python\nfrom build123d import *\n\nPARAMS = {\n"
+    "    \"shape\": \"complete_v8_engine\",\n    \"material\": \"45钢\",\n"
+    "    \"assumptions\": [\"未提供排量和工程图：按约4.0L级V8、90°夹角、112mm缸心距建立完整发动机总成。\"],\n}\n\n"
+    "def build_part():\n    body = Pos(0, 0, 0) * Box(10, 10, 10"
+)
+TRUNCATED_REPLY_2 = TRUNCATED_REPLY.replace("10, 10, 10", "20, 20, 20")
+
+
+def _fake_llm_results(monkeypatch, responses):
+    """Fake chat_completion returning ChatResult/LLMError instances verbatim."""
+    calls = []
+
+    def fake_chat(cfg, messages, **kwargs):
+        calls.append({"messages": [dict(m) for m in messages], "cfg": cfg, "kwargs": kwargs})
+        item = responses[min(len(calls) - 1, len(responses) - 1)]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(cad_generator, "chat_completion", fake_chat)
+    return calls
+
+
+def _trace_events(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def test_truncated_reply_escalates_token_budget_to_16384(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_MAX_TOKENS", "8192")
+    settings = _live_settings(tmp_path, monkeypatch)
+    calls = _fake_llm_results(
+        monkeypatch,
+        [
+            ChatResult(content=TRUNCATED_REPLY, model="demo-model", finish_reason="length"),
+            ChatResult(content=TRUNCATED_REPLY_2, model="demo-model", finish_reason="length"),
+            ChatResult(content=_fenced(GOOD_SCRIPT), model="demo-model", finish_reason="stop"),
+        ],
+    )
+    task = create_task(settings.db_path, PROMPT)
+    trace_file = trace_path(settings, task["id"])
+    trace = GenerationTrace(trace_file, task["id"], PROMPT)
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings, trace=trace)
+    trace.close()
+
+    assert result["source"] == "llm" and result["retries"] == 2
+    # 8192 -> 16384 on the first length stop; the cap holds for the second cut-off.
+    assert [call["kwargs"]["max_tokens"] for call in calls] == [8192, 16384, 16384]
+    feedback = calls[1]["messages"][-1]["content"]
+    assert "The reply looks truncated" in feedback and "The next attempt gets a larger output budget." in feedback
+    events = _trace_events(trace_file)
+    responses = [event for event in events if event["type"] == "llm_response"]
+    assert [event.get("finish_reason") for event in responses] == ["length", "length", "stop"]
+    budgets = [event for event in events if event["type"] == "token_budget"]
+    assert [(b["from"], b["to"], b["attempt_no"], b["reason"]) for b in budgets] == [
+        (8192, 16384, 2, "truncated_reply"),
+    ]
+    requests = [event for event in events if event["type"] == "llm_request"]
+    assert [event["max_tokens"] for event in requests] == [8192, 16384, 16384]
+
+
+def test_truncation_detected_from_eof_syntax_error_without_finish_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_MAX_TOKENS", "3000")
+    settings = _live_settings(tmp_path, monkeypatch)
+    calls = _fake_llm_results(
+        monkeypatch,
+        [
+            ChatResult(content=TRUNCATED_REPLY, model="demo-model"),
+            ChatResult(content=_fenced(GOOD_SCRIPT), model="demo-model"),
+        ],
+    )
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+
+    assert result["source"] == "llm" and result["retries"] == 1
+    # No finish_reason from the gateway: the EOF-style SyntaxError still bumps 3000 -> 8192.
+    assert [call["kwargs"]["max_tokens"] for call in calls] == [3000, 8192]
+    assert "was never closed" in calls[1]["messages"][-1]["content"]
+
+
+def test_non_truncated_syntax_error_does_not_escalate_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("LLM_MAX_TOKENS", "5000")
+    settings = _live_settings(tmp_path, monkeypatch)
+    bad = _fenced("from build123d import *\n\nPARAMS = {'shape': 'x'}\n\ndef build_part(:\n    return None\n")
+    calls = _fake_llm_results(
+        monkeypatch,
+        [ChatResult(content=bad, model="demo-model", finish_reason="stop"), ChatResult(content=_fenced(GOOD_SCRIPT), model="demo-model", finish_reason="stop")],
+    )
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+
+    assert result["source"] == "llm" and result["retries"] == 1
+    assert [call["kwargs"]["max_tokens"] for call in calls] == [5000, 5000]
+
+
+def test_truncation_helpers():
+    assert cad_generator._looks_truncated_script_error("ScriptRejected: SyntaxError: '(' was never closed (line 258)", None) is True
+    assert cad_generator._looks_truncated_script_error(
+        "ScriptRejected: SyntaxError: expected an indented block after 'for' statement on line 231 (line 231)", None
+    ) is True
+    assert cad_generator._looks_truncated_script_error("ScriptRejected: SyntaxError: unterminated string literal (detected at line 52)", None) is True
+    assert cad_generator._looks_truncated_script_error("ScriptRejected: SyntaxError: invalid syntax (line 7)", None) is False
+    assert cad_generator._looks_truncated_script_error("Traceback ...\nAttributeError: 'Vector' object has no attribute 'Length'", "stop") is False
+    assert cad_generator._looks_truncated_script_error(None, "length") is True
+    assert cad_generator._escalate_token_budget_for_truncation(3000) == 8192
+    assert cad_generator._escalate_token_budget_for_truncation(8192) == 16384
+    assert cad_generator._escalate_token_budget_for_truncation(10000) == 16384
+    assert cad_generator._escalate_token_budget_for_truncation(16384) == 16384
 
 
 def test_fix_message_adds_truncation_guidance_for_syntax_errors():
@@ -219,6 +335,12 @@ def test_fix_message_adds_truncation_guidance_for_syntax_errors():
     assert "The reply looks truncated" in unterminated and "max tokens" in unterminated
     runtime = cad_generator._fix_message("ZeroDivisionError: division by zero", "script")
     assert "truncated" not in runtime and "≤ 200 lines" not in runtime
+    # Every retry feedback carries the build123d 0.15 API pitfalls seen in real failed runs
+    # (Vector.Length / Vector.rotation_to are CadQuery-isms; extrude belongs to BuildPart).
+    assert "`.length`" in runtime and "`.Length`" in runtime and "rotation_to()" in runtime
+    assert "Plane(origin=mid, z_dir=d) * Cylinder(...)" in runtime
+    assert "extrude(...)` inside BuildPart AFTER the BuildSketch block" in runtime
+    assert "sk.sketch" in runtime
 
 
 # --------------------------------------------------------------------------- drawing/DFM QA-gate feedback retry
@@ -468,6 +590,100 @@ def test_all_llm_attempts_qa_blocked_returns_blocked_result_on_last_attempt(tmp_
     assert diag["attempts"][0]["ok"] is False and "HOLE_SPACING" in diag["attempts"][0]["error"]
     assert diag["attempts"][1]["ok"] is True
     assert diag["diagnosis"]["likely_cause"] == "drawing_qa_failed"
+
+
+def test_qa_retry_skipped_when_blocked_build_already_used_too_much_timeout(tmp_path, monkeypatch):
+    # Real V8-engine run: the blocked build took 62-72 s of the 90 s desktop CAD timeout and
+    # every QA-feedback retry then hit the timeout. Above 40% of the timeout the retry is
+    # skipped and the blocked build is returned gracefully right away.
+    settings = _live_settings(tmp_path, monkeypatch)
+    prompt = "生成完整V8发动机"
+    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), _fenced(_REVISED_SCRIPT)])
+
+    def fake_run(script, task_id, tag, settings_arg, material=None):
+        return replace(_blocked_qa_run(task_id), duration_ms=30000)  # 30 s > 40% of 60 s
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, prompt)
+    trace_file = trace_path(settings, task["id"])
+    trace = GenerationTrace(trace_file, task["id"], prompt)
+    result = cad_generator.generate_cad(prompt, task["id"], settings, trace=trace)
+    trace.close()
+
+    assert result["source"] == "llm" and result["model"] == "demo-model" and result["retries"] == 0
+    assert len(calls) == 1  # no QA feedback retry was sent to the LLM
+    assert result["drawing_qa"]["publishable"] is False
+    assert "QA 门禁未通过" in result["drawing_error"]
+    assert result["mbd_url"] == f"/files/{task['id']}/final/mbd.json"
+    assert result["drawing_svg_url"] is None and result["stl_url"] == f"/files/{task['id']}/final/part.stl"
+    assert len(result["attempts"]) == 1 and result["attempts"][0]["ok"] is True
+
+    events = _trace_events(trace_file)
+    skipped = [e for e in events if e["type"] == "qa_retry_skipped"]
+    assert len(skipped) == 1
+    assert skipped[0]["attempt_no"] == 1 and skipped[0]["reason"] == "build_too_slow"
+    assert skipped[0]["build_ms"] == 30000 and skipped[0]["cad_timeout_ms"] == 60000
+    assert not [e for e in events if e["type"] == "retry_feedback"]
+    assert events[-1]["type"] == "run_done" and not [e for e in events if e["type"] == "run_error"]
+
+
+def test_best_blocked_build_is_returned_when_later_qa_retry_times_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAD_TIMEOUT_S", "300")  # 120 s threshold: the 30 s build may retry
+    settings = _live_settings(tmp_path, monkeypatch)
+    prompt = "生成完整V8发动机"
+    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), _fenced(_REVISED_SCRIPT)])
+    tags: list[str] = []
+
+    def fake_run(script, task_id, tag, settings_arg, material=None):
+        tags.append(tag)
+        if tag == "a1":
+            return replace(_blocked_qa_run(task_id), duration_ms=30000)
+        return CadRunResult(
+            ok=False,
+            error="TimeoutError: script exceeded the 300.0s execution limit",
+            duration_ms=300000,
+        )
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, prompt)
+    trace_file = trace_path(settings, task["id"])
+    trace = GenerationTrace(trace_file, task["id"], prompt)
+    result = cad_generator.generate_cad(prompt, task["id"], settings, trace=trace)
+    trace.close()
+
+    # All QA-feedback retries failed harder (timeout) -> the earlier build is returned as the
+    # graceful QA-blocked result instead of raising "模型调用失败，未生成模型".
+    assert tags == ["a1", "a2", "a3", "a4"] and len(calls) == 4
+    assert result["source"] == "llm" and result["model"] == "demo-model" and result["retries"] == 3
+    assert result["script"] and "from build123d import *" in result["script"]
+    assert result["params"]["shape"] == "square_flange" or result["params"]["shape"] == "gpu_shroud"
+    assert result["drawing_qa"]["publishable"] is False and "QA 门禁未通过" in result["drawing_error"]
+    assert result["mbd_url"] == f"/files/{task['id']}/final/mbd.json"
+    assert result["drawing_svg_url"] is None and result["drawing_dxf_url"] is None
+    assert result["stl_url"] == f"/files/{task['id']}/final/part.stl"
+    attempts = result["attempts"]
+    assert len(attempts) == 4
+    assert attempts[0]["ok"] is True and attempts[0]["error"] is None
+    assert all(a["ok"] is False and "TimeoutError" in a["error"] for a in attempts[1:])
+
+    events = _trace_events(trace_file)
+    assert events[-1]["type"] == "run_done" and not [e for e in events if e["type"] == "run_error"]
+    cad_runs = [(e["attempt_no"], e["tag"], e["ok"]) for e in events if e["type"] == "cad_run"]
+    assert cad_runs == [(1, "a1", True), (2, "a2", False), (3, "a3", False), (4, "a4", False)]
+    assert not [e for e in events if e["type"] == "qa_retry_skipped"]
+
+
+def test_qa_retry_affordability_threshold():
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(cad_timeout_s=60.0)
+    assert cad_generator._qa_retry_affordable(CadRunResult(ok=True, duration_ms=23999), settings) is True
+    assert cad_generator._qa_retry_affordable(CadRunResult(ok=True, duration_ms=24000), settings) is False
+    assert cad_generator._qa_retry_affordable(CadRunResult(ok=True, duration_ms=None), settings) is True
+    # Small timeouts never drop the threshold below 15 s.
+    tiny = SimpleNamespace(cad_timeout_s=5.0)
+    assert cad_generator._qa_retry_affordable(CadRunResult(ok=True, duration_ms=14999), tiny) is True
+    assert cad_generator._qa_retry_affordable(CadRunResult(ok=True, duration_ms=15000), tiny) is False
 
 
 # --------------------------------------------------------------------------- materials & assumptions
@@ -766,7 +982,15 @@ def test_system_prompt_teaches_build123d_015_and_has_runnable_examples():
     ):
         assert needle in prompt, needle
     assert "assumptions" in cad_generator._fix_message("boom", "script")
-    assert len(prompt) < 8000
+    # build123d 0.15 pitfalls seen in real failed runs (V8 engine log): Vector has `.length`
+    # (no `.Length` / `rotation_to()`), extrude belongs to BuildPart, BuildSketch exposes `.sketch`.
+    for needle in (
+        "Plane(origin=mid, z_dir=d) * Cylinder(r, d.length", "`.length`", "`.Length`", "rotation_to()",
+        ".sketch", "outside the BuildSketch block",
+    ):
+        assert needle in prompt, needle
+    # 9000 chars: the earlier budget was 8000 before the 0.15 API pitfall notes (~600 chars) were added.
+    assert len(prompt) < 9000
     blocks = re.findall(r"```python\n(.*?)```", prompt, re.S)
     assert len(blocks) == 3  # flange + flanged bushing + ambiguous large-flange example
     for block in blocks:

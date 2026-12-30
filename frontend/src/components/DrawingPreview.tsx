@@ -1,16 +1,15 @@
 // Engineering drawing preview modal (A4 landscape SVG sheet) + URL helpers
-// shared by the chat result card and the generation record tab. Rendered
-// through a portal so a modal opened from inside a scrolling chat card is
-// never clipped by the glass rail. Newer backends also attach PDF / QA report
-// / MBD downloads and a structured QA gate result; older payloads lack them.
-import { useEffect, useRef } from 'react';
-import { createPortal } from 'react-dom';
+// shared by the chat result card and the generation record tab. Built on the
+// shared Modal primitive (portal, Esc stack, scroll lock, focus restore).
+// Artifacts are exported natively through the backend (`POST /api/export`)
+// into `<data>/exports/<task_id>/` — no browser downloads or new windows.
 import { drawingSvgUrl, fileUrl } from '../api/client';
 import { formatMass, materialTooltip } from '../format';
 import type { DrawingQA, MaterialInfo } from '../types';
 import { DrawingQaDetails, QaBadge, normalizeDrawingQA, qaIdentityText, qaShaShort, truncateText } from './DrawingQa';
-import { IconDownload, IconDrawing, IconX } from './icons';
+import { IconDrawing } from './icons';
 import { normalizeAssumptions, normalizeMaterial } from './MaterialNotes';
+import { ExportButton, Modal } from './ui';
 
 export interface DrawingUrls {
   dxfUrl: string;
@@ -70,7 +69,7 @@ export interface DrawingPreviewModalProps {
   qa?: DrawingQA | null;
   /** Drawing export / QA gate error text (optional). */
   drawingError?: string | null;
-  /** Part / task id shown in the modal header. */
+  /** Part / task id shown in the modal header and used for native exports. */
   taskId?: string | null;
   /** Material shown in the modal meta line ("材料 … · 约 … kg"), optional. */
   material?: MaterialInfo | null;
@@ -98,16 +97,13 @@ export default function DrawingPreviewModal({
   onEditDrawing,
   onClose,
 }: DrawingPreviewModalProps) {
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
   const svg = resolveFileUrl(svgUrl);
   const dxf = resolveFileUrl(dxfUrl);
   const pdf = resolveFileUrl(pdfUrl);
   const qaHref = resolveFileUrl(qaUrl);
   const mbdHref = resolveFileUrl(mbdUrl);
   const id = typeof taskId === 'string' && taskId.trim() ? taskId.trim() : '';
+  const canExport = !!id;
 
   const mat = normalizeMaterial(material);
   const massText = formatMass(massKg);
@@ -124,6 +120,7 @@ export default function DrawingPreviewModal({
   const blocked = !!qaNorm && (qaNorm.tone === 'fail' || qaNorm.publishable === false);
   const hasQaMeta = qaBadge || !!qaIdText || !!shaShort || !!qaHref || !!mbdHref;
   const hasMeta = !!mat || massText !== '—' || notes.length > 0 || hasQaMeta;
+  const modalClass = `drawing-modal${hasMeta ? ' has-meta' : ''}${qaPanel ? ' has-qa' : ''}`;
 
   // Placeholder error lines: drawing error + first QA error lines (blocked only).
   const missingErrorLines: string[] = [];
@@ -135,287 +132,198 @@ export default function DrawingPreviewModal({
     }
   }
 
-  // Esc to close + lock body scroll while the modal is mounted. Focus moves
-  // to the close button so keyboard users land inside the dialog and focus is
-  // restored to the trigger when it closes.
-  useEffect(() => {
-    const prevOverflow = document.body.style.overflow;
-    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    document.body.style.overflow = 'hidden';
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    closeRef.current?.focus();
-
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKey);
-      if (prevFocus && document.contains(prevFocus)) prevFocus.focus();
-    };
-  }, []);
-
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div
-      className="modal-backdrop drawing-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        className={`modal drawing-modal${hasMeta ? ' has-meta' : ''}${qaPanel ? ' has-qa' : ''}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label="工程图预览"
-        onKeyDown={(e) => {
-          // Keep Space inside the dialog from reaching the app-wide playback shortcut.
-          if (e.key === ' ') e.stopPropagation();
-        }}
-      >
-        <div className="modal-header drawing-head">
-          <div className="modal-title-wrap">
-            <div className="eyebrow">工程图 · A4 · 第一角画法</div>
-            <div className="modal-title">
-              <IconDrawing size={18} /> 零件工程图
-            </div>
-          </div>
-          {id ? (
-            <span className="badge badge-slate mono drawing-task" title={`任务 ${id}`}>
-              {id}
+  const footer = (
+    <>
+      {hasMeta ? (
+        <div className="drawing-meta">
+          {mat || massText !== '—' ? (
+            <span className="drawing-material" title={mat ? materialTooltip(mat) : '估算质量'}>
+              {mat ? (
+                <>
+                  材料 <b>{mat.name}</b>
+                </>
+              ) : null}
+              {massText !== '—' ? (
+                <>
+                  {mat ? ' · ' : ''}约 <b className="mono">{massText}</b>
+                </>
+              ) : null}
+            </span>
+          ) : null}{' '}
+          {notes.length > 0 ? (
+            <span
+              className="drawing-assumptions"
+              title={notes.map((note, i) => `${i + 1}. ${note}`).join('\n')}
+            >
+              建模假设（{notes.length}）：{notesSummary}
+            </span>
+          ) : null}{' '}
+          {hasQaMeta ? (
+            <span className="drawing-qa-meta">
+              <QaBadge qa={qa} />
+              {qaIdText ? (
+                <span className="drawing-qa-id" title="图纸编号与版本">
+                  {qaIdText}
+                </span>
+              ) : null}
+              {shaShort ? (
+                <span className="drawing-sha" title={`模型 SHA-256：${qaNorm?.geometrySha256 ?? ''}`}>
+                  模型 SHA-256 <span className="mono">{shaShort}</span>
+                </span>
+              ) : null}
+              {qaHref && canExport ? (
+                <ExportButton
+                  className="drawing-meta-link"
+                  taskId={id}
+                  artifact="drawing_qa.json"
+                  label="导出 QA"
+                  ariaLabel="导出 QA 检验报告（JSON）"
+                  title="导出 QA 检验报告（JSON）到导出文件夹"
+                  icon={false}
+                />
+              ) : null}
+              {mbdHref && canExport ? (
+                <ExportButton
+                  className="drawing-meta-link"
+                  taskId={id}
+                  artifact="mbd.json"
+                  label="导出 MBD"
+                  title="导出 MBD 语义模型（JSON）到导出文件夹"
+                  icon={false}
+                />
+              ) : null}
             </span>
           ) : null}
-          <button
-            ref={closeRef}
-            type="button"
-            className="icon-btn modal-close"
-            onClick={onClose}
-            aria-label="关闭工程图"
-            title="关闭工程图"
-          >
-            <IconX size={16} />
-          </button>
         </div>
+      ) : null}
+      <span className="drawing-foot-info" title="A4 横向 · FRONT / TOP / RIGHT / ISO 视图 · 含尺寸与标题栏">
+        A4 横向 · FRONT / TOP / RIGHT / ISO
+      </span>
+      {dxf && canExport ? (
+        <ExportButton
+          className="btn btn-sm drawing-foot-btn"
+          taskId={id}
+          artifact="drawing.dxf"
+          label="导出 DXF"
+          title="导出 DXF 工程图到导出文件夹"
+        />
+      ) : null}
+      {svg && canExport ? (
+        <ExportButton
+          className="btn btn-sm drawing-foot-btn"
+          taskId={id}
+          artifact="drawing.svg"
+          label="导出 SVG"
+          title="导出 SVG 工程图到导出文件夹"
+        />
+      ) : null}
+      {pdf && canExport ? (
+        <ExportButton
+          className="btn btn-sm drawing-foot-btn"
+          taskId={id}
+          artifact="drawing.pdf"
+          label="导出 PDF"
+          title="导出 PDF 工程图到导出文件夹"
+        />
+      ) : null}
+      {qaHref && canExport ? (
+        <ExportButton
+          className="btn btn-sm drawing-foot-btn"
+          taskId={id}
+          artifact="drawing_qa.json"
+          label="导出 QA 报告"
+          title="导出 QA 检验报告（JSON）到导出文件夹"
+        />
+      ) : null}
+      {mbdHref && canExport ? (
+        <ExportButton
+          className="btn btn-sm drawing-foot-btn"
+          taskId={id}
+          artifact="mbd.json"
+          label="导出 MBD"
+          title="导出 MBD 语义模型（JSON）到导出文件夹"
+        />
+      ) : null}
+      {onEditDrawing ? (
+        <button
+          type="button"
+          className="btn btn-sm drawing-foot-btn drawing-edit-btn"
+          onClick={onEditDrawing}
+          title="编辑图纸：标题栏 / 技术要求 / 粗糙度 / 形位公差"
+        >
+          <IconDrawing size={13} /> 编辑图纸
+        </button>
+      ) : null}
+      <button type="button" className="btn btn-sm btn-primary drawing-foot-btn" onClick={onClose}>
+        关闭
+      </button>
+    </>
+  );
 
-        {qaNorm && qaPanel ? <DrawingQaDetails qa={qaNorm} drawingError={errText} /> : null}
-
-        <div className="drawing-body">
-          {svg ? (
-            <div className="drawing-sheet">
-              <img className="drawing-sheet-img" src={svg} alt="工程图" draggable={false} />
-            </div>
-          ) : (
-            <div className="drawing-missing" role="note">
-              <span className="drawing-missing-icon" aria-hidden="true">
-                <IconDrawing size={22} />
-              </span>
-              <b>{blocked ? '工程图未通过 QA 检查' : 'SVG 预览不可用'}</b>
-              <span>
-                {blocked
-                  ? 'QA 校验未通过，工程图已阻止发布。可展开上方 QA 检验详情或下载检验报告查看原因。'
-                  : dxf
-                    ? '该任务仅提供 DXF 工程图文件，可下载后使用 CAD 软件查看。'
-                    : pdf
-                      ? '该任务仅提供 PDF 工程图文件，可下载后查看。'
-                      : '该任务未提供可预览的工程图文件。'}
-              </span>
-              {missingErrorLines.length > 0 ? (
-                <div className="drawing-missing-errors">
-                  {missingErrorLines.map((line, i) => (
-                    <span className="drawing-missing-err" key={i}>
-                      {truncateText(line, 180)}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
-              {blocked && qaHref ? (
-                <a
-                  className="btn btn-sm drawing-missing-link"
-                  href={qaHref}
-                  download
-                  target="_blank"
-                  rel="noreferrer"
-                  title="下载 QA 检验报告（JSON）"
-                >
-                  <IconDownload size={13} /> 查看 QA 检验报告
-                </a>
-              ) : null}
-            </div>
-          )}
-        </div>
-
-        <div className="modal-footer drawing-foot">
-          {hasMeta ? (
-            <div className="drawing-meta">
-              {mat || massText !== '—' ? (
-                <span
-                  className="drawing-material"
-                  title={mat ? materialTooltip(mat) : '估算质量'}
-                >
-                  {mat ? (
-                    <>
-                      材料 <b>{mat.name}</b>
-                    </>
-                  ) : null}
-                  {massText !== '—' ? (
-                    <>
-                      {mat ? ' · ' : ''}约 <b className="mono">{massText}</b>
-                    </>
-                  ) : null}
-                </span>
-              ) : null}{' '}
-              {notes.length > 0 ? (
-                <span
-                  className="drawing-assumptions"
-                  title={notes.map((note, i) => `${i + 1}. ${note}`).join('\n')}
-                >
-                  建模假设（{notes.length}）：{notesSummary}
-                </span>
-              ) : null}{' '}
-              {hasQaMeta ? (
-                <span className="drawing-qa-meta">
-                  <QaBadge qa={qa} />
-                  {qaIdText ? (
-                    <span className="drawing-qa-id" title="图纸编号与版本">
-                      {qaIdText}
-                    </span>
-                  ) : null}
-                  {shaShort ? (
-                    <span
-                      className="drawing-sha"
-                      title={`模型 SHA-256：${qaNorm?.geometrySha256 ?? ''}`}
-                    >
-                      模型 SHA-256 <span className="mono">{shaShort}</span>
-                    </span>
-                  ) : null}
-                  {qaHref ? (
-                    <a
-                      className="drawing-meta-link"
-                      href={qaHref}
-                      download
-                      target="_blank"
-                      rel="noreferrer"
-                      title="下载 QA 检验报告（JSON）"
-                    >
-                      检验报告
-                    </a>
-                  ) : null}
-                  {mbdHref ? (
-                    <a
-                      className="drawing-meta-link"
-                      href={mbdHref}
-                      download
-                      target="_blank"
-                      rel="noreferrer"
-                      title="下载 MBD 语义模型（JSON）"
-                    >
-                      MBD
-                    </a>
-                  ) : null}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-          <span className="drawing-foot-info" title="A4 横向 · FRONT / TOP / RIGHT / ISO 视图 · 含尺寸与标题栏">
-            A4 横向 · FRONT / TOP / RIGHT / ISO
+  return (
+    <Modal
+      onClose={onClose}
+      backdropClassName="drawing-backdrop"
+      className={modalClass}
+      ariaLabel="工程图预览"
+      eyebrow="工程图 · A4 · 第一角画法"
+      title="零件工程图"
+      titleIcon={<IconDrawing size={18} />}
+      headerClassName="drawing-head"
+      closeLabel="关闭工程图"
+      headerExtra={
+        id ? (
+          <span className="badge badge-slate mono drawing-task" title={`任务 ${id}`}>
+            {id}
           </span>
-          {svg ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={svg}
-              target="_blank"
-              rel="noreferrer"
-              title="在新窗口打开 SVG 工程图"
-            >
-              新窗口打开 SVG ↗
-            </a>
-          ) : null}
-          {dxf ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={dxf}
-              download
-              target="_blank"
-              rel="noreferrer"
-              title="下载 DXF 工程图文件"
-            >
-              <IconDownload size={13} /> 下载 DXF
-            </a>
-          ) : null}
-          {svg ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={svg}
-              download
-              target="_blank"
-              rel="noreferrer"
-              title="下载 SVG 工程图文件"
-            >
-              <IconDownload size={13} /> 下载 SVG
-            </a>
-          ) : null}
-          {pdf ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={pdf}
-              download
-              target="_blank"
-              rel="noreferrer"
-              title="下载 PDF 工程图文件"
-            >
-              <IconDownload size={13} /> 下载 PDF
-            </a>
-          ) : null}
-          {qaHref ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={qaHref}
-              download
-              target="_blank"
-              rel="noreferrer"
-              title="下载 QA 检验报告（JSON）"
-            >
-              <IconDownload size={13} /> 检验报告
-            </a>
-          ) : null}
-          {mbdHref ? (
-            <a
-              className="btn btn-sm drawing-foot-btn"
-              href={mbdHref}
-              download
-              target="_blank"
-              rel="noreferrer"
-              title="下载 MBD 语义模型（JSON）"
-            >
-              <IconDownload size={13} /> MBD
-            </a>
-          ) : null}
-          {onEditDrawing ? (
-            <button
-              type="button"
-              className="btn btn-sm drawing-foot-btn drawing-edit-btn"
-              onClick={onEditDrawing}
-              title="编辑图纸：标题栏 / 技术要求 / 粗糙度 / 形位公差"
-            >
-              <IconDrawing size={13} /> 编辑图纸
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-sm btn-primary drawing-foot-btn"
-            onClick={onClose}
-          >
-            关闭
-          </button>
-        </div>
+        ) : null
+      }
+      footer={footer}
+      footerClassName="drawing-foot"
+    >
+      {qaNorm && qaPanel ? <DrawingQaDetails qa={qaNorm} drawingError={errText} /> : null}
+
+      <div className="drawing-body">
+        {svg ? (
+          <div className="drawing-sheet">
+            <img className="drawing-sheet-img" src={svg} alt="工程图" draggable={false} />
+          </div>
+        ) : (
+          <div className="drawing-missing" role="note">
+            <span className="drawing-missing-icon" aria-hidden="true">
+              <IconDrawing size={22} />
+            </span>
+            <b>{blocked ? '工程图未通过 QA 检查' : 'SVG 预览不可用'}</b>
+            <span>
+              {blocked
+                ? 'QA 校验未通过，工程图已阻止发布。可展开上方 QA 检验详情，或导出检验报告查看原因。'
+                : dxf
+                  ? '该任务仅提供 DXF 工程图文件，可导出后在 CAD 软件中查看。'
+                  : pdf
+                    ? '该任务仅提供 PDF 工程图文件，可导出后查看。'
+                    : '该任务未提供可预览的工程图文件。'}
+            </span>
+            {missingErrorLines.length > 0 ? (
+              <div className="drawing-missing-errors">
+                {missingErrorLines.map((line, i) => (
+                  <span className="drawing-missing-err" key={i}>
+                    {truncateText(line, 180)}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {blocked && qaHref && canExport ? (
+              <ExportButton
+                className="btn btn-sm drawing-missing-link"
+                taskId={id}
+                artifact="drawing_qa.json"
+                label="导出 QA 检验报告"
+                title="导出 QA 检验报告（JSON）到导出文件夹"
+              />
+            ) : null}
+          </div>
+        )}
       </div>
-    </div>,
-    document.body,
+    </Modal>
   );
 }

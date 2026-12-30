@@ -26,6 +26,7 @@ from __future__ import annotations
 import builtins
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -56,6 +57,43 @@ SAFE_EXCEPTION_NAMES = (
     "LookupError", "NotImplementedError", "NameError",
 )
 ALLOWED_IMPORT_ROOTS = ("build123d", "math")
+
+
+def _install_build123d_compat() -> None:
+    """Accept two CadQuery-style Vector idioms that LLMs commonly emit for build123d 0.15.
+
+    - ``Vector.Length`` (capital L, CadQuery) is an alias of ``Vector.length``.
+    - ``Vector.rotation_to(other)`` returns the shortest-arc ``Rotation`` that points local
+      +Z at ``other``, so ``Pos(mid.X, mid.Y, mid.Z) * v.rotation_to(d) * solid`` orients a
+      Z-axis primitive along ``d`` (same result as ``Plane(origin=mid, z_dir=d) * solid``).
+
+    Both aliases are additive (installed only when missing) and live in the isolated worker
+    process; the generated script itself is never rewritten.
+    """
+    try:
+        from build123d import Axis, Rotation, Vector
+    except Exception:  # pragma: no cover - environment problem
+        return
+    if not hasattr(Vector, "Length"):
+        Vector.Length = property(lambda self: self.length)
+    if not hasattr(Vector, "rotation_to"):
+        def rotation_to(self, other):
+            target = Vector(other)
+            if target.length <= 1e-12:
+                return Rotation()
+            target = target.normalized()
+            z_axis = Vector(0, 0, 1)
+            dot = max(-1.0, min(1.0, z_axis.dot(target)))
+            if dot > 1.0 - 1e-12:
+                return Rotation()
+            if dot < -1.0 + 1e-12:
+                return Rotation(X=180)
+            axis_vec = z_axis.cross(target)
+            angle = math.degrees(math.acos(dot))
+            return Rotation(Axis((0, 0, 0), axis_vec), angle)
+
+        Vector.rotation_to = rotation_to
+
 
 _BLOCKED_EVENT_PREFIXES = (
     "subprocess.", "os.system", "os.exec", "os.spawn", "os.fork", "os.posix_spawn",
@@ -402,6 +440,8 @@ def main() -> int:
     except Exception as exc:  # pragma: no cover - environment problem
         _write_result(result_path, {"ok": False, "error": f"build123d import failed: {exc}"})
         return 0
+    # CadQuery-style Vector aliases some models emit (Vector.Length / Vector.rotation_to).
+    _install_build123d_compat()
     try:
         from drawing import export_engineering_drawing
     except Exception as exc:  # pragma: no cover - environment problem
