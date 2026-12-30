@@ -1,7 +1,7 @@
 // Virtual Path AI-Fab — application shell: state orchestration, pipeline
 // actions (generate → process → simulate → report), playback clock, task
 // history, project import/export and layout (sidebar + workspace + composer).
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api/client';
 import CadEditor from './components/CadEditor';
 import type { ChatActions, ChatPanelProps } from './components/ChatPanel';
@@ -52,6 +52,7 @@ import {
   IconWinRestore,
   IconX,
 } from './components/icons';
+import { IconImagePlus, IconMaximize, IconMinimize } from './components/workbenchIcons';
 import { useDesktopWindow } from './desktop';
 import {
   DEFAULT_PROMPT,
@@ -75,7 +76,16 @@ import {
   qaPassed,
 } from './drawing';
 import { clampWorkpieces, errorMessage } from './format';
-import { loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
+import { applyThemeToDocument, loadPrefs, sanitizePrefs, savePrefs, type Prefs } from './prefs';
+import {
+  attachmentGate,
+  imageMimeOf,
+  mapVisionResult,
+  pickImageFile,
+  readImageFile,
+  validateImageFile,
+  type ImageAttachment,
+} from './vision';
 import { buildProjectFile, downloadProjectFile, parseProjectFile } from './project';
 import { countsAt, buildPlaybackPlan, type PlaybackCounts } from './three/playback';
 import type {
@@ -121,6 +131,8 @@ interface MiniSpec<T> {
 export default function App() {
   // --- Desktop window chrome (WebView2 host bridge; inert in browsers) --------
   const desktop = useDesktopWindow();
+  const { isDesktop, enterFullscreen: desktopEnterFullscreen, exitFullscreen: desktopExitFullscreen } =
+    desktop;
 
   // --- Persisted preferences ------------------------------------------------
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
@@ -128,6 +140,11 @@ export default function App() {
     setPrefs(next);
     savePrefs(next);
   }, []);
+
+  // Apply the colour theme to <html> before first paint (no light/dark flash).
+  useLayoutEffect(() => {
+    applyThemeToDocument(prefs.theme);
+  }, [prefs.theme]);
 
   // --- Health ---------------------------------------------------------------
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -226,6 +243,89 @@ export default function App() {
     setWorkpiecesText((prev) => String(clampWorkpieces(prev)));
   }, []);
 
+  // --- Reference image attachment + vision-capability check ------------------
+  /** Image attached to the next generation (upload / drag-drop / paste), or null. */
+  const [attachment, setAttachment] = useState<ImageAttachment | null>(null);
+  /** Inline validation error for the last picked / dropped image. */
+  const [imageError, setImageError] = useState<string | null>(null);
+  /** True while files are dragged over the window (`.image-drop-overlay`). */
+  const [dragActive, setDragActive] = useState(false);
+  /** Mirrors `attachment` synchronously for async vision probes & event handlers. */
+  const attachmentRef = useRef<ImageAttachment | null>(null);
+  attachmentRef.current = attachment;
+  /** Monotonic token: a newer attach / remove invalidates in-flight vision probes. */
+  const visionSeqRef = useRef(0);
+
+  const setAttachmentSafe = useCallback((next: ImageAttachment | null) => {
+    attachmentRef.current = next;
+    setAttachment(next);
+  }, []);
+
+  /** Probe POST /api/vision/check for one attachment and fold the result into its status. */
+  const runVisionCheckFor = useCallback(
+    async (target: ImageAttachment) => {
+      const seq = ++visionSeqRef.current;
+      setAttachmentSafe({ ...target, status: 'checking', reason: undefined });
+      try {
+        const res = await api.checkVision({});
+        if (seq !== visionSeqRef.current) return;
+        if (attachmentRef.current?.dataUrl !== target.dataUrl) return;
+        const outcome = mapVisionResult(res);
+        setAttachmentSafe({ ...target, status: outcome.status, vision: res, reason: outcome.reason });
+      } catch (err) {
+        if (seq !== visionSeqRef.current) return;
+        if (attachmentRef.current?.dataUrl !== target.dataUrl) return;
+        setAttachmentSafe({
+          ...target,
+          status: 'unknown',
+          reason: `视觉能力检查失败：${errorMessage(err)}`,
+        });
+      }
+    },
+    [setAttachmentSafe],
+  );
+
+  /** Validate + read a picked/dropped/pasted file, then auto-run the vision check. */
+  const attachImageFile = useCallback(
+    async (file: File) => {
+      const invalid = validateImageFile(file);
+      if (invalid) {
+        setImageError(invalid);
+        notify('error', invalid);
+        return;
+      }
+      setImageError(null);
+      const token = ++visionSeqRef.current;
+      try {
+        const read = await readImageFile(file);
+        if (visionSeqRef.current !== token) return; // superseded by a newer attach / remove
+        const base: ImageAttachment = { ...read, status: 'checking' };
+        attachmentRef.current = base;
+        setAttachment(base);
+        await runVisionCheckFor(base);
+      } catch (err) {
+        if (visionSeqRef.current !== token) return;
+        const msg = errorMessage(err);
+        setImageError(msg);
+        notify('error', msg);
+      }
+    },
+    [notify, runVisionCheckFor],
+  );
+
+  const removeAttachment = useCallback(() => {
+    visionSeqRef.current += 1;
+    setAttachmentSafe(null);
+    setImageError(null);
+  }, [setAttachmentSafe]);
+
+  const dismissImageError = useCallback(() => setImageError(null), []);
+
+  const runVisionCheck = useCallback(() => {
+    const cur = attachmentRef.current;
+    if (cur) void runVisionCheckFor(cur);
+  }, [runVisionCheckFor]);
+
   // --- Pipeline artefacts ---------------------------------------------------
   const [taskId, setTaskId] = useState<string | null>(null);
   const [gen, setGen] = useState<GenerateResponse | null>(null);
@@ -253,6 +353,16 @@ export default function App() {
   const [cadEditorOpen, setCadEditorOpen] = useState(false);
   const [drawingEditorOpen, setDrawingEditorOpen] = useState(false);
   const [stagePreviewOpen, setStagePreviewOpen] = useState(false);
+
+  // --- Focus view & scene fullscreen (transient; never persisted) -------------
+  /** Focus view: CSS-only folding of sidebar, right rail and composer (prefs untouched). */
+  const [focusView, setFocusView] = useState(false);
+  /** Scene fullscreen: hides all chrome and lets the center stage fill the window. */
+  const [sceneFullscreen, setSceneFullscreen] = useState(false);
+  /** Center stage element: receives the native Fullscreen API request in browsers. */
+  const centerRef = useRef<HTMLElement>(null);
+  /** True while the browser's native fullscreen is held by `centerRef`. */
+  const browserFsRef = useRef(false);
 
   // --- AI chat transcript -----------------------------------------------------
   const [chat, setChat] = useState<ChatItem[]>([]);
@@ -285,6 +395,11 @@ export default function App() {
     () => (plan ? countsAt(plan, uiTime) : null),
     [plan, uiTime],
   );
+  /**
+   * The playback bar (and with it the playback clock) exists only in the line
+   * stage once the QA gate is confirmed and a playback plan is available.
+   */
+  const timelineVisible = stageMode === 'line' && lineGateOpen && !!plan;
 
   // Advance simulation time with requestAnimationFrame: speed = sim seconds per real second.
   useEffect(() => {
@@ -314,6 +429,12 @@ export default function App() {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing, duration]);
+
+  // Leaving line playback (part / drawing / blocked placeholder) pauses the
+  // clock; playback state and time are kept for when the user returns to line mode.
+  useEffect(() => {
+    if (playing && !timelineVisible) setPlaying(false);
+  }, [playing, timelineVisible]);
 
   const getTime = useCallback(() => clockRef.current.t, []);
 
@@ -606,6 +727,7 @@ export default function App() {
       const id = tid || gen?.task_id || null;
       setLineConfirmed(false);
       setAwaitingLineChoice(false);
+      setPlaying(false);
       setStageMode((prev) => (prev === 'line' ? 'drawing' : prev));
       if (!id) return;
       try {
@@ -648,12 +770,20 @@ export default function App() {
       reuseTaskId: string | null;
       /** Selected material id, or null for auto-detection. */
       material: string | null;
+      /** Reference image to send with this request (already passed the vision gate). */
+      image?: { dataUrl: string; name: string } | null;
       opId: number;
       applyResult: (res: GenerateResponse) => void;
     }): Promise<FlowOutcome<GenerateResponse>> => {
-      const { text, reuseTaskId, material, opId, applyResult } = opts;
+      const { text, reuseTaskId, material, image, opId, applyResult } = opts;
       // Single request body shared by the SSE attempt and the sync fallback.
-      const genReq: GenerateRequest = { prompt: text, task_id: reuseTaskId, material };
+      // Image fields are only attached when a reference image passed the vision gate.
+      const genReq: GenerateRequest = {
+        prompt: text,
+        task_id: reuseTaskId,
+        material,
+        ...(image ? { image_data_url: image.dataUrl, image_name: image.name } : {}),
+      };
       const isCurrent = () => opSeqRef.current === opId;
       const startedAt = Date.now();
       const id = nextMsgId('gen');
@@ -790,6 +920,15 @@ export default function App() {
         const resolvedTaskId = res.task_id || sseTaskId || null;
         // Apply pipeline state first so React batches it with hiding the overlay.
         applyResult(res);
+        // A reference image that was sent is now stored with the task
+        // (`input_image_url`): clear the composer attachment so it is never
+        // silently re-sent; failures keep it for retry / removal.
+        if (image && attachmentRef.current?.dataUrl === image.dataUrl) {
+          visionSeqRef.current += 1;
+          attachmentRef.current = null;
+          setAttachment(null);
+          setImageError(null);
+        }
         patchChatItem(id, (it) => ({
           ...it,
           live: false,
@@ -840,7 +979,7 @@ export default function App() {
       if (sseSawError) {
         // An explicit backend error is a failure — never silently fall back.
         const detail = sseErrorDetail || '生成失败';
-        const msg = shortError(detail);
+        const msg = shortError(detail, 240);
         finalizeError(msg, detail);
         return { res: null, errorMsg: msg, stale: false };
       }
@@ -1060,10 +1199,17 @@ export default function App() {
       notify('error', '请先输入零件描述');
       return;
     }
+    // Reference-image gate: never call the API with an unverified / unsupported image.
+    const gateInfo = attachmentGate(attachment);
+    if (!gateInfo.ok) {
+      notify(gateInfo.kind, gateInfo.message);
+      return;
+    }
     if (busyRef.current) return;
     busyRef.current = true;
     const opId = ++opSeqRef.current;
     const reuseTask = taskId;
+    const image = attachment ? { dataUrl: attachment.dataUrl, name: attachment.name } : null;
     setRailTab('chat');
     setDemo(IDLE_DEMO);
     setAwaitingLineChoice(false);
@@ -1079,6 +1225,7 @@ export default function App() {
         text,
         reuseTaskId: reuseTask,
         material: materialId || null,
+        image,
         opId,
         applyResult: applyGenerateResult,
       });
@@ -1106,6 +1253,7 @@ export default function App() {
     }
   }, [
     prompt,
+    attachment,
     taskId,
     workpieces,
     seed,
@@ -1502,6 +1650,12 @@ export default function App() {
       notify('error', '请先输入零件描述');
       return;
     }
+    // Reference-image gate: block 一键演示 instead of silently generating text-only.
+    const gateInfo = attachmentGate(attachment);
+    if (!gateInfo.ok) {
+      notify(gateInfo.kind, gateInfo.message);
+      return;
+    }
     if (busyRef.current) return;
 
     // Existing generation: the QA gate always comes first (legacy / blocked tasks never call process/simulate).
@@ -1574,6 +1728,7 @@ export default function App() {
         text,
         reuseTaskId: null,
         material: materialId || null,
+        image: attachment ? { dataUrl: attachment.dataUrl, name: attachment.name } : null,
         opId,
         applyResult: applyGenerateResult,
       });
@@ -1604,6 +1759,7 @@ export default function App() {
     }
   }, [
     prompt,
+    attachment,
     workpiecesText,
     seed,
     materialId,
@@ -1649,7 +1805,11 @@ export default function App() {
     setDemo(IDLE_DEMO);
     setChat([]);
     setRailTab('chat');
-  }, [prefs.defaultWorkpieces, prefs.seed, cancelInFlight]);
+    // A new task starts without a pending reference image (it is never re-sent silently).
+    visionSeqRef.current += 1;
+    setAttachmentSafe(null);
+    setImageError(null);
+  }, [prefs.defaultWorkpieces, prefs.seed, cancelInFlight, setAttachmentSafe]);
 
   // Shared by history clicks and project import. Never auto-plays.
   const restoreState = useCallback(
@@ -1677,6 +1837,11 @@ export default function App() {
       const at = Number.isFinite(atMs) ? atMs : Date.now();
 
       cancelInFlight();
+      // Restored / imported tasks never carry the composer attachment: any
+      // reference image of the task is shown read-only from gen.input_image_url.
+      visionSeqRef.current += 1;
+      setAttachmentSafe(null);
+      setImageError(null);
       setPrompt(p.prompt);
       setWorkpiecesText(String(restoredWp));
       setSeed(restoredSeed);
@@ -1714,24 +1879,42 @@ export default function App() {
       setReportOpen(false);
       setSettingsOpen(false);
       // Static transcript rebuilt from the restored payloads (no animation).
-      setChat(
-        buildRestoredChat(
-          {
-            prompt: p.prompt,
-            workpieces: restoredWp,
-            seed: restoredSeed,
-            at,
-            gen: p.gen,
-            proc: p.proc,
-            sim: p.sim,
-            report: p.report,
-          },
-          nextMsgId,
-        ),
+      const restoredChat = buildRestoredChat(
+        {
+          prompt: p.prompt,
+          workpieces: restoredWp,
+          seed: restoredSeed,
+          at,
+          gen: p.gen,
+          proc: p.proc,
+          sim: p.sim,
+          report: p.report,
+        },
+        nextMsgId,
       );
+      // History tasks that failed before producing any result (status "created",
+      // no generate payload): show clear context + retry/config entry points
+      // instead of an apparently empty transcript.
+      if (!p.gen && p.taskId) {
+        restoredChat.push({
+          id: nextMsgId('empty'),
+          role: 'assistant',
+          kind: 'generate',
+          at,
+          live: false,
+          startedAt: at,
+          stages: [],
+          gen: null,
+          taskId: p.taskId,
+          error:
+            '该记录没有生成结果（可能生成失败或被中断），未保存模型与工程图。可点击「重试」重新生成；若提示离线缓存或未配置，请先到「设置 → 模型」配置 LLM。',
+          errorDetail: null,
+        });
+      }
+      setChat(restoredChat);
       setRailTab('chat');
     },
-    [workpiecesText, prefs.seed, cancelInFlight, nextMsgId],
+    [workpiecesText, prefs.seed, cancelInFlight, nextMsgId, setAttachmentSafe],
   );
 
   const handleOpenTask = useCallback(
@@ -1821,11 +2004,104 @@ export default function App() {
   }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeReport = useCallback(() => setReportOpen(false), []);
-  const handleSettingsSaved = useCallback(() => checkHealth(), [checkHealth]);
+  const handleSettingsSaved = useCallback(() => {
+    void checkHealth();
+    // The LLM model / mode may have changed: re-probe vision for a pending reference image.
+    const cur = attachmentRef.current;
+    if (cur) void runVisionCheckFor(cur);
+  }, [checkHealth, runVisionCheckFor]);
 
   const toggleSidebar = useCallback(() => {
     persistPrefs({ ...prefs, sidebarCollapsed: !prefs.sidebarCollapsed });
   }, [persistPrefs, prefs]);
+
+  // --- Panel folding (persisted), focus view & scene fullscreen (transient) ---
+  const collapseRail = useCallback(() => {
+    if (!prefs.railCollapsed) persistPrefs({ ...prefs, railCollapsed: true });
+  }, [persistPrefs, prefs]);
+
+  const expandRail = useCallback(
+    (nextTab?: RailTab) => {
+      if (nextTab) setRailTab(nextTab);
+      if (prefs.railCollapsed) persistPrefs({ ...prefs, railCollapsed: false });
+    },
+    [persistPrefs, prefs],
+  );
+
+  const toggleComposer = useCallback(() => {
+    persistPrefs({ ...prefs, composerCollapsed: !prefs.composerCollapsed });
+  }, [persistPrefs, prefs]);
+
+  const toggleFocusView = useCallback(() => setFocusView((v) => !v), []);
+  const exitFocusView = useCallback(() => setFocusView(false), []);
+
+  const enterSceneFullscreen = useCallback(() => {
+    if (sceneFullscreen) return;
+    setSceneFullscreen(true);
+    if (isDesktop) {
+      // Desktop host: the launcher expands the borderless window to the full
+      // monitor bounds; the browser Fullscreen API is never used there.
+      desktopEnterFullscreen();
+      return;
+    }
+    const el = centerRef.current;
+    const request = el?.requestFullscreen;
+    if (el && typeof request === 'function') {
+      try {
+        const pending = request.call(el) as Promise<void> | undefined;
+        if (pending && typeof pending.catch === 'function') {
+          pending.catch(() => {
+            // Native fullscreen rejected / unsupported: keep the CSS app-level fullscreen.
+            browserFsRef.current = false;
+          });
+        }
+      } catch {
+        // Unsupported: the CSS app-level fullscreen still fills the browser window.
+      }
+    }
+  }, [sceneFullscreen, isDesktop, desktopEnterFullscreen]);
+
+  const exitSceneFullscreen = useCallback(() => {
+    if (!sceneFullscreen) return;
+    setSceneFullscreen(false);
+    if (isDesktop) {
+      desktopExitFullscreen();
+      return;
+    }
+    browserFsRef.current = false;
+    if (document.fullscreenElement) {
+      try {
+        const pending = document.exitFullscreen?.() as Promise<void> | undefined;
+        pending?.catch?.(() => {});
+      } catch {
+        // Already out of native fullscreen.
+      }
+    }
+  }, [sceneFullscreen, isDesktop, desktopExitFullscreen]);
+
+  const toggleSceneFullscreen = useCallback(() => {
+    if (sceneFullscreen) exitSceneFullscreen();
+    else enterSceneFullscreen();
+  }, [sceneFullscreen, enterSceneFullscreen, exitSceneFullscreen]);
+
+  // Native browser fullscreen can end without our exit button (Esc / browser
+  // UI): mirror that into the app-level state. Rejections never trip this
+  // because browserFsRef only becomes true once our element is fullscreen.
+  useEffect(() => {
+    const onChange = () => {
+      const el = centerRef.current;
+      if (document.fullscreenElement && el && document.fullscreenElement === el) {
+        browserFsRef.current = true;
+        return;
+      }
+      if (browserFsRef.current) {
+        browserFsRef.current = false;
+        setSceneFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, []);
 
   const applySettingsPrefs = useCallback(
     (next: Prefs) => {
@@ -1848,7 +2124,7 @@ export default function App() {
     [persistPrefs, prefs, taskId, gen, proc, sim, report],
   );
 
-  // Space toggles playback when focus is not in a form control or open modal.
+  // Space toggles playback in line mode when focus is not in a form control or open modal.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || e.repeat) return;
@@ -1867,7 +2143,8 @@ export default function App() {
           return;
         }
       }
-      if (!sim) return;
+      // Without the visible playback bar (part / drawing modes) Space is inert.
+      if (!timelineVisible) return;
       e.preventDefault();
       handleTogglePlay();
     };
@@ -1879,9 +2156,130 @@ export default function App() {
     cadEditorOpen,
     drawingEditorOpen,
     stagePreviewOpen,
-    sim,
+    timelineVisible,
     handleTogglePlay,
   ]);
+
+  // Escape / F shortcuts. Open modals keep priority (Escape closes them first);
+  // after that Escape exits scene fullscreen, then focus view. F toggles scene
+  // fullscreen outside text inputs.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const modalOpen =
+        settingsOpen ||
+        reportOpen ||
+        cadEditorOpen ||
+        drawingEditorOpen ||
+        stagePreviewOpen ||
+        !!document.querySelector('.modal-backdrop');
+      if (modalOpen) return;
+      if (e.key === 'Escape') {
+        if (sceneFullscreen) {
+          e.preventDefault();
+          exitSceneFullscreen();
+          return;
+        }
+        if (focusView) {
+          e.preventDefault();
+          setFocusView(false);
+        }
+        return;
+      }
+      if (e.key === 'f' || e.key === 'F') {
+        const target = e.target as HTMLElement | null;
+        if (target) {
+          const tag = target.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+            return;
+          }
+        }
+        e.preventDefault();
+        toggleSceneFullscreen();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    settingsOpen,
+    reportOpen,
+    cadEditorOpen,
+    drawingEditorOpen,
+    stagePreviewOpen,
+    sceneFullscreen,
+    focusView,
+    exitSceneFullscreen,
+    toggleSceneFullscreen,
+  ]);
+
+  // --- Drag & drop / paste reference image --------------------------------------
+  // Window-level listeners so files can be dropped anywhere over the app (and
+  // while the composer is folded). A depth counter avoids overlay flicker.
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => {
+      const types = e.dataTransfer?.types;
+      if (!types) return false;
+      for (let i = 0; i < types.length; i += 1) {
+        if (types[i] === 'Files') return true;
+      }
+      return false;
+    };
+    const modalOpenNow = () =>
+      settingsOpen ||
+      reportOpen ||
+      cadEditorOpen ||
+      drawingEditorOpen ||
+      stagePreviewOpen ||
+      !!document.querySelector('.modal-backdrop');
+    const onEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth += 1;
+      if (!modalOpenNow()) setDragActive(true);
+    };
+    const onOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragActive(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      setDragActive(false);
+      if (modalOpenNow()) return;
+      const file = pickImageFile(e.dataTransfer?.files ?? null);
+      if (file) void attachImageFile(file);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (modalOpenNow()) return;
+      const files = e.clipboardData?.files;
+      if (!files || files.length === 0) return;
+      const list = Array.from(files);
+      const file = list.find((f) => imageMimeOf(f) !== '');
+      if (!file) return;
+      e.preventDefault();
+      void attachImageFile(file);
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [settingsOpen, reportOpen, cadEditorOpen, drawingEditorOpen, stagePreviewOpen, attachImageFile]);
 
   // --- Derived status for top bar / sidebar -------------------------------------
   const offline = !health && healthError !== null;
@@ -1931,6 +2329,15 @@ export default function App() {
   }
 
   const reportDisabled = !sim || anyBusy || !lineGateOpen;
+
+  /**
+   * Offline / unconfigured LLM notice: in cache mode, or auto mode without a
+   * configured model, generation can only pick from the 6 built-in examples —
+   * unmatched prompts fail instead of silently returning the default flange.
+   * Clears automatically when health refreshes to auto+configured / live.
+   */
+  const llmModeNow = (health?.llm.mode || '').toLowerCase();
+  const llmCacheNotice = !!health && (llmModeNow === 'cache' || (llmModeNow === 'auto' && !health.llm.configured));
 
   const titleSource = prompt.replace(/\s+/g, ' ').trim();
   const titleText = titleSource
@@ -1988,12 +2395,14 @@ export default function App() {
       onVerifyLine: () => void verifyLine(),
       onSkipLine: dismissChoice,
       onRegenerate: () => void handleGenerate(),
+      onOpenModelSettings: () => openSettings('model'),
     }),
     [
       handleProcess,
       handleSimulate,
       handleReport,
       handleStageModeChange,
+      openSettings,
       openCadEditor,
       openDrawingEditor,
       verifyLine,
@@ -2066,8 +2475,24 @@ export default function App() {
   const previewUrls = useMemo(() => pickDrawingUrls(gen), [gen]);
   const editTaskId = taskId ?? gen?.task_id ?? null;
 
+  const appClassName = [
+    'app',
+    prefs.sidebarCollapsed ? 'is-collapsed' : '',
+    prefs.railCollapsed ? 'is-rail-collapsed' : '',
+    prefs.composerCollapsed ? 'is-composer-collapsed' : '',
+    focusView ? 'is-focus-view' : '',
+    sceneFullscreen ? 'is-scene-fullscreen' : '',
+    prefs.reduceMotion ? 'reduce-motion' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div className={`app ${prefs.sidebarCollapsed ? 'is-collapsed' : ''}`}>
+    <div
+      className={appClassName}
+      data-theme={prefs.theme}
+      data-reduce-motion={prefs.reduceMotion ? 'true' : undefined}
+    >
       <Sidebar
         collapsed={prefs.sidebarCollapsed}
         tasks={tasks}
@@ -2125,6 +2550,21 @@ export default function App() {
           </div>
 
           <div className="topbar-actions">
+            <button
+              type="button"
+              className={`btn btn-ghost focus-view-btn${focusView ? ' is-active' : ''}`}
+              onClick={toggleFocusView}
+              aria-pressed={focusView}
+              aria-label={focusView ? '退出专注视图' : '专注视图：折叠周边面板以扩大视图'}
+              title={
+                focusView
+                  ? '退出专注视图（Esc）'
+                  : '专注视图：折叠侧栏、右侧面板与输入区，扩大视图（Esc 退出）'
+              }
+            >
+              {focusView ? <IconMinimize size={15} /> : <IconMaximize size={15} />}
+              <span className="btn-label">{focusView ? '退出专注' : '专注视图'}</span>
+            </button>
             <button
               type="button"
               className="btn btn-primary"
@@ -2195,8 +2635,24 @@ export default function App() {
         ) : null}
 
         <main className="stage-row">
+          {focusView && !sceneFullscreen ? (
+            <button
+              type="button"
+              className="focus-view-exit"
+              onClick={exitFocusView}
+              aria-label="退出专注视图"
+              title="退出专注视图（Esc）"
+            >
+              <IconMinimize size={14} />
+              <span>退出专注</span>
+            </button>
+          ) : null}
+
           <section
             className="center"
+            id="scene-center"
+            ref={centerRef}
+            data-scene-fullscreen={sceneFullscreen ? 'true' : undefined}
             aria-label={stageMode === 'drawing' ? '工程图工作区' : '三维视口'}
           >
             <Viewport3D
@@ -2216,6 +2672,14 @@ export default function App() {
               stepper={<WorkflowStepper steps={workflowSteps} />}
               drawingLabel={stageDrawingLabel}
               linePendingText={linePendingText}
+              fullscreen={sceneFullscreen}
+              onToggleFullscreen={toggleSceneFullscreen}
+              theme={prefs.theme}
+              renderQuality={prefs.renderQuality}
+              showEdges={prefs.showEdges}
+              autoRotate={prefs.autoRotate}
+              showGrid={prefs.showGrid}
+              reduceMotion={prefs.reduceMotion}
               drawingBody={
                 <DrawingStage
                   gen={gen}
@@ -2228,22 +2692,27 @@ export default function App() {
                 />
               }
             />
-            <Timeline
-              hasPlan={!!plan && lineGateOpen}
-              duration={duration}
-              currentTime={uiTime}
-              playing={playing}
-              speed={speed}
-              counts={lineGateOpen ? counts : null}
-              onTogglePlay={handleTogglePlay}
-              onSpeedChange={handleSpeedChange}
-              onSeek={handleSeek}
-            />
+            {timelineVisible ? (
+              <Timeline
+                hasPlan={!!plan && lineGateOpen}
+                duration={duration}
+                currentTime={uiTime}
+                playing={playing}
+                speed={speed}
+                counts={lineGateOpen ? counts : null}
+                onTogglePlay={handleTogglePlay}
+                onSpeedChange={handleSpeedChange}
+                onSeek={handleSeek}
+              />
+            ) : null}
           </section>
 
           <RightRail
             tab={railTab}
             onTabChange={setRailTab}
+            collapsed={prefs.railCollapsed}
+            onCollapse={collapseRail}
+            onExpand={expandRail}
             sim={sim}
             proc={proc}
             gen={gen}
@@ -2255,6 +2724,25 @@ export default function App() {
             onEditDrawing={(g) => openDrawingEditor(g)}
           />
         </main>
+
+        {llmCacheNotice ? (
+          <div className="llm-cache-notice" role="status" aria-label="离线缓存模式提示">
+            <span className="llm-cache-icon" aria-hidden="true">
+              <IconInfo size={15} />
+            </span>
+            <span className="llm-cache-text">
+              当前为离线缓存/未配置 LLM：只能生成 6 个内置示例零件（方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座）；任意需求请先配置 LLM 并在「设置 → 模型」切换为自动/实时。
+            </span>
+            <button
+              type="button"
+              className="llm-cache-btn"
+              onClick={() => openSettings('model')}
+              title="打开 设置 → 模型，配置 LLM 并切换为自动/实时模式"
+            >
+              去配置
+            </button>
+          </div>
+        ) : null}
 
         <Composer
           prompt={prompt}
@@ -2277,8 +2765,31 @@ export default function App() {
           onSimulate={() => void handleSimulate()}
           onReport={() => void handleReport()}
           onDemo={() => void handleDemo()}
+          collapsed={prefs.composerCollapsed}
+          onToggleCollapsed={toggleComposer}
+          attachment={attachment}
+          imageError={imageError}
+          onPickImageFile={(file) => void attachImageFile(file)}
+          onRemoveImage={removeAttachment}
+          onRecheckVision={runVisionCheck}
+          onDismissImageError={dismissImageError}
+          onOpenModelSettings={() => openSettings('model')}
         />
       </div>
+
+      {dragActive ? (
+        <div className="image-drop-overlay" role="status" aria-live="polite">
+          <div className="image-drop-card">
+            <span className="image-drop-icon" aria-hidden="true">
+              <IconImagePlus size={28} />
+            </span>
+            <div className="image-drop-title">松开鼠标添加参考图片</div>
+            <div className="image-drop-text">
+              支持 PNG / JPEG / WebP · 最大 8 MB · 添加后自动检查模型视觉能力
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {settingsOpen ? (
         <SettingsModal

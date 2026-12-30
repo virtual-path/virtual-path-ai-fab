@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 from app.config import Settings, get_settings
 from app.llm import client as llm_client
 from app.llm.client import llm_settings_view, test_llm_connection
+from app.llm.vision import clear_vision_cache
 from app.models import LLMSettingsUpdate, LLMTestRequest
 from app.storage import init_db, set_settings
 
@@ -52,6 +53,8 @@ def put_llm_settings(update: LLMSettingsUpdate, settings: Settings = Depends(get
         changes["llm_api_key"] = update.api_key or None
     if changes:
         set_settings(settings.db_path, changes)
+        # A changed endpoint/model/key invalidates cached vision-probe results.
+        clear_vision_cache()
     return llm_settings_view(settings, settings.db_path)
 
 

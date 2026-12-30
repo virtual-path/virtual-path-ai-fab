@@ -501,38 +501,37 @@ def test_generate_cad_streaming_trace_merges_into_diagnostics(tmp_path, monkeypa
     assert "sk-test-key" not in markdown
 
 
-def test_generate_cad_trace_sync_path_validate_reject_and_fallback(tmp_path, monkeypatch):
+def test_generate_cad_trace_sync_path_validate_reject_then_model_failure_without_fallback(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     unsafe = "import os\n\nPARAMS = {}\n\npart = os.system('calc')\n"
     _fake_chat_llm(monkeypatch, [_fenced(unsafe)])
-    monkeypatch.setattr(
-        cad_generator,
-        "run_cad_script",
-        lambda *args, **kwargs: CadRunResult(
-            ok=True,
-            params={"shape": "square_flange"},
-            metrics={"triangles": 7},
-            stdout="",
-            stderr="",
-            worker_exit_code=0,
-            duration_ms=3,
-        ),
-    )
+
+    def forbidden_run(*args, **kwargs):
+        raise AssertionError("no cached fallback script may run after the configured LLM failed")
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", forbidden_run)
     task = storage.create_task(settings.db_path, PROMPT)
     trace_file = trace_path(settings, task["id"])
     trace = GenerationTrace(trace_file, task["id"], PROMPT, "6061")
 
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="6061", trace=trace)
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings, material="6061", trace=trace)
     trace.close()
 
-    assert result["source"] == "fallback" and result["retries"] == 3
-    storage.save_task_stage(settings.db_path, task["id"], "generate", result, "generated")
+    message = str(excinfo.value)
+    assert message.startswith("模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 4 次）。")
+    assert "请检查「设置 → 模型」中的 API Key" in message
+    assert "\n最近错误：" in message and "ScriptRejected" in message
+
     events = _read_events(trace_file)
     types = [event["type"] for event in events]
-    assert "run_error" not in types
     assert events[0]["type"] == "run_start" and events[0]["material_requested"] == "6061"
+    assert events[-1]["type"] == "run_error" and events[-1]["error"] == message
+    assert events[-1]["error_type"] == "RuntimeError"
+    assert "run_done" not in types and "fallback" not in types and "cad_run" not in types
     assert types.count("llm_request") == 4
     assert types.count("llm_error") == 0
+    assert types.count("retry_feedback") == 3
     llm_deltas = [event for event in events if event["type"] == "llm_delta"]
     assert llm_deltas == []
     validations = [event for event in events if event["type"] == "validate"]
@@ -545,34 +544,23 @@ def test_generate_cad_trace_sync_path_validate_reject_and_fallback(tmp_path, mon
     stages = [(event["stage"], event["status"], event.get("attempt")) for event in events if event["type"] == "stage"]
     assert stages[0] == ("understand", "start", None) and stages[1] == ("understand", "done", None)
     assert ("validate", "error", 1) in stages
-    # Fallback attempt is recorded in the trace and merged with its DB row.
-    fallback_events = [event for event in events if event["type"] == "fallback"]
-    assert len(fallback_events) == 1
-    assert fallback_events[0]["ok"] is True and fallback_events[0]["attempt_no"] == 5
-    assert fallback_events[0]["case_id"] == "square_flange"
-    assert events[-1]["type"] == "run_done" and events[-1]["source"] == "fallback"
-    assert events[-1]["retries"] == 3 and events[-1]["material"]["id"] == "6061"
+    assert not any(stage == "fallback" for stage, _status, _attempt in stages)
 
     diag = build_diagnostics(task["id"], settings)
     assert diag is not None
-    assert len(diag["attempts"]) == 5
-    assert [item["attempt_no"] for item in diag["attempts"]] == [1, 2, 3, 4, 5]
-    for item in diag["attempts"][:4]:
+    assert diag["trace_available"] is True and diag["generation"] is None and diag["final"] is None
+    assert len(diag["attempts"]) == 4
+    assert [item["attempt_no"] for item in diag["attempts"]] == [1, 2, 3, 4]
+    for item in diag["attempts"]:
         assert item["source"] == "llm" and item["ok"] is False
         assert item["validation_error"] and "not allowed" in item["validation_error"]
         assert item["raw_reply"] == _fenced(unsafe)
         assert item["script"] == unsafe
         assert item["error"].startswith("ScriptRejected:")
         assert item["stdout"] == "" and item["worker_exit_code"] is None
-    fallback_attempt = diag["attempts"][-1]
-    assert fallback_attempt["source"] == "fallback" and fallback_attempt["ok"] is True
-    assert fallback_attempt["script"] == fallbacks.FLANGE_SCRIPT
-    assert fallback_attempt["raw_reply"] is None and fallback_attempt["messages"] is None
-    assert fallback_attempt["case_id"] == "square_flange"
-    assert fallback_attempt["params"] == {"shape": "square_flange"}
-    assert fallback_attempt["worker_exit_code"] == 0
     assert diag["diagnosis"]["likely_cause"] == "static_reject"
     assert diag["diagnosis"]["hints"]
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
 
 
 # --------------------------------------------------------------------------- 3. reasoning token budget escalation
@@ -641,7 +629,7 @@ def test_reasoning_only_error_escalates_token_budget_once(tmp_path, monkeypatch)
 
 def test_non_reasoning_error_does_not_escalate_token_budget(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch, max_tokens="2500")
-    calls = _fake_chat_llm(monkeypatch, [LLMError("LLM HTTP 401: unauthorized"), _fenced(GOOD_SCRIPT)])
+    calls = _fake_chat_llm(monkeypatch, [LLMError("LLM HTTP 500: provider unavailable"), _fenced(GOOD_SCRIPT)])
     monkeypatch.setattr(
         cad_generator,
         "run_cad_script",
@@ -668,7 +656,7 @@ def test_non_reasoning_error_does_not_escalate_token_budget(tmp_path, monkeypatc
     assert [event["max_tokens"] for event in events if event["type"] == "llm_request"] == [2500, 2500]
     assert not any(event["type"] == "token_budget" for event in events)
     errors = [event for event in events if event["type"] == "llm_error"]
-    assert len(errors) == 1 and "LLM HTTP 401" in errors[0]["error"]
+    assert len(errors) == 1 and "LLM HTTP 500" in errors[0]["error"]
 
 
 def test_token_budget_escalation_is_capped_and_persists(tmp_path, monkeypatch):

@@ -1,7 +1,10 @@
-// Center 3D viewport card: header (title, info chip, mode toggle) + dark navy
+// Center 3D viewport card: header (title, info chip, mode toggle) + themed
 // stage hosting the Three.js canvas and HTML overlays (empty / loading / error,
-// legend, hint). Three.js objects never enter React state — they live inside
-// the FabScene controller; `hostRef` is the stage element used for sizing.
+// legend, hint, reset-view). Light/dark themes, render quality and display
+// toggles (`theme`, `renderQuality`, `showEdges`, `autoRotate`, `showGrid`,
+// `reduceMotion`) are forwarded live to the FabScene controller; Three.js
+// objects never enter React state — they live inside FabScene and `hostRef`
+// is the stage element used for sizing.
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { fileUrl } from '../api/client';
 import { fmtInt } from '../format';
@@ -13,8 +16,20 @@ import {
   type PlaybackCounts,
   type PlaybackPlan,
 } from '../three/playback';
-import { FabScene, type ViewMode } from '../three/scene';
-import { IconAlert, IconCube, IconDrawing, IconFactory, IconRefresh } from './icons';
+import {
+  FabScene,
+  type RenderQuality,
+  type SceneTheme,
+  type ViewMode,
+} from '../three/scene';
+import {
+  IconAlert,
+  IconCube,
+  IconDrawing,
+  IconFactory,
+  IconRefresh,
+} from './icons';
+import { IconMaximize, IconMinimize } from './workbenchIcons';
 
 /** Center workbench modes: 3D part preview, engineering drawing, line playback. */
 export type StageMode = 'part' | 'drawing' | 'line';
@@ -72,6 +87,129 @@ export interface Viewport3DProps {
   drawingBody?: ReactNode;
   /** Pending text shown in line mode before simulate data exists. */
   linePendingText?: string;
+  /** True while the scene stage is in (app-level / native / desktop) fullscreen. */
+  fullscreen?: boolean;
+  /** Enter or leave scene fullscreen (button lives at the stage header's top-right). */
+  onToggleFullscreen?: () => void;
+  /** UI + 3D scene theme (default 'light'). */
+  theme?: SceneTheme;
+  /** Viewport render quality preset (default 'high'). */
+  renderQuality?: RenderQuality;
+  /** Part preview feature-edge outline (default true). */
+  showEdges?: boolean;
+  /** Gentle part preview auto-rotation while idle (default false). */
+  autoRotate?: boolean;
+  /** Floor / grid visibility in part preview and line playback (default true). */
+  showGrid?: boolean;
+  /** Reduce decorative motion: auto-rotate, glow pulses, chevrons, label bob (default false). */
+  reduceMotion?: boolean;
+}
+
+// --- Theme-aware overlay chrome (kept inline so the viewport reads correctly
+//     in both themes regardless of the surrounding app stylesheet) -----------
+interface VpUiTheme {
+  overlayBg: string;
+  title: string;
+  text: string;
+  iconColor: string;
+  iconBg: string;
+  iconBorder: string;
+  spinnerTrack: string;
+  spinnerHead: string;
+  badColor: string;
+  badBg: string;
+  badBorder: string;
+  legendBg: string;
+  legendBorder: string;
+  legendShadow: string;
+  legendText: string;
+  legendTitle: string;
+  legendSep: string;
+  hint: string;
+  btnBg: string;
+  btnBorder: string;
+  btnText: string;
+  btnShadow: string;
+}
+
+/** Fallback stage background behind the canvas (matches the WebGL backdrop). */
+const VP_STAGE_BG: Record<SceneTheme, string> = {
+  dark: 'radial-gradient(120% 95% at 50% 0%, #123b5c 0%, #071a2f 54%, #06131f 100%)',
+  light: 'radial-gradient(120% 95% at 50% 0%, #f7fafc 0%, #e6eff7 54%, #d4e4f0 100%)',
+};
+
+const VP_UI: Record<SceneTheme, VpUiTheme> = {
+  light: {
+    overlayBg: 'radial-gradient(90% 80% at 50% 45%, rgba(244, 247, 250, 0.34), rgba(212, 228, 240, 0.66))',
+    title: '#0b2843',
+    text: 'rgba(11, 40, 67, 0.72)',
+    iconColor: '#1f6fb2',
+    iconBg: 'rgba(31, 111, 178, 0.10)',
+    iconBorder: 'rgba(31, 111, 178, 0.26)',
+    spinnerTrack: 'rgba(11, 40, 67, 0.14)',
+    spinnerHead: '#1f6fb2',
+    badColor: '#b42318',
+    badBg: 'rgba(220, 38, 38, 0.10)',
+    badBorder: 'rgba(180, 35, 24, 0.28)',
+    legendBg: 'rgba(244, 247, 250, 0.82)',
+    legendBorder: 'rgba(11, 40, 67, 0.12)',
+    legendShadow:
+      '0 12px 26px -18px rgba(11, 40, 67, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+    legendText: 'rgba(11, 40, 67, 0.86)',
+    legendTitle: 'rgba(11, 40, 67, 0.52)',
+    legendSep: 'rgba(11, 40, 67, 0.18)',
+    hint: 'rgba(11, 40, 67, 0.5)',
+    btnBg: 'rgba(255, 255, 255, 0.72)',
+    btnBorder: 'rgba(11, 40, 67, 0.16)',
+    btnText: '#0b2843',
+    btnShadow:
+      '0 10px 20px -14px rgba(11, 40, 67, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.9)',
+  },
+  dark: {
+    overlayBg: 'radial-gradient(90% 80% at 50% 45%, rgba(18, 59, 92, 0.32), rgba(6, 19, 31, 0.74))',
+    title: '#f4f7fa',
+    text: 'rgba(214, 230, 243, 0.74)',
+    iconColor: '#67bbe9',
+    iconBg: 'rgba(84, 169, 220, 0.12)',
+    iconBorder: 'rgba(103, 187, 233, 0.26)',
+    spinnerTrack: 'rgba(255, 255, 255, 0.14)',
+    spinnerHead: '#54a9dc',
+    badColor: '#fca5a5',
+    badBg: 'rgba(239, 68, 68, 0.14)',
+    badBorder: 'rgba(239, 68, 68, 0.32)',
+    legendBg: 'rgba(6, 19, 31, 0.68)',
+    legendBorder: 'rgba(103, 187, 233, 0.18)',
+    legendShadow: '0 12px 26px -18px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+    legendText: 'rgba(226, 238, 248, 0.88)',
+    legendTitle: 'rgba(164, 196, 224, 0.62)',
+    legendSep: 'rgba(164, 196, 224, 0.22)',
+    hint: 'rgba(196, 216, 236, 0.54)',
+    btnBg: 'rgba(11, 40, 67, 0.62)',
+    btnBorder: 'rgba(103, 187, 233, 0.24)',
+    btnText: '#e6f1fa',
+    btnShadow: '0 10px 20px -14px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+  },
+};
+
+/** Compact reset-view glyph (camera orbit arrow). */
+function IconResetView() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M3 12a9 9 0 1 0 3-6.7" />
+      <path d="M3 4v5h5" />
+    </svg>
+  );
 }
 
 const PART_STATUS_SWATCHES: { label: string; color: string }[] = [
@@ -186,18 +324,22 @@ const HOLES = HOLE_POS.map(([x, y]) => {
  * with thin gradient strokes that continuously draws itself on (stroke-dash
  * loop), floats gently and tilts very slowly. Static under reduced motion.
  */
-function WireframeHero() {
+function WireframeHero({ reduceMotion = false }: { reduceMotion?: boolean }) {
+  const still = reduceMotion ? { animation: 'none' as const } : undefined;
+  const draw = (delay: string) =>
+    reduceMotion ? { animation: 'none' as const } : { animationDelay: delay };
   return (
-    <div className="vp-ai-orbit" aria-hidden="true">
-      <span className="vp-ai-glow" />
-      <span className="vp-ai-sweep" />
-      <div className="vp-ai-wire">
+    <div className="vp-ai-orbit" aria-hidden="true" style={still}>
+      <span className="vp-ai-glow" style={still} />
+      <span className="vp-ai-sweep" style={reduceMotion ? { display: 'none' } : undefined} />
+      <div className="vp-ai-wire" style={still}>
         <svg
           className="vp-ai-wire-svg"
           viewBox="0 0 240 176"
           fill="none"
           aria-hidden="true"
           focusable="false"
+          style={still}
         >
           <defs>
             <linearGradient
@@ -231,6 +373,7 @@ function WireframeHero() {
             d={FLOAT_OUTLINE}
             stroke="url(#vpAiStrokeSoft)"
             strokeWidth="1"
+            style={still}
           />
 
           {/* datum centerline through the bore */}
@@ -239,12 +382,13 @@ function WireframeHero() {
             d={AXIS_LINE}
             stroke="rgba(191, 219, 254, 0.42)"
             strokeWidth="0.8"
+            style={still}
           />
 
           {/* hidden bottom rim */}
           <path
             className="vp-ai-draw vp-ai-stroke-soft"
-            style={{ animationDelay: '0.18s' }}
+            style={draw('0.18s')}
             pathLength={1}
             d={BOTTOM_OUTLINE}
             stroke="url(#vpAiStroke)"
@@ -257,7 +401,7 @@ function WireframeHero() {
             <path
               key={i}
               className="vp-ai-draw vp-ai-stroke-soft"
-              style={{ animationDelay: `${0.26 + i * 0.05}s` }}
+              style={draw(`${0.26 + i * 0.05}s`)}
               pathLength={1}
               d={d}
               stroke="url(#vpAiStroke)"
@@ -274,12 +418,13 @@ function WireframeHero() {
             stroke="url(#vpAiStroke)"
             strokeWidth="1.6"
             strokeLinejoin="round"
+            style={still}
           />
 
           {/* centre bore: top rim, bottom rim and inner wall */}
           <ellipse
             className="vp-ai-draw vp-ai-stroke-main"
-            style={{ animationDelay: '0.16s' }}
+            style={draw('0.16s')}
             pathLength={1}
             cx={WIRE_CX}
             cy={n2(BORE_Y)}
@@ -290,7 +435,7 @@ function WireframeHero() {
           />
           <ellipse
             className="vp-ai-draw vp-ai-stroke-soft"
-            style={{ animationDelay: '0.3s' }}
+            style={draw('0.3s')}
             pathLength={1}
             cx={WIRE_CX}
             cy={n2(BORE_Y + PLATE_T)}
@@ -301,7 +446,7 @@ function WireframeHero() {
           />
           <path
             className="vp-ai-draw vp-ai-stroke-main"
-            style={{ animationDelay: '0.22s' }}
+            style={draw('0.22s')}
             pathLength={1}
             d={BORE_SIDES}
             stroke="url(#vpAiStroke)"
@@ -314,7 +459,7 @@ function WireframeHero() {
             <g key={i}>
               <ellipse
                 className="vp-ai-draw vp-ai-stroke-hole"
-                style={{ animationDelay: `${0.34 + i * 0.05}s` }}
+                style={draw(`${0.34 + i * 0.05}s`)}
                 pathLength={1}
                 cx={h.cx}
                 cy={h.top}
@@ -325,6 +470,7 @@ function WireframeHero() {
               />
               <ellipse
                 className="vp-ai-hole-rim"
+                style={still}
                 cx={h.cx}
                 cy={h.bottom}
                 rx={HOLE_RX}
@@ -341,7 +487,13 @@ function WireframeHero() {
 }
 
 /** Pure CSS/SVG "AI is building" stage overlay (no Three.js changes). */
-function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
+function ViewportAiOverlay({
+  anim,
+  reduceMotion = false,
+}: {
+  anim: GenAnimState;
+  reduceMotion?: boolean;
+}) {
   const elapsed = useElapsedSeconds(anim.startedAt);
   const lines = anim.codeTail
     .split('\n')
@@ -353,11 +505,22 @@ function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
   const codeChars = Math.max(0, Math.round(anim.codeChars ?? 0));
   const streamMeta =
     codeChars > 0 ? `流式输出 · ${formatCodeSize(codeChars)}` : '等待脚本流…';
+  const still = reduceMotion ? { animation: 'none' as const } : undefined;
 
   return (
-    <div className="vp-ai-overlay" role="status" aria-live="polite" aria-label="AI 正在生成零件">
+    <div
+      className="vp-ai-overlay"
+      role="status"
+      aria-live="polite"
+      aria-label="AI 正在生成零件"
+      style={reduceMotion ? { animation: 'none' } : undefined}
+    >
       <div className="vp-ai-grid" aria-hidden="true" />
-      <div className="vp-ai-scan" aria-hidden="true" />
+      <div
+        className="vp-ai-scan"
+        aria-hidden="true"
+        style={reduceMotion ? { display: 'none' } : undefined}
+      />
 
       <div className="vp-ai-eyebrow" aria-hidden="true">
         GENERATING PART
@@ -371,21 +534,21 @@ function ViewportAiOverlay({ anim }: { anim: GenAnimState }) {
               </div>
             ))
           : OVERLAY_SKELETON_WIDTHS.map((w, i) => (
-              <i key={i} className="vp-ai-skel" style={{ width: `${w}%` }} />
+              <i key={i} className="vp-ai-skel" style={{ width: `${w}%`, ...still }} />
             ))}
       </div>
 
-      <WireframeHero />
+      <WireframeHero reduceMotion={reduceMotion} />
 
       <div className="vp-ai-dock">
         <div className="vp-ai-hud">
-          <span className="vp-ai-pulse" aria-hidden="true" />
+          <span className="vp-ai-pulse" aria-hidden="true" style={still} />
           <span className="vp-ai-label">{anim.label}</span>
           <div className="vp-ai-bar" aria-hidden="true">
             {Array.from({ length: total }, (_, i) => {
               const idx = i + 1;
               const cls = idx < step ? 'is-done' : idx === step ? 'is-current' : '';
-              return <i key={i} className={cls} />;
+              return <i key={i} className={cls} style={still} />;
             })}
           </div>
           <span className="vp-ai-step mono">
@@ -422,12 +585,31 @@ function Viewport3D({
   drawingLabel,
   drawingBody,
   linePendingText,
+  fullscreen = false,
+  onToggleFullscreen,
+  theme = 'light',
+  renderQuality = 'high',
+  showEdges = true,
+  autoRotate = false,
+  showGrid = true,
+  reduceMotion = false,
 }: Viewport3DProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controllerRef = useRef<FabScene | null>(null);
   const getTimeRef = useRef(getTime);
   getTimeRef.current = getTime;
+  // Latest 3D options for the one-time scene construction (kept current by the
+  // setter effects below, so later prop changes apply live without rebuilding).
+  const sceneOptsRef = useRef({
+    theme,
+    renderQuality,
+    showEdges,
+    autoRotate,
+    showGrid,
+    reduceMotion,
+  });
+  sceneOptsRef.current = { theme, renderQuality, showEdges, autoRotate, showGrid, reduceMotion };
 
   const [webglError, setWebglError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -445,6 +627,7 @@ function Viewport3D({
     try {
       ctrl = new FabScene(canvas, host, {
         getTime: () => getTimeRef.current(),
+        ...sceneOptsRef.current,
         callbacks: {
           onPartLoaded: (info) => {
             setPartInfo({ triangles: info.triangles, bbox: info.bbox });
@@ -477,6 +660,31 @@ function Viewport3D({
     controllerRef.current?.setPlaybackPlan(plan);
   }, [plan]);
 
+  // Live 3D display preferences (theme, quality, overlay options, motion).
+  useEffect(() => {
+    controllerRef.current?.setTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    controllerRef.current?.setRenderQuality(renderQuality);
+  }, [renderQuality]);
+
+  useEffect(() => {
+    controllerRef.current?.setShowEdges(showEdges);
+  }, [showEdges]);
+
+  useEffect(() => {
+    controllerRef.current?.setAutoRotate(autoRotate);
+  }, [autoRotate]);
+
+  useEffect(() => {
+    controllerRef.current?.setShowGrid(showGrid);
+  }, [showGrid]);
+
+  useEffect(() => {
+    controllerRef.current?.setReduceMotion(reduceMotion);
+  }, [reduceMotion]);
+
   const resolvedStlUrl = stlUrl ? fileUrl(stlUrl) : '';
 
   useEffect(() => {
@@ -502,9 +710,34 @@ function Viewport3D({
   const threeMode = !!stageMode && !!onStageModeChange;
   const mode3: StageMode = stageMode ?? (mode === 'line' ? 'line' : 'part');
   const showDrawing = threeMode && mode3 === 'drawing';
+  const ui = VP_UI[theme];
+  const stageBg = VP_STAGE_BG[theme];
+  const showReset =
+    !showDrawing &&
+    !webglError &&
+    !genActive &&
+    (mode3 === 'part'
+      ? !!resolvedStlUrl && !loading && !partError
+      : mode3 === 'line' && !!plan && hasPlanContent);
+  const glassFilter = 'blur(12px) saturate(130%)';
+  const overlayStyle = { background: ui.overlayBg };
+  const emptyIconStyle = {
+    color: ui.iconColor,
+    background: ui.iconBg,
+    borderColor: ui.iconBorder,
+  };
+  const emptyTitleStyle = { color: ui.title };
+  const emptyTextStyle = { color: ui.text };
+  const badIconStyle = { color: ui.badColor, background: ui.badBg, borderColor: ui.badBorder };
+  const spinnerStyle = { borderColor: ui.spinnerTrack, borderTopColor: ui.spinnerHead };
+  const handleResetView = () => controllerRef.current?.resetView();
 
   return (
-    <div className="viewport-card">
+    <div
+      className="viewport-card"
+      data-vp-theme={theme}
+      data-reduce-motion={reduceMotion ? 'true' : undefined}
+    >
       {stepper}
       <div className="viewport-head">
         <div className="vp-head-left">
@@ -557,6 +790,7 @@ function Viewport3D({
           )}
         </div>
 
+        <div className="vp-head-right">
         {threeMode ? (
           <div className="mode-toggle stage-mode-toggle" role="tablist" aria-label="视图模式">
             <button
@@ -622,23 +856,61 @@ function Viewport3D({
             </button>
           </div>
         )}
+
+          {onToggleFullscreen ? (
+            <>
+              <button
+                type="button"
+                className={`icon-btn scene-fullscreen-btn${fullscreen ? ' is-active' : ''}`}
+                onClick={onToggleFullscreen}
+                aria-label={fullscreen ? '退出全屏' : '全屏显示场景'}
+                aria-pressed={fullscreen}
+                aria-controls="scene-center"
+                title={fullscreen ? '退出全屏（Esc）' : '全屏显示场景（Esc 退出）'}
+              >
+                {fullscreen ? <IconMinimize size={15} /> : <IconMaximize size={15} />}
+              </button>
+              {fullscreen ? (
+                <button
+                  type="button"
+                  className="scene-fullscreen-exit"
+                  onClick={onToggleFullscreen}
+                  aria-label="退出全屏"
+                  title="退出全屏（Esc）"
+                >
+                  <IconMinimize size={14} />
+                  <span>退出全屏</span>
+                </button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
       </div>
 
-      <div className={`viewport${showDrawing ? ' is-drawing' : ''}`} ref={hostRef}>
+      <div
+        className={`viewport${showDrawing ? ' is-drawing' : ''}`}
+        ref={hostRef}
+        data-vp-theme={theme}
+        style={showDrawing ? undefined : { background: stageBg }}
+      >
         <canvas ref={canvasRef} className="viewport-canvas" aria-label="三维视图" />
 
-        {!showDrawing && genActive && genAnim ? <ViewportAiOverlay anim={genAnim} /> : null}
+        {!showDrawing && genActive && genAnim ? (
+          <ViewportAiOverlay anim={genAnim} reduceMotion={reduceMotion} />
+        ) : null}
 
         {showDrawing ? (
           drawingBody
         ) : webglError ? (
-          <div className="vp-overlay">
+          <div className="vp-overlay" style={overlayStyle}>
             <div className="vp-overlay-card">
-              <div className="vp-icon-bad">
+              <div className="vp-icon-bad" style={badIconStyle}>
                 <IconAlert size={22} />
               </div>
-              <div className="vp-empty-title">无法初始化 WebGL</div>
-              <div className="vp-empty-text">
+              <div className="vp-empty-title" style={emptyTitleStyle}>
+                无法初始化 WebGL
+              </div>
+              <div className="vp-empty-text" style={emptyTextStyle}>
                 {webglError}
                 <br />
                 请使用支持 WebGL2 的浏览器并开启硬件加速
@@ -648,13 +920,15 @@ function Viewport3D({
         ) : (
           <>
             {mode3 === 'line' && threeMode && !plan && !genActive && (
-              <div className="vp-overlay line-pending-overlay">
+              <div className="vp-overlay line-pending-overlay" style={overlayStyle}>
                 <div className="vp-empty">
-                  <div className="vp-empty-icon">
+                  <div className="vp-empty-icon" style={emptyIconStyle}>
                     <IconFactory size={28} />
                   </div>
-                  <div className="vp-empty-title">正在准备产线回放</div>
-                  <div className="vp-empty-text">
+                  <div className="vp-empty-title" style={emptyTitleStyle}>
+                    正在准备产线回放
+                  </div>
+                  <div className="vp-empty-text" style={emptyTextStyle}>
                     {linePendingText ||
                       '确认验证后，将依次生成工序并运行仿真，完成后自动开始产线回放。'}
                   </div>
@@ -663,13 +937,15 @@ function Viewport3D({
             )}
 
             {mode === 'part' && !resolvedStlUrl && !genActive && (
-              <div className="vp-overlay">
+              <div className="vp-overlay" style={overlayStyle}>
                 <div className="vp-empty">
-                  <div className="vp-empty-icon">
+                  <div className="vp-empty-icon" style={emptyIconStyle}>
                     <IconCube size={28} />
                   </div>
-                  <div className="vp-empty-title">等待生成零件</div>
-                  <div className="vp-empty-text">
+                  <div className="vp-empty-title" style={emptyTitleStyle}>
+                    等待生成零件
+                  </div>
+                  <div className="vp-empty-text" style={emptyTextStyle}>
                     在下方描述零件，点击「生成模型」或「一键演示」
                     <br />
                     LLM 生成 build123d 脚本并渲染 STL
@@ -679,23 +955,31 @@ function Viewport3D({
             )}
 
             {mode === 'part' && resolvedStlUrl && loading && !genActive && (
-              <div className="vp-overlay">
+              <div className="vp-overlay" style={overlayStyle}>
                 <div className="vp-empty">
-                  <div className="vp-spinner-lg" />
-                  <div className="vp-empty-title">正在加载 STL 模型…</div>
-                  <div className="vp-empty-text mono">{stlUrl}</div>
+                  <div className="vp-spinner-lg" style={spinnerStyle} />
+                  <div className="vp-empty-title" style={emptyTitleStyle}>
+                    正在加载 STL 模型…
+                  </div>
+                  <div className="vp-empty-text mono" style={emptyTextStyle}>
+                    {stlUrl}
+                  </div>
                 </div>
               </div>
             )}
 
             {mode === 'part' && resolvedStlUrl && !loading && partError && (
-              <div className="vp-overlay">
+              <div className="vp-overlay" style={overlayStyle}>
                 <div className="vp-overlay-card">
-                  <div className="vp-icon-bad">
+                  <div className="vp-icon-bad" style={badIconStyle}>
                     <IconAlert size={22} />
                   </div>
-                  <div className="vp-empty-title">模型加载失败</div>
-                  <div className="vp-empty-text">{partError}</div>
+                  <div className="vp-empty-title" style={emptyTitleStyle}>
+                    模型加载失败
+                  </div>
+                  <div className="vp-empty-text" style={emptyTextStyle}>
+                    {partError}
+                  </div>
                   <button
                     type="button"
                     className="btn btn-sm pill-light"
@@ -717,16 +1001,31 @@ function Viewport3D({
             )}
 
             {mode === 'line' && plan && !genActive && (
-              <div className="legend" aria-label="图例">
-                <span className="legend-title">工位状态</span>
+              <div
+                className="legend"
+                aria-label="图例"
+                style={{
+                  background: ui.legendBg,
+                  borderColor: ui.legendBorder,
+                  boxShadow: ui.legendShadow,
+                  color: ui.legendText,
+                  WebkitBackdropFilter: glassFilter,
+                  backdropFilter: glassFilter,
+                }}
+              >
+                <span className="legend-title" style={{ color: ui.legendTitle }}>
+                  工位状态
+                </span>
                 {MACHINE_STATES.map((s) => (
                   <span key={s} className="legend-item">
                     <i style={{ background: LAMP_COLORS[s], color: LAMP_COLORS[s] }} />
                     {LAMP_LABELS[s]}
                   </span>
                 ))}
-                <span className="legend-sep" />
-                <span className="legend-title">工件</span>
+                <span className="legend-sep" style={{ background: ui.legendSep }} />
+                <span className="legend-title" style={{ color: ui.legendTitle }}>
+                  工件
+                </span>
                 {PART_STATUS_SWATCHES.map((p) => (
                   <span key={p.label} className="legend-item">
                     <i className="sq" style={{ background: p.color }} />
@@ -736,7 +1035,42 @@ function Viewport3D({
               </div>
             )}
 
-            <div className="viewport-hint">拖拽旋转 · 滚轮缩放 · 右键平移</div>
+            {showReset ? (
+              <button
+                type="button"
+                className="vp-reset-btn"
+                onClick={handleResetView}
+                aria-label="重置视角"
+                title="重置视角"
+                style={{
+                  position: 'absolute',
+                  top: fullscreen ? 52 : 12,
+                  right: 12,
+                  zIndex: 3,
+                  width: 30,
+                  height: 30,
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: 10,
+                  border: `1px solid ${ui.btnBorder}`,
+                  background: ui.btnBg,
+                  color: ui.btnText,
+                  boxShadow: ui.btnShadow,
+                  WebkitBackdropFilter: glassFilter,
+                  backdropFilter: glassFilter,
+                  cursor: 'pointer',
+                  transition: 'background 0.15s ease, color 0.15s ease, border-color 0.15s ease',
+                }}
+              >
+                <IconResetView />
+              </button>
+            ) : null}
+
+            <div className="viewport-hint" style={{ color: ui.hint }}>
+              拖拽旋转 · 滚轮缩放 · 右键平移
+            </div>
           </>
         )}
       </div>

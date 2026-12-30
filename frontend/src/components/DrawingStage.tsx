@@ -160,15 +160,20 @@ export default function DrawingStage({
 
       <div className="drawing-stage-canvas">
         {hasSvg ? (
-          <DrawingSheetView
-            svgUrl={svgUrl}
-            views={views}
-            activeViewId={activeViewId}
-            zoom={zoom}
-            onViewChange={handleViewChange}
-            onZoomChange={(z) => setZoom(clampZoom(z))}
-            ariaLabel={`零件工程图 · 版本 ${revision}`}
-          />
+          <>
+            <DrawingSheetView
+              svgUrl={svgUrl}
+              views={views}
+              activeViewId={activeViewId}
+              zoom={zoom}
+              onViewChange={handleViewChange}
+              onZoomChange={(z) => setZoom(clampZoom(z))}
+              ariaLabel={`零件工程图 · 版本 ${revision}`}
+            />
+            <div className="drawing-pan-hint" aria-hidden="true">
+              滚轮缩放 · 拖动平移 · 双击适应
+            </div>
+          </>
         ) : (
           <div className={`drawing-stage-empty${blocked || legacy ? ' is-blocked' : ''}`} role="note">
             <span className="dse-icon" aria-hidden="true">

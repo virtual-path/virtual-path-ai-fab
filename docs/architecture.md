@@ -1121,3 +1121,172 @@ generated script (PARAMS) ──► worker exports STL + STEP (STEP timestamp pi
   drawing customizations; multi-section views / full GD&T stack-up / enterprise
   standard library and sign-off workflow remain roadmap items.
 
+---
+
+## 18. Round-5: Law-firm palette & light/dark themes, 3D studio, image-guided generation with vision preflight, strict LLM-failure policy, and WebView2 HTML splash
+
+### 18.1 Theme system & appearance settings
+
+- **Palette** (reference: Law-Firm brand book): Deep Ink `#06131F`, Ink `#071A2F`,
+  Navy `#0B2843`, NavyLight `#123B5C`, Path Blue `#1F6FB2`, Steel `#2F86C4`, Sky
+  `#54A9DC`, Ice `#67BBE9`, Silver `#DCE6EF`, Mist `#EDF3F8`, Porcelain `#F4F7FA`,
+  White `#FFFFFF`.
+  - Light: porcelain/silver-blue gradient background, frosted white glass panels,
+    navy ink text, steel-blue accents.
+  - Dark: deep ink/navy gradient with steel-blue glows, frosted navy glass panels,
+    ice/steel text & accents.
+- **Mechanism**: CSS custom properties + `:root[data-theme='dark']` / `[data-theme='dark']`
+  overrides; `document.documentElement.dataset.theme` and `.app[data-theme]` applied in a
+  first-paint `useLayoutEffect` (portal modals themed through `html[data-theme]`).
+- **Prefs** (`frontend/src/prefs.ts`, tolerant of old stored prefs):
+  `theme` (`light` default | `dark`), `renderQuality` (`low|medium|high|ultra`, default
+  `high`), `showEdges` (true), `autoRotate` (false), `showGrid` (true), `reduceMotion`
+  (false) + previous `sidebarCollapsed|railCollapsed|composerCollapsed|defaultWorkpieces|seed`.
+- **Settings → 外观** (`#settings-tab-appearance`): light/dark preview cards (apply
+  immediately, persisted), 4 render-quality options, 4 switches (edges / auto-rotate / grid
+  / reduce motion), reset-to-defaults.
+- **Viewport3D contract**: optional props `theme`, `renderQuality`, `showEdges`,
+  `autoRotate`, `showGrid`, `reduceMotion` are passed from App prefs and forwarded live to
+  `FabScene` setters.
+
+### 18.2 3D studio (`three/studio.ts`, `three/partGeometry.ts`, `scene.ts`, `Viewport3D.tsx`)
+
+- **Part preview**: sRGB gradient studio backdrop per theme, glossy floor disc, fading
+  grid/turntable ring, additive light pool, real directional shadow (PCF) + AO blob;
+  `MeshPhysicalMaterial` (steel: metalness 0.30–0.40, roughness 0.28–0.31, clearcoat
+  0.20–0.30) with PMREM `RoomEnvironment`, ACES tone mapping, per-theme exposure; STL
+  crease-aware smoothing (`smoothCreaseNormals`, 36°) + `EdgesGeometry` outline (26°)
+  overlay toggled by `showEdges`; `autoRotate` gentle spin pausing on drag; `resetView`
+  button; `showGrid=false` swaps to shadow-catcher/hero shot; `reduceMotion` (or
+  `prefers-reduced-motion`) disables auto-rotate/overlays/chevron animations.
+- **Quality mapping**:
+
+  | quality | pixel ratio (dpr 1 / 1.25 / 2) | part shadow map | line shadow map | part env / material |
+  |---|---|---|---|---|
+  | low | 1 / 1 / 1 | off | off | env off, metalness 0.16/rough 0.40 |
+  | medium | 1 / 1.25 / 1.25 | 512 | 1024 | env on, 0.36/0.31/clearcoat 0.20 |
+  | high | 1 / 1.25 / 2 | 1024 | 2048 | env on, 0.38/0.30/clearcoat 0.26 |
+  | ultra | 1.5 / 1.875 / 2.5 | 2048 | 2048 | env on, 0.40/0.28/clearcoat 0.30 |
+
+  Quality changes apply live without reloading geometry (pixel ratio, shadow targets,
+  material params, accent sprites; DPR re-evaluated on resize).
+- **Line scene**: theme palettes (`LINE_THEME`) — dark navy/steel factory studio; light
+  porcelain studio floor with silver/steel machines, fog and grates adapted; theme switch
+  rebuilds line runtime (dispose old, camera preserved); `showGrid` hides deck/far grids;
+  `reduceMotion` freezes decorative chevrons/pulses (timeline-driven job motion untouched).
+- **Disposal**: unmount → 0 geometries/textures; part↔line switching stable; draw calls
+  ≈15 (part) / ≈275 (line).
+
+### 18.3 Image upload → CAD with mandatory vision preflight
+
+- **Frontend**: composer upload button / full-window drag-drop overlay / clipboard paste
+  → validates PNG/JPEG/WebP ≤ 8 MB → reads data URL & dimensions → automatically calls
+  `POST /api/vision/check`. Attachment chip shows thumbnail/name/size + vision status
+  (`视觉支持 ✓` / `不支持图片输入` / `无法确认视觉能力` / 检查中), recheck and remove; cache
+  mode with complete endpoint is probed too but generation requires auto/live. Generation
+  (`生成模型`, `一键演示`, retries, SSE & sync) is blocked with a clear notice unless
+  `supported === true`, configured and mode ≠ cache; attached image fields
+  (`image_data_url`, `image_name`) are sent with the request. Success clears the composer
+  attachment and shows the stored reference (`.chat-input-image` / `.gen-input-image`);
+  failure keeps attachment for retry. History tasks show stored `input_image_url` read-only.
+- **Backend files**: `app/image_input.py` (data-URL/base64 validation, Pillow verify,
+  EXIF, alpha flattening, ≤8 MB / ≤48 MP / ≤1280 px canonical PNG, safe name; publish to
+  `final/input.png`, stale cleanup, diagnostics copy), `app/llm/vision.py` (real red-PNG
+  multimodal probe via `chat_completion`, classification, TTL 600 s cache keyed by
+  base_url+model+sha256(key), `clear_vision_cache`, reasoning-only retry), `routes/vision.py`
+  (`POST /api/vision/check`, overrides not persisted), `routes/generate.py` (sync preflight
+  before task creation/stream → JSON 422), `llm/cad_generator.py` (multimodal initial user
+  message, image metadata, no-fallback image errors, input image persistence / response
+  fields `input_image_url`, `input_image`), `edits.py` (preserve image fields & file),
+  `report/builder.py` (`part.input_image_url` + HTML chip), `diagnostics.py` (trace
+  `vision_check`, messages sanitized with `<image:image/png, N KB>`, no raw base64 in
+  JSON/MD/ZIP).
+- **Preflight error copy** (422): cache mode / incomplete config / probe not supported —
+  see `docs/api-contract.md` §2.
+- **Vision probe caveat**: gateway that silently strips images could cause a false positive
+  if a text-only model guesses the test colour; probe result cached up to 10 min.
+
+### 18.4 Strict LLM failure policy, thinking suppression, QA-gate feedback retry
+
+- **Strict no-fallback**: when the LLM is configured/attempted (auto+configured or live)
+  and all attempts fail, `generate_cad` raises a clear model-error message (fail-fast on
+  missing config / 401 / 403 / 404); cached fallback is only used when no LLM was attempted
+  (explicit `cache`, or `auto` without complete config) **and** the prompt matches one of the
+  6 cached example parts (`match_fallback_with_score > 0`). Unmatched cache prompts raise
+  "离线缓存兜底无法匹配当前需求…仅支持 6 个内置示例…". This fixes the earlier silent
+  default-flange bug (`生成一个高端显卡外壳`).
+- **Ark/Doubao thinking suppression** (`client.py`): endpoints `volces.com` /
+  `volcengineapi.com` / `ark.cn` or models containing `doubao`/`seed-` send
+  `"thinking": {"type": "disabled"}` in streaming, non-streaming, vision probe and
+  connection test; a 400/422 mentioning `thinking` retries once without it; generic
+  providers keep unchanged payloads. `LLM_MAX_TOKENS` default raised 2500 → **4096**;
+  reasoning-only escalation `min(8192, max(4096, budget×2))` remains; trace records
+  `thinking: "disabled"|"default"`. Rationale: live Doubao previously spent 42–114 s on
+  reasoning with empty content / truncated script; `thinking disabled` returns content
+  directly and cut successful generation to well under the old times.
+- **QA-gate feedback retry** (`cad_generator.py`): when a run built a solid but QA blocked
+  publishing due to a **geometry/DFM** failure marker (`DFM-SEVERITY`, `HOLE_SPACING`,
+  `HOLE_EDGE_DISTANCE`, `DEEP_HOLE`, `SLENDERNESS`, `THIN_WALL`,
+  `TOLERANCE_CAPABILITY`), the QA/DFM errors + previous script are fed back to the LLM and a
+  retry is consumed (`retry_feedback.reason = "qa_gate_blocked"`). Annotation/template
+  failures (e.g. `THICKNESS-DIM`, title block, callouts) are **not** sent to the LLM
+  (`_qa_gate_retryable` returns False) — the drawing engine must fix them. On the last
+  attempt a blocked run returns the CAD result with `drawing_qa.publishable=false`,
+  `drawing_error`, `mbd_url` and no drawing URLs so the user can inspect/edit it.
+- **Drawing engine fix**: `_mbd_thickness_dim` now places the mandatory plate-thickness
+  dimension on the left side of the lower view when a wide prismatic shell leaves no room
+  on the right (previously silently skipped → `THICKNESS-DIM` failure for e.g. GPU
+  shroud shells).
+- **Timeouts**: backend `CAD_TIMEOUT_S` default 30→**60 s**, desktop launcher passes
+  **90 s** (`.env.example` 60); the user's log showed a 45 s timeout under heavy load.
+- **UX**: offline/cache notice `.llm-cache-notice` with "去配置"; failed generation shows
+  full backend `detail` (wrapping, expandable) in chat card + composer + toast, with
+  重试/配置模型 actions; empty legacy failed history tasks show a contextual card.
+
+### 18.5 WebView2 HTML splash (replacing WinForms-painted splash)
+
+- `scripts/launcher/Launcher.cs`: `SplashForm` removed. `MainForm` hosts WebView2 from
+  startup in **splash mode**: 540×300×DPI centered, borderless rounded, `TopMost`,
+  no taskbar, non-resizable. WebView2 loads `root/splash.html` via `NavigateToString`
+  (embedded fallback HTML if the file is missing). Services start in parallel; status is
+  pushed via `ExecuteScriptAsync(window.vpSplash.setStatus(text, state))` / `setError(msg)`;
+  splash buttons post `splash:retry` / `splash:exit`; Esc exits.
+- When the backend is healthy and the splash HTML is ready, the same window navigates to
+  the app URL while still small (`DefaultBackgroundColor` switched to light); on
+  `NavigationCompleted` success `FinalizeMainWindow()` switches to app mode (restores
+  resizable window styles without recreating the handle, clears TopMost, switches
+  taskbar presence via `WS_EX_APPWINDOW` + owner manipulation — `Form.ShowInTaskbar`
+  runtime change would recreate the HWND and WebView2), applies DPI sizing (1800×1125 at
+  125%) and logs `main window shown`. App-navigation failure returns to splash HTML with
+  `setError` + Retry/Exit. WebView2-init failure falls back to opening the local URL in the
+  system browser + native notice. `AppContext` now only owns the MainForm lifetime.
+- `scripts/launcher/splash.html` is a portable web asset (inline CSS/JS, system fonts,
+  Law-Firm navy/steel glass, bolt SVG, shimmer bar, minimal status; error panel/retry/log
+  hint only on failure). Packaging copies it next to the exe (`package-windows.ps1`).
+  Cross-platform note: the Windows package still uses a thin WinForms host for window /
+  process / fullscreen management (embedded Windows Python/JRE/WebView2 runtimes), but the
+  splash UI itself is now plain web technology reusable by Electron/Tauri/pywebview
+  wrappers; macOS/Linux currently run the same FastAPI+React app via browser/Docker.
+- Preserved: fullscreen bridge (`win:fullscreen:enter/exit`, monitor-sized 2560×1440 at
+  125% and restore, maximized-before handling), port picking (`PickFreePortExcept`,
+  sim retry ×3 with fresh ports, fast process-exit detection instead of 60 s waits),
+  `CAD_TIMEOUT_S=90`, warmup thread, `win:*` window controls.
+
+### 18.6 Verification snapshot (2026-12-30, round 5)
+
+- Live Doubao test of the exact failed prompt `生成一个高端显卡外壳` (thinking disabled +
+  QA feedback retry + thickness-dim fix): **70.3 s**, `source=llm`, retries=2 (attempt 1
+  blocked by DFM hole edge → feedback retry; attempt 2 transient ConnectError; attempt 3
+  success), shape `graphics_card_shell` 320×90×227.5 mm, 226,108 triangles, 5 assumptions,
+  QA **passed 14/14**, DXF/SVG/PDF/MBD + 4 views generated. No fallback flange.
+- Frontend mock regressions: round-5 UI 83/83 (themes, appearance settings, vision/image
+  flow, errors, cache notice, drawing pan/zoom, dark modals, 1000×660); 3D studio 35/35
+  (both themes, 4 qualities, toggles, DPR mapping, lifecycle/disposal); earlier round-4
+  mock 108/108 and round-3 171/171 suites remain covered by integration QA.
+- Backend full suite & packaged desktop E2E counts are recorded in README's verification
+  snapshot (run after integration).
+- Honest caveats: WinForms remains the Windows host (not a cross-platform desktop shell
+  yet); image vision probe costs one tiny LLM call per 10 min per config; ultra 3D quality
+  supersamples (heaviest); DFM gate may legitimately block complex LLM geometry (feedback
+  retry tries to repair, otherwise user edits script/parameters).
+

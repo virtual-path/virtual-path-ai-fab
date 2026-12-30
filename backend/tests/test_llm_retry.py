@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import replace
 
@@ -9,9 +10,10 @@ from app.cad import fallbacks
 from app.cad.runner import CadRunResult, run_cad_script
 from app.cad.static_check import check_script
 from app.config import get_settings
+from app.diagnostics import GenerationTrace, build_diagnostics, trace_path
 from app.llm import cad_generator
 from app.llm.client import ChatResult, LLMError
-from app.storage import create_task, init_db, list_attempts
+from app.storage import create_task, init_db, list_attempts, save_task_stage
 
 GOOD_SCRIPT = fallbacks.FLANGE_SCRIPT
 BAD_SCRIPT = "from build123d import *\n\nPARAMS = {'shape': 'broken'}\n\npart = 1 / 0\n"
@@ -22,13 +24,13 @@ MATERIAL_KEYS = {
 }
 
 
-def _live_settings(tmp_path, monkeypatch):
+def _live_settings(tmp_path, monkeypatch, *, retries: int = 3):
     monkeypatch.setenv("AIFAB_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("LLM_MODE", "auto")
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.example.com/v1")
     monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
     monkeypatch.setenv("LLM_MODEL", "demo-model")
-    monkeypatch.setenv("LLM_MAX_RETRIES", "3")
+    monkeypatch.setenv("LLM_MAX_RETRIES", str(retries))
     current = get_settings()
     current.ensure_dirs()
     init_db(current.db_path)
@@ -96,28 +98,25 @@ def test_retry_then_success_feeds_traceback_back(tmp_path, monkeypatch):
     )
 
 
-def test_all_attempts_fail_then_cached_fallback(tmp_path, monkeypatch):
+def test_all_attempts_fail_raises_model_failure_without_cached_fallback(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     calls = _fake_llm(monkeypatch, [_fenced(BAD_SCRIPT)])
     task = create_task(settings.db_path, PROMPT)
 
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings)
 
-    assert result["source"] == "fallback"
-    assert result["retries"] == 3  # 1 initial + 3 retries, all failed
-    assert len(calls) == 4
-    assert len(result["attempts"]) == 5
-    assert result["attempts"][-1]["source"] == "fallback" and result["attempts"][-1]["ok"] is True
-    assert result["stl_url"].endswith("/final/part.stl")
-    assert result["params"]["shape"] == "square_flange"
-    # fallback runs never invent assumptions; material is still resolved and attached
-    assert result["assumptions"] == []
-    assert result["material"]["id"] == "45" and result["material"]["source"] == "default"
-    assert result["params"]["material"] == "45钢"
-    assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
+    message = str(excinfo.value)
+    assert message.startswith("模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 4 次）。")
+    assert "请检查「设置 → 模型」中的 API Key、余额/配额、Base URL、模型名称与网络" in message
+    assert "\n最近错误：" in message and "ZeroDivisionError" in message
+    assert len(calls) == 4  # 1 initial + 3 retries, all failed; never a cached fallback part
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 4 and all(row["source"] == "llm" and row["ok"] is False for row in rows)
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
 
 
-def test_live_mode_without_config_still_attempts_then_falls_back(tmp_path, monkeypatch):
+def test_live_mode_without_config_fails_fast_with_model_error(tmp_path, monkeypatch):
     monkeypatch.setenv("AIFAB_DATA_DIR", str(tmp_path / "data"))
     for key in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL"):
         monkeypatch.setenv(key, "")
@@ -126,33 +125,50 @@ def test_live_mode_without_config_still_attempts_then_falls_back(tmp_path, monke
     settings = get_settings()
     settings.ensure_dirs()
     init_db(settings.db_path)
-    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT)])
-    # The fake replaces chat_completion, so emulate the real guard for a missing config.
+    calls = []
+
     def guarded(cfg, messages, **kwargs):
         calls.append(cfg)
         raise LLMError("LLM is not configured (base_url/model missing)")
 
     monkeypatch.setattr(cad_generator, "chat_completion", guarded)
     task = create_task(settings.db_path, PROMPT)
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
-    assert result["source"] == "fallback"
-    assert result["retries"] == 3
-    assert len(calls) == 4
-    assert result["attempts"][0]["source"] == "llm" and "not configured" in result["attempts"][0]["error"]
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings)
+
+    message = str(excinfo.value)
+    assert message.startswith("模型调用失败，未生成模型：当前模型 未配置 无法完成本次生成（已尝试 1 次）。")
+    assert "\n最近错误：LLM is not configured (base_url/model missing)" in message
+    # definitive config error: fail fast after the first attempt, no fallback
+    assert len(calls) == 1
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 1 and rows[0]["source"] == "llm" and rows[0]["ok"] is False
+    assert "not configured" in rows[0]["error"]
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
 
 
-def test_llm_transport_errors_also_fall_back(tmp_path, monkeypatch):
+def test_llm_auth_error_fails_fast_and_never_falls_back(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     calls = _fake_llm(monkeypatch, [LLMError("LLM HTTP 401: unauthorized")])
+
+    def forbidden_run(*args, **kwargs):
+        raise AssertionError("no cached fallback script may run after an LLM auth failure")
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", forbidden_run)
     task = create_task(settings.db_path, PROMPT)
 
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings)
 
-    assert result["source"] == "fallback"
-    assert result["retries"] == 3
-    assert len(calls) == 4
-    assert result["model"] is None  # no successful LLM response -> no model reported
-    assert all("LLM call failed" in (a["error"] or "") for a in result["attempts"][:4])
+    message = str(excinfo.value)
+    assert message.startswith("模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 1 次）。")
+    assert "\n最近错误：LLM HTTP 401: unauthorized" in message
+    assert len(calls) == 1
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 1 and rows[0]["source"] == "llm" and rows[0]["ok"] is False
+    assert rows[0]["error"] == "LLM call failed: LLM HTTP 401: unauthorized"
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
 
 
 def test_cache_mode_never_calls_llm(tmp_path, monkeypatch):
@@ -167,6 +183,291 @@ def test_cache_mode_never_calls_llm(tmp_path, monkeypatch):
     assert result["retries"] == 0
     assert calls == []
     assert len(result["attempts"]) == 1
+
+
+def test_default_token_budget_is_4096_and_escalates_to_8192(tmp_path, monkeypatch):
+    monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+    settings = _live_settings(tmp_path, monkeypatch)
+    assert settings.llm_max_tokens == 4096
+    reasoning_error = (
+        "LLM returned an unexpected response shape (ValueError): empty content — only reasoning_content "
+        "was returned (the reasoning likely consumed max_tokens; increase max_tokens or use a non-reasoning model)"
+    )
+    calls = _fake_llm(monkeypatch, [LLMError(reasoning_error), _fenced(GOOD_SCRIPT)])
+    monkeypatch.setattr(
+        cad_generator,
+        "run_cad_script",
+        lambda script, task_id, tag, settings_arg, material=None: CadRunResult(
+            ok=True, params={"shape": "square_flange", "material": "45钢"},
+            metrics={"triangles": 42, "volume_mm3": 1000.0}, duration_ms=4,
+        ),
+    )
+    task = create_task(settings.db_path, PROMPT)
+
+    result = cad_generator.generate_cad(PROMPT, task["id"], settings)
+
+    assert result["source"] == "llm" and result["retries"] == 1
+    assert [call["kwargs"]["max_tokens"] for call in calls] == [4096, 8192]
+
+
+def test_fix_message_adds_truncation_guidance_for_syntax_errors():
+    truncated = cad_generator._fix_message("SyntaxError: unterminated string literal (detected at line 48)", "PARAMS = {'a': 'x")
+    assert "The reply looks truncated" in truncated
+    assert "≤ 200 lines" in truncated and "huge PARAMS arrays" in truncated and "long comments" in truncated
+    assert "fits within max tokens" in truncated
+    unterminated = cad_generator._fix_message("unterminated triple-quoted string literal (detected at line 52)", "script")
+    assert "The reply looks truncated" in unterminated and "max tokens" in unterminated
+    runtime = cad_generator._fix_message("ZeroDivisionError: division by zero", "script")
+    assert "truncated" not in runtime and "≤ 200 lines" not in runtime
+
+
+# --------------------------------------------------------------------------- drawing/DFM QA-gate feedback retry
+
+_QA_FAILURE_LINE = "DFM-SEVERITY: HOLE_SPACING (HOLE_SPACING: Ø11 vs Ø3.4 center distance 6.26 mm, ligament -0.94 mm)"
+_REVISED_SCRIPT = "# QA-fixed hole layout\n" + GOOD_SCRIPT
+
+
+def _blocked_qa_run(task_id: str, *, error_text: str = _QA_FAILURE_LINE) -> CadRunResult:
+    qa = {
+        "publishable": False,
+        "status": "failed",
+        "errors": [error_text],
+        "warnings": [],
+        "checks": [],
+        "summary": {"pass": 13, "warn": 0, "fail": 1},
+        "dfm": {
+            "items": [{
+                "rule_id": "HOLE_SPACING", "severity": "error", "title": "Hole spacing",
+                "message": "Ø11 vs Ø3.4 center distance 6.26 mm, ligament -0.94 mm",
+                "suggestion": "increase hole spacing", "targets": ["holes"],
+            }],
+            "summary": {"error": 1, "warn": 0, "info": 0},
+        },
+        "gate": {"publishable": False, "blocked_reasons": ["DFM-SEVERITY: HOLE_SPACING"]},
+    }
+    return CadRunResult(
+        ok=True,
+        params={"shape": "gpu_shroud", "material": "45钢", "assumptions": ["未注明外形：按300×128×43.2mm假定。"]},
+        metrics={"triangles": 9276, "volume_mm3": 500_000.0},
+        stl_url=f"/files/{task_id}/final/part.stl",
+        step_url=f"/files/{task_id}/final/part.step",
+        mbd_url=f"/files/{task_id}/final/mbd.json",
+        drawing_qa_url=f"/files/{task_id}/final/drawing_qa.json",
+        drawing_dxf_url=None,
+        drawing_svg_url=None,
+        drawing_pdf_url=None,
+        drawing_error=f"QA 门禁未通过：{error_text}",
+        drawing_qa=qa,
+        duration_ms=12,
+    )
+
+
+def _good_qa_run(task_id: str) -> CadRunResult:
+    qa = {
+        "publishable": True,
+        "status": "passed",
+        "errors": [],
+        "warnings": [],
+        "checks": [],
+        "summary": {"pass": 14, "warn": 0, "fail": 0},
+        "dfm": {"items": [], "summary": {"error": 0, "warn": 0, "info": 0}},
+        "gate": {"publishable": True},
+    }
+    return CadRunResult(
+        ok=True,
+        params={"shape": "gpu_shroud", "material": "45钢", "assumptions": ["修正孔间距，满足韧带 ≥0.5mm。"]},
+        metrics={"triangles": 9276, "volume_mm3": 500_000.0},
+        stl_url=f"/files/{task_id}/final/part.stl",
+        step_url=f"/files/{task_id}/final/part.step",
+        mbd_url=f"/files/{task_id}/final/mbd.json",
+        drawing_qa_url=f"/files/{task_id}/final/drawing_qa.json",
+        drawing_dxf_url=f"/files/{task_id}/final/drawing.dxf",
+        drawing_svg_url=f"/files/{task_id}/final/drawing.svg",
+        drawing_pdf_url=f"/files/{task_id}/final/drawing.pdf",
+        drawing_error=None,
+        drawing_qa=qa,
+        duration_ms=8,
+    )
+
+
+def test_qa_gate_blocked_helper_detection():
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa=None)) is False
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa={"publishable": True, "status": "warnings"})) is False
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa={"publishable": False, "status": "failed"})) is True
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa={"status": "failed"}, drawing_error="QA 门禁未通过：x")) is True
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa={"status": "failed"})) is False
+    assert cad_generator._qa_gate_blocked(CadRunResult(ok=True, drawing_qa={"gate": {"publishable": False}})) is True
+
+
+def test_qa_gate_error_and_fix_message_detail_and_truncation():
+    long_errors = [f"DFM-SEVERITY: HOLE_SPACING error {i} " + "x" * 120 for i in range(30)]
+    run = CadRunResult(
+        ok=True,
+        drawing_qa={"publishable": False, "status": "failed", "errors": long_errors},
+        drawing_error="QA 门禁未通过",
+    )
+    error = cad_generator._qa_gate_error(run)
+    assert error.startswith("CAD 已生成但工程图 QA 门禁未通过：")
+    assert "HOLE_SPACING" in error and len(error) <= 800 and error.endswith("…")
+    detail = cad_generator._qa_failure_details(run, limit=1800)
+    assert len(detail) <= 1800 and "HOLE_SPACING" in detail
+    message = cad_generator._qa_fix_message(detail, "def build_part():\n    return None\n")
+    assert "The CAD script built a valid solid, but it failed the automatic drawing/DFM QA gate." in message
+    assert "QA/DFM failures:\n" in message and "HOLE_SPACING" in message
+    assert "ligaments must be positive and ≥0.5 mm" in message
+    assert "keep ≥2×max diameter spacing where possible" in message
+    assert "respect wall thickness, keep PARAMS/assumptions accurate, ≤200 lines." in message
+    assert "Previous script:\n```python\ndef build_part():" in message
+    failures_block = message.split("QA/DFM failures:\n", 1)[1].split("\n\nGuidance:", 1)[0]
+    assert len(failures_block) <= 1800
+
+
+def test_qa_gate_blocked_attempt_feeds_back_and_retries_to_success(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    prompt = "生成一个高端显卡外壳"
+    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), _fenced(_REVISED_SCRIPT)])
+    seen_tags: list[str] = []
+
+    def fake_run(script, task_id, tag, settings_arg, material=None):
+        seen_tags.append(tag)
+        if tag == "a1":
+            return _blocked_qa_run(task_id)
+        return _good_qa_run(task_id)
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, prompt)
+    trace_file = trace_path(settings, task["id"])
+    trace = GenerationTrace(trace_file, task["id"], prompt)
+
+    result = cad_generator.generate_cad(prompt, task["id"], settings, trace=trace)
+    trace.close()
+
+    # attempt 1 built a solid but was QA-blocked -> retried with QA feedback; attempt 2 passed
+    assert result["source"] == "llm" and result["model"] == "demo-model" and result["retries"] == 1
+    assert seen_tags == ["a1", "a2"] and len(calls) == 2
+    assert len(result["attempts"]) == 2
+    first_attempt, second_attempt = result["attempts"]
+    assert first_attempt["source"] == "llm" and first_attempt["ok"] is False
+    assert first_attempt["error"].startswith("CAD 已生成但工程图 QA 门禁未通过：")
+    assert "HOLE_SPACING" in first_attempt["error"] and "DFM-SEVERITY" in first_attempt["error"]
+    assert len(first_attempt["error"]) <= 800
+    assert second_attempt["source"] == "llm" and second_attempt["ok"] is True and second_attempt["error"] is None
+    assert result["drawing_qa"]["publishable"] is True and result["drawing_qa"]["status"] == "passed"
+    assert result["drawing_error"] is None
+    assert result["drawing_svg_url"] == f"/files/{task['id']}/final/drawing.svg"
+    assert result["drawing_dxf_url"] == f"/files/{task['id']}/final/drawing.dxf"
+    assert result["mbd_url"] == f"/files/{task['id']}/final/mbd.json"
+
+    # second LLM call: original conversation + raw assistant reply + QA-fix user message
+    assert len(calls) == 2
+    second_messages = calls[1]["messages"]
+    assert [m["role"] for m in second_messages] == ["system", "user", "assistant", "user"]
+    assert second_messages[2]["content"] == _fenced(GOOD_SCRIPT)[:8000]
+    qa_feedback = second_messages[3]["content"]
+    assert "The CAD script built a valid solid, but it failed the automatic drawing/DFM QA gate." in qa_feedback
+    assert "QA/DFM failures:" in qa_feedback and "HOLE_SPACING" in qa_feedback
+    assert "Ø11 vs Ø3.4 center distance 6.26 mm, ligament -0.94 mm" in qa_feedback
+    assert "ligaments must be positive and ≥0.5 mm" in qa_feedback
+    assert "keep ≥2×max diameter spacing where possible" in qa_feedback
+    assert "≤200 lines" in qa_feedback and "Previous script:" in qa_feedback
+    assert "def build_part" in qa_feedback
+
+    # DB attempts: blocked attempt recorded as failed with QA error + script; final attempt ok
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 2
+    assert rows[0]["attempt_no"] == 1 and rows[0]["source"] == "llm" and rows[0]["ok"] is False
+    assert rows[0]["error"] == first_attempt["error"] and rows[0]["script"] is not None
+    assert rows[1]["attempt_no"] == 2 and rows[1]["ok"] is True and rows[1]["error"] is None
+
+    # trace: cad_run ok true for both; retry_feedback carries the QA feedback; run_done last
+    trace_events = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    types = [e["type"] for e in trace_events]
+    assert types[0] == "run_start" and types[-1] == "run_done" and "run_error" not in types
+    cad_runs = [e for e in trace_events if e["type"] == "cad_run"]
+    assert [(e["attempt_no"], e["tag"], e["ok"]) for e in cad_runs] == [(1, "a1", True), (2, "a2", True)]
+    feedback_events = [e for e in trace_events if e["type"] == "retry_feedback"]
+    assert len(feedback_events) == 1
+    assert feedback_events[0]["attempt_no"] == 1 and feedback_events[0]["next_attempt"] == 2
+    assert feedback_events[0]["history_len"] == 4
+    assert feedback_events[0]["message"] == qa_feedback and feedback_events[0]["reason"] == "qa_gate_blocked"
+    requests = [e for e in trace_events if e["type"] == "llm_request"]
+    assert len(requests) == 2 and len(requests[1]["messages"]) == 4
+    assert "HOLE_SPACING" in requests[1]["messages"][-1]["content"]
+
+    # diagnostics keeps the failed QA attempt + final success
+    save_task_stage(settings.db_path, task["id"], "generate", result, "generated")
+    diag = build_diagnostics(task["id"], settings)
+    assert diag is not None and diag["final"]["source"] == "llm" and len(diag["attempts"]) == 2
+    assert diag["attempts"][0]["ok"] is False and "HOLE_SPACING" in diag["attempts"][0]["error"]
+    assert diag["attempts"][1]["ok"] is True
+    assert diag["diagnosis"]["likely_cause"] == "no_obvious_failure"
+
+
+def test_all_llm_attempts_qa_blocked_returns_blocked_result_on_last_attempt(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch, retries=1)  # max_attempts = 2
+    prompt = "生成一个高端显卡外壳"
+    calls = _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), _fenced(_REVISED_SCRIPT)])
+    tags: list[str] = []
+
+    def fake_run(script, task_id, tag, settings_arg, material=None):
+        tags.append(tag)
+        return _blocked_qa_run(task_id)
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
+    task = create_task(settings.db_path, prompt)
+    trace_file = trace_path(settings, task["id"])
+    trace = GenerationTrace(trace_file, task["id"], prompt)
+
+    result = cad_generator.generate_cad(prompt, task["id"], settings, trace=trace)
+    trace.close()
+
+    # last attempt blocked -> graceful blocked result (no raise), not a model failure
+    assert result["source"] == "llm" and result["model"] == "demo-model" and result["retries"] == 1
+    assert tags == ["a1", "a2"] and len(calls) == 2
+    assert len(result["attempts"]) == 2
+    first_attempt, second_attempt = result["attempts"]
+    assert first_attempt["ok"] is False and first_attempt["error"].startswith("CAD 已生成但工程图 QA 门禁未通过：")
+    assert "HOLE_SPACING" in first_attempt["error"] and len(first_attempt["error"]) <= 800
+    assert second_attempt["ok"] is True and second_attempt["error"] is None  # CAD ran on last attempt
+    # blocked QA card still shown to the user: part + mbd, no drawing URLs, drawing_error set
+    qa = result["drawing_qa"]
+    assert isinstance(qa, dict) and qa["publishable"] is False and qa["status"] == "failed"
+    assert "HOLE_SPACING" in qa["errors"][0]
+    assert result["drawing_error"] and "QA 门禁未通过" in result["drawing_error"]
+    assert result["mbd_url"] == f"/files/{task['id']}/final/mbd.json"
+    assert result["drawing_svg_url"] is None and result["drawing_dxf_url"] is None and result["drawing_pdf_url"] is None
+    assert result["stl_url"] == f"/files/{task['id']}/final/part.stl"
+    assert result["input_image_url"] is None and result["input_image"] is None
+    second_messages = calls[1]["messages"]
+    assert [m["role"] for m in second_messages] == ["system", "user", "assistant", "user"]
+    assert "The CAD script built a valid solid" in second_messages[-1]["content"]
+    assert "HOLE_SPACING" in second_messages[-1]["content"]
+
+    rows = list_attempts(settings.db_path, task["id"])
+    assert [(r["attempt_no"], r["ok"]) for r in rows] == [(1, False), (2, True)]
+    assert "HOLE_SPACING" in rows[0]["error"] and rows[0]["script"] is not None
+    assert rows[1]["error"] is None and rows[1]["script"] is not None
+
+    trace_events = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    types = [e["type"] for e in trace_events]
+    assert types[0] == "run_start" and types[-1] == "run_done" and "run_error" not in types
+    cad_runs = [e for e in trace_events if e["type"] == "cad_run"]
+    assert [(e["attempt_no"], e["tag"], e["ok"]) for e in cad_runs] == [(1, "a1", True), (2, "a2", True)]
+    feedback_events = [e for e in trace_events if e["type"] == "retry_feedback"]
+    assert len(feedback_events) == 1
+    assert feedback_events[0]["attempt_no"] == 1 and feedback_events[0]["next_attempt"] == 2
+    assert feedback_events[0]["message"] == second_messages[-1]["content"]
+    assert feedback_events[0]["reason"] == "qa_gate_blocked"
+
+    # no failure raised; diagnostics final shows the blocked QA gate
+    save_task_stage(settings.db_path, task["id"], "generate", result, "generated")
+    diag = build_diagnostics(task["id"], settings)
+    assert diag is not None and diag["final"]["source"] == "llm"
+    assert diag["final"]["drawing_qa"]["publishable"] is False
+    assert len(diag["attempts"]) == 2
+    assert diag["attempts"][0]["ok"] is False and "HOLE_SPACING" in diag["attempts"][0]["error"]
+    assert diag["attempts"][1]["ok"] is True
+    assert diag["diagnosis"]["likely_cause"] == "drawing_qa_failed"
 
 
 # --------------------------------------------------------------------------- materials & assumptions
@@ -316,37 +617,39 @@ def test_generate_cad_llm_success_surfaces_assumptions_and_mass(tmp_path, monkey
     assert result["drawing_qa"] is None
 
 
-def test_generate_cad_forwards_material_to_failed_attempt_and_fallback(tmp_path, monkeypatch):
+def test_generate_cad_forwards_material_to_failed_attempts_and_reports_model_failure(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     _fake_llm(monkeypatch, [_fenced(GOOD_SCRIPT), LLMError("LLM down"), LLMError("LLM down"), LLMError("LLM down")])
     seen: list[dict] = []
 
     def fake_run(script, task_id, tag, settings, material=None):
         seen.append({"tag": tag, "material": material})
-        if tag.startswith("a"):
-            return CadRunResult(
-                ok=False, error="ZeroDivisionError: fake failure", duration_ms=3,
-                params={"shape": "large_flange"}, metrics={"volume_mm3": 2_000_000.0},
-            )
-        return CadRunResult(ok=True, params={"shape": "square_flange"}, metrics={"triangles": 42, "volume_mm3": 100_000.0})
+        return CadRunResult(
+            ok=False, error="ZeroDivisionError: fake failure", duration_ms=3,
+            params={"shape": "large_flange"}, metrics={"volume_mm3": 2_000_000.0},
+        )
 
     monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
     task = create_task(settings.db_path, PROMPT)
 
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings, material="316L")
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings, material="316L")
 
-    assert [entry["tag"] for entry in seen] == ["a1", "fb"]
+    message = str(excinfo.value)
+    assert message.startswith("模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 4 次）。")
+    assert "\n最近错误：LLM down" in message
+    # only the first attempt produced a script (worker failed); the rest were transport errors; never "fb"
+    assert [entry["tag"] for entry in seen] == ["a1"]
     assert all(entry["material"]["id"] == "316l" and entry["material"]["source"] == "selected" for entry in seen)
-    assert result["source"] == "fallback" and result["retries"] == 3
-    # fallback runs never surface assumptions; material/params/metrics are still completed
-    assert result["assumptions"] == []
-    assert result["params"]["material"] == "316L 不锈钢"
-    assert result["metrics"]["mass_kg"] == pytest.approx(round(100_000.0 * 7.98 / 1e6, 3))
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 4 and all(row["source"] == "llm" and row["ok"] is False for row in rows)
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
 
 
-def test_generate_cad_forwards_detected_material_to_fallback_run(tmp_path, monkeypatch):
+def test_generate_cad_forwards_detected_material_to_cache_fallback_run(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
-    _fake_llm(monkeypatch, [LLMError("LLM down")])
+    cached = replace(settings, llm_mode="cache")
+    calls = _fake_llm(monkeypatch, [])
     seen: list[dict] = []
 
     def fake_run(script, task_id, tag, settings, material=None):
@@ -355,11 +658,12 @@ def test_generate_cad_forwards_detected_material_to_fallback_run(tmp_path, monke
 
     monkeypatch.setattr(cad_generator, "run_cad_script", fake_run)
     prompt = "铝制散热器，底板 100×80×6mm，20 片散热鳍片，高 30mm"
-    task = create_task(settings.db_path, prompt)
+    task = create_task(cached.db_path, prompt)
 
-    result = cad_generator.generate_cad(prompt, task["id"], settings)
+    result = cad_generator.generate_cad(prompt, task["id"], cached)
 
-    # transport errors skip the worker, so only the fallback run executes - with the detected material
+    # LLM not attempted (cache mode): the keyword-matched heat-sink fallback runs with the detected material
+    assert calls == []
     assert [entry["tag"] for entry in seen] == ["fb"]
     assert seen[0]["material"]["id"] == "6061" and seen[0]["material"]["source"] == "detected"
     assert result["source"] == "fallback"
@@ -500,3 +804,24 @@ def test_system_prompt_examples_run_in_worker(settings):
     assert any("40" in item and "M8" in item for item in assumptions)
     # First two examples also carry PARAMS["assumptions"].
     assert results[0].params["assumptions"] and results[1].params["assumptions"]
+
+def test_qa_gate_retryable_only_for_geometry_dfm_failures():
+    # Annotation/template failures are fixed by the drawing engine, not by regenerating geometry;
+    # only DFM/geometric failures should consume LLM retries.
+    annotation_blocked = CadRunResult(
+        ok=True,
+        drawing_qa={"publishable": False, "status": "failed", "errors": ["THICKNESS-DIM: 缺少板厚尺寸（模型板厚 3 mm）"]},
+        drawing_error="QA 门禁未通过，已阻止发布：THICKNESS-DIM",
+    )
+    assert cad_generator._qa_gate_blocked(annotation_blocked) is True
+    assert cad_generator._qa_gate_retryable(annotation_blocked) is False
+
+    dfm_blocked = CadRunResult(
+        ok=True,
+        drawing_qa={"publishable": False, "status": "failed", "errors": ["DFM-SEVERITY: HOLE_EDGE_DISTANCE (G-HOLE-01)"]},
+        drawing_error="QA 门禁未通过，已阻止发布：DFM-SEVERITY",
+    )
+    assert cad_generator._qa_gate_retryable(dfm_blocked) is True
+
+    clean = CadRunResult(ok=True, drawing_qa={"publishable": True, "status": "passed", "errors": []})
+    assert cad_generator._qa_gate_retryable(clean) is False

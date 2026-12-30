@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Virtual Path AI-Fab</title>
+<style>
+  :root {
+    --deep-ink: #06131F;
+    --ink: #071A2F;
+    --navy: #0B2843;
+    --navy-light: #123B5C;
+    --path-blue: #1F6FB2;
+    --steel: #2F86C4;
+    --sky: #54A9DC;
+    --ice: #67BBE9;
+    --silver: #DCE6EF;
+    --mist: #EDF3F8;
+    --porcelain: #F4F7FA;
+    --white: #FFFFFF;
+    --rose: #EEA4AE;
+  }
+  * { box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--deep-ink); }
+  body {
+    position: relative;
+    color: var(--mist);
+    font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -webkit-user-select: none;
+    user-select: none;
+    cursor: default;
+  }
+
+  /* ---------- frosted navy glass backdrop (full viewport, CSS-only, no external assets) ---------- */
+  .backdrop { position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+    background: linear-gradient(135deg, var(--deep-ink) 0%, var(--ink) 24%, var(--navy) 48%, var(--navy-light) 82%, var(--navy) 100%); }
+  .veil { position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(237,243,248,.118) 0%, rgba(237,243,248,.02) 30%, rgba(6,19,31,0) 56%, rgba(6,19,31,.46) 100%); }
+  .glow { position: absolute; border-radius: 50%; }
+  .glow-a { left: 56%; top: -62%; width: 64%; height: 136%;
+    background: radial-gradient(closest-side, rgba(84,169,220,.46) 0%, rgba(84,169,220,.17) 40%, rgba(31,111,178,0) 100%); }
+  .glow-b { left: -24%; top: 28%; width: 70%; height: 110%;
+    background: radial-gradient(closest-side, rgba(31,111,178,.40) 0%, rgba(31,111,178,.13) 42%, rgba(11,40,67,0) 100%); }
+  .glow-c { left: 68%; top: 60%; width: 46%; height: 68%;
+    background: radial-gradient(closest-side, rgba(103,187,233,.25) 0%, rgba(103,187,233,0) 100%); }
+  .glow-tile { left: 6px; top: 4px; width: 104px; height: 104px;
+    background: radial-gradient(closest-side, rgba(47,134,196,.36) 0%, rgba(47,134,196,0) 100%); }
+  .sheen-wrap { position: absolute; left: 70%; top: 46%; width: 0; height: 0; transform: rotate(-30deg); }
+  .sheen { position: absolute; left: -48px; top: -320px; width: 96px; height: 640px;
+    background: linear-gradient(90deg, rgba(237,243,248,0) 0%, rgba(237,243,248,.078) 30%, rgba(255,255,255,.133) 52%, rgba(103,187,233,.055) 74%, rgba(103,187,233,0) 100%); }
+  .streak { position: absolute; left: 54px; top: -320px; width: 6px; height: 640px;
+    background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.094) 50%, rgba(255,255,255,0) 100%); }
+  .grain { position: absolute; inset: 0; opacity: .9;
+    background-image:
+      radial-gradient(rgba(237,243,248,.12) 0.6px, transparent 0.95px),
+      radial-gradient(rgba(220,230,239,.08) 0.6px, transparent 0.95px),
+      radial-gradient(rgba(237,243,248,.05) 0.5px, transparent 0.85px);
+    background-size: 37px 29px, 53px 43px, 23px 19px;
+    background-position: 3px 5px, 17px 11px, 9px 2px; }
+  .vignette { position: absolute; inset: 0;
+    box-shadow: inset 0 0 22px 8px rgba(2,9,17,.34), inset 0 0 68px 16px rgba(2,9,17,.22); }
+  /* 1px metallic glass rim (silver -> ice -> steel -> silver) via CSS gradient border */
+  .frame { position: absolute; left: 0.75px; top: 0.75px; right: 0.75px; bottom: 0.75px; border-radius: 18px; padding: 1.2px;
+    background: linear-gradient(180deg, rgba(220,230,239,.62) 0%, rgba(103,187,233,.245) 40%, rgba(47,134,196,.29) 72%, rgba(220,230,239,.41) 100%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude; }
+  .top-light { position: absolute; left: 27px; right: 27px; top: 1.5px; height: 1px;
+    background: linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.44) 50%, rgba(255,255,255,0) 100%); }
+
+  /* ---------- layout (designed for the 540x300 CSS viewport; DPI handled by WebView2) ---------- */
+  .shell { position: relative; z-index: 2; height: 100%; padding: 34px 36px 14px; display: flex; flex-direction: column; }
+  .brand { flex: none; display: flex; align-items: center; gap: 16px; height: 44px; }
+  .tile { position: relative; flex: none; width: 44px; height: 44px; border-radius: 12px; overflow: hidden;
+    background: linear-gradient(135deg, var(--sky) 0%, var(--steel) 32%, var(--path-blue) 66%, var(--navy-light) 100%);
+    box-shadow: 0 7px 18px rgba(2,9,17,.38), 0 0 22px rgba(47,134,196,.18); }
+  .tile::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 62%;
+    background: linear-gradient(180deg, rgba(255,255,255,.27) 0%, rgba(255,255,255,0) 100%); }
+  .tile::after { content: ""; position: absolute; inset: 0; border-radius: 12px; border: 1px solid rgba(160,205,232,.34);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.42); pointer-events: none; }
+  .tile svg { position: absolute; left: 0; top: 0; width: 44px; height: 44px; display: block;
+    filter: drop-shadow(0 1.5px 0 rgba(6,19,31,.34)); }
+  .wordmark { margin: 0; font-size: 21px; line-height: 1.1; font-weight: 700; letter-spacing: .1px; color: var(--porcelain); white-space: nowrap; }
+  .wordmark .grad { background: linear-gradient(90deg, var(--sky) 0%, var(--ice) 48%, var(--silver) 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; }
+  .spacer { flex: 1 1 auto; min-height: 6px; }
+
+  .status-area { flex: none; display: flow-root; margin-bottom: 22px; }
+  .status-line { display: flex; align-items: center; gap: 11px; height: 20px; margin-bottom: 16px; }
+  body[data-state="starting"] { --dot: var(--sky); --dot-glow: rgba(84,169,220,.30); }
+  body[data-state="loading"]  { --dot: var(--ice); --dot-glow: rgba(103,187,233,.32); }
+  body[data-state="ready"]    { --dot: var(--silver); --dot-glow: rgba(220,230,239,.28); }
+  body[data-state="error"]    { --dot: var(--rose); --dot-glow: rgba(238,164,174,.30); }
+  .dot { position: relative; z-index: 0; flex: none; width: 7px; height: 7px; margin: 0 2px; border-radius: 50%;
+    background: var(--dot, var(--sky));
+    box-shadow: inset 1px 1px 1px rgba(255,255,255,.55), 0 0 8px var(--dot-glow, rgba(84,169,220,.3)); }
+  .dot::before { content: ""; position: absolute; z-index: -1; left: -5px; top: -5px; width: 17px; height: 17px; border-radius: 50%;
+    background: var(--dot-glow, rgba(84,169,220,.3)); animation: dotPulse 2.4s ease-in-out infinite; }
+  @keyframes dotPulse { 0%, 100% { transform: scale(.72); opacity: .32; } 50% { transform: scale(1.08); opacity: .62; } }
+  .status-text { font-size: 13px; line-height: 20px; color: var(--mist); letter-spacing: .1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .progress { position: relative; height: 4px; border-radius: 999px; background: rgba(220,230,239,.165); overflow: hidden; }
+  .shimmer { position: absolute; left: 0; top: 0; height: 100%; width: 36%; border-radius: 999px;
+    background: linear-gradient(90deg, rgba(31,111,178,0) 0%, rgba(47,134,196,.55) 16%, var(--sky) 42%, var(--ice) 66%, rgba(255,255,255,.84) 80%, rgba(103,187,233,0) 100%);
+    animation: shimmer 2.94s linear infinite; will-change: transform; }
+  @keyframes shimmer { 0% { transform: translateX(-105%); } 100% { transform: translateX(283%); } }
+
+  .error-panel { display: none; position: relative; min-height: 92px; padding: 12px 16px 12px 19px; border-radius: 10px;
+    border: 1px solid transparent; overflow: hidden;
+    background: linear-gradient(rgba(6,19,31,.54), rgba(6,19,31,.54)) padding-box,
+                linear-gradient(135deg, rgba(238,164,174,.48) 0%, rgba(84,169,220,.20) 100%) border-box; }
+  .error-panel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2.5px;
+    background: linear-gradient(180deg, rgba(238,164,174,.92), rgba(238,164,174,.68)); }
+  .error-text { margin: 0; color: var(--porcelain); font-size: 12.5px; line-height: 1.46; word-break: break-word; overflow-wrap: anywhere;
+    -webkit-user-select: text; user-select: text; cursor: text;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .log-hint { display: none; margin-top: 7px; padding-left: 4px; font-size: 11px; line-height: 14px; color: rgba(220,230,239,.62); white-space: nowrap; }
+
+  body[data-state="error"] .status-area { margin-bottom: 14px; }
+  body[data-state="error"] .status-line { margin-bottom: 12px; }
+  body[data-state="error"] .status-text { color: #FAD2D6; }
+  body[data-state="error"] .dot::before { animation: none; opacity: .44; }
+  body[data-state="error"] .progress { display: none; }
+  body[data-state="error"] .error-panel { display: block; }
+  body[data-state="error"] .log-hint { display: block; }
+
+  .footer { flex: none; height: 30px; display: flex; align-items: center; justify-content: space-between; }
+  .version { padding-left: 2px; font-size: 11px; line-height: 1; color: rgba(220,230,239,.55); letter-spacing: .04em; }
+  .actions { display: flex; align-items: center; gap: 8px; }
+  .pill { display: inline-flex; align-items: center; justify-content: center; appearance: none; -webkit-appearance: none;
+    height: 30px; min-width: 84px; padding: 0 18px; border-radius: 9px; font-family: inherit; font-size: 12.5px; line-height: 1; font-weight: 400;
+    cursor: pointer; white-space: nowrap; -webkit-user-select: none; user-select: none;
+    transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease, color .15s ease, transform .06s ease; }
+  .pill:focus { outline: none; }
+  .pill:focus-visible { box-shadow: 0 0 0 2px rgba(103,187,233,.55); }
+  .pill:active { transform: translateY(.5px) scale(.985); }
+  .pill.ghost { background: rgba(18,46,72,.66); border: 1px solid rgba(220,230,239,.34); color: var(--silver); }
+  .pill.ghost:hover { background: rgba(26,62,94,.82); border-color: rgba(220,230,239,.55); color: var(--porcelain); }
+  .pill.primary { display: none; font-weight: 700; color: var(--porcelain); border: 1px solid rgba(170,222,247,.78);
+    background: linear-gradient(180deg, #3C99D3 0%, var(--steel) 58%, var(--path-blue) 100%);
+    box-shadow: 0 5px 16px rgba(31,111,178,.32), inset 0 1px 0 rgba(255,255,255,.28); }
+  .pill.primary:hover { background: linear-gradient(180deg, #4BA7DF 0%, #3A93CE 58%, #2679BC 100%); border-color: rgba(200,236,252,.9); }
+  body[data-state="error"] .pill.primary { display: inline-flex; }
+</style>
+</head>
+<body data-state="starting">
+  <div class="backdrop" aria-hidden="true">
+    <div class="veil"></div>
+    <div class="glow glow-a"></div>
+    <div class="glow glow-b"></div>
+    <div class="glow glow-c"></div>
+    <div class="glow glow-tile"></div>
+    <div class="sheen-wrap"><div class="sheen"></div><div class="streak"></div></div>
+    <div class="grain"></div>
+    <div class="vignette"></div>
+    <div class="frame"></div>
+    <div class="top-light"></div>
+  </div>
+
+  <main class="shell">
+    <header class="brand">
+      <div class="tile" aria-hidden="true">
+        <svg viewBox="0 0 44 44" width="44" height="44" focusable="false">
+          <defs>
+            <linearGradient id="boltFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#FFFFFF"/>
+              <stop offset="1" stop-color="#DCE6EF"/>
+            </linearGradient>
+          </defs>
+          <polygon points="24.64,6.6 12.32,24.2 20.24,24.2 18.04,37.4 32.12,18.92 23.76,18.92 26.4,6.6" fill="url(#boltFill)"/>
+        </svg>
+      </div>
+      <h1 class="wordmark">Virtual Path <span class="grad">AI-Fab</span></h1>
+    </header>
+
+    <div class="spacer"></div>
+
+    <section class="status-area" aria-live="polite">
+      <div class="status-line">
+        <span class="dot" aria-hidden="true"></span>
+        <span class="status-text" id="statusText">正在启动…</span>
+      </div>
+      <div class="error-panel" id="errorPanel" role="alert">
+        <p class="error-text" id="errorText"></p>
+      </div>
+      <div class="log-hint" id="logHint">日志目录：data\logs</div>
+      <div class="progress" id="progress" role="progressbar" aria-label="正在启动"><div class="shimmer"></div></div>
+    </section>
+
+    <footer class="footer">
+      <span class="version">v0.1.0</span>
+      <div class="actions">
+        <button class="pill primary" id="btnRetry" type="button">重试</button>
+        <button class="pill ghost" id="btnExit" type="button">退出</button>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+      var DEFAULT_STATUS = '正在启动…';
+      var STATES = { starting: true, loading: true, ready: true, error: true };
+      var state = 'starting';
+      var statusEl = document.getElementById('statusText');
+      var errorEl = document.getElementById('errorText');
+      var btnRetry = document.getElementById('btnRetry');
+      var btnExit = document.getElementById('btnExit');
+
+      function applyState(next) {
+        state = STATES[next] ? next : 'starting';
+        document.body.setAttribute('data-state', state);
+      }
+      function setStatus(text, nextState) {
+        var s = STATES[nextState] ? nextState : 'starting';
+        applyState(s);
+        var msg = (text === undefined || text === null || text === '') ? (s === 'error' ? '启动失败' : DEFAULT_STATUS) : String(text);
+        statusEl.textContent = msg;
+        if (errorEl) {
+          if (s === 'error') { if (!errorEl.textContent) errorEl.textContent = msg; }
+          else errorEl.textContent = '';
+        }
+      }
+      function setError(message) {
+        state = 'error';
+        document.body.setAttribute('data-state', 'error');
+        statusEl.textContent = '启动失败';
+        if (errorEl) {
+          errorEl.textContent = (message === undefined || message === null || message === '') ? '启动失败' : String(message);
+          if (errorEl.parentNode) errorEl.parentNode.scrollTop = 0;
+        }
+      }
+      function reset() {
+        applyState('starting');
+        statusEl.textContent = DEFAULT_STATUS;
+        if (errorEl) errorEl.textContent = '';
+      }
+      function send(msg) {
+        try {
+          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+            window.chrome.webview.postMessage(msg);
+          }
+        } catch (e) { /* host bridge unavailable (plain browser preview) */ }
+      }
+
+      if (btnRetry) btnRetry.addEventListener('click', function () { send('splash:retry'); });
+      if (btnExit) btnExit.addEventListener('click', function () { send('splash:exit'); });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.repeat) return;
+        var key = ev.key || '';
+        if (key === 'Escape' || key === 'Esc' || ev.keyCode === 27) {
+          ev.preventDefault();
+          send('splash:exit');
+        } else if (state === 'error' && (key === 'Enter' || ev.keyCode === 13)) {
+          ev.preventDefault();
+          send('splash:retry');
+        }
+      });
+
+      // Host bridge (called from the launcher via CoreWebView2.ExecuteScriptAsync).
+      window.vpSplash = {
+        setStatus: function (text, nextState) { setStatus(text, nextState); },
+        setError: function (message) { setError(message); },
+        reset: function () { reset(); }
+      };
+
+      reset();
+    }());
+  </script>
+</body>
+</html>

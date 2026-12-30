@@ -170,6 +170,71 @@ chunks/multi-line data, and automatically escalates the token budget
 (`max_tokens` → `min(8192, max(4096, budget×2))`) for the next attempt when an
 attempt failed with reasoning-only/empty content.
 
+### Image-guided generation, vision preflight & strict model-failure policy (round 5, additive)
+
+Request fields (optional):
+
+```json
+{
+  "prompt": "参考图片中的零件，生成一个 3 风扇显卡外壳",
+  "task_id": null,
+  "material": null,
+  "image_data_url": "data:image/png;base64,iVBORw0KGgo...",
+  "image_name": "gpu.png"
+}
+```
+
+- `image_data_url`: only `data:image/(png|jpeg|webp);base64,...`; original bytes ≤ 8 MB;
+  Pillow-verified and normalized to a canonical PNG (EXIF orientation applied, alpha
+  flattened on white, max side ≤ 1280 px, decompression-bomb guard); whitespace-only =
+  text-only. Invalid input → `422` with a clear Chinese `detail` (no task is created).
+- **Vision preflight** (synchronous in both `/api/generate` and `/api/generate/stream`
+  before task creation / before SSE starts → normal JSON `422`):
+  - `cache` mode → `422` (`按图片生成需要调用支持视觉的 LLM：当前为离线缓存模式，请在「设置 → 模型」切换为自动/实时并配置视觉模型（如 Qwen-VL / GLM-4V / GPT-4o / 豆包视觉）`).
+  - incomplete LLM config → `422` (`当前 LLM 未配置完整…`).
+  - `POST /api/vision/check` probe result not `supported: true` → `422`
+    (`当前模型 <model> 未通过视觉能力检查，无法根据图片生成：<reason>…`).
+  - Passed preflight records a `vision_check` trace event.
+- **Multimodal request**: the first user message becomes an OpenAI-style content list
+  `[{type:"text", …image-inference instructions + prompt + material…}, {type:"image_url", image_url:{url: image_data_url}}]`;
+  retries keep this content list + text fix messages. The LLM must infer geometry from the
+  image, honour explicit text numbers, and put every inferred/assumed value in
+  `PARAMS["assumptions"]`. No cached fallback is allowed for image runs; failures raise
+  `按图片生成失败：LLM 多次尝试未能生成可用脚本…未使用离线缓存兜底` (500 / SSE error).
+- **Response additions** (sync, SSE `result`, saved payload, edits preserved):
+  - `input_image_url`: `"/files/<task_id>/final/input.png"` or `null`.
+  - `input_image`: `{name, mime: "image/png", width, height, bytes, sha256}` or `null`.
+  - Text-only generations set both `null` and remove a stale `final/input.png`;
+    failed image runs keep the reference only in `diagnostics/<task>/input.png`.
+- **Strict LLM-failure policy (text-only)**: when `use_llm` is true (auto with configured
+  LLM, or live) and all attempts fail (HTTP/auth/quota/timeout/network/empty response/static
+  reject/worker failure), **no cached fallback is run**; the API raises/streams
+  `模型调用失败，未生成模型：当前模型 <model> 无法完成本次生成（已尝试 N 次）。请检查「设置 → 模型」中的 API Key、余额/配额、Base URL、模型名称与网络，或更换支持所需能力的模型。\n最近错误：<last error>`
+  (sync `500 {"detail": "CAD generation failed: …"}`; SSE `event: error`). Config/auth errors
+  (`LLM is not configured`, HTTP 401/403/404) fail fast after the first attempt. Cached
+  fallback is used only when no LLM was attempted (explicit `cache` mode, or `auto` with
+  incomplete config) **and** the prompt matches one of the 6 cached example parts
+  (`match_fallback_with_score(prompt) > 0`); unmatched prompts return
+  `离线缓存兜底无法匹配当前需求：仅支持 6 个内置示例零件（方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座）…`
+  (never silently default to `square_flange`).
+- **Reasoning-model handling**: for Volcengine Ark / Doubao endpoints/models
+  (`volces.com`, `volcengineapi.com`, `ark.cn`, model contains `doubao`/`seed-`) the client
+  sends `"thinking": {"type": "disabled"}` by default (streaming, non-streaming, vision probe
+  and connection test); providers rejecting that parameter with 400/422 mentioning
+  `thinking` are retried once without it. Default `LLM_MAX_TOKENS` is 4096; reasoning-only
+  empty-content failures still escalate `max_tokens` (`min(8192, max(4096, budget×2))`).
+  Trace `llm_request` records `thinking: "disabled"|"default"` / `thinking_disabled`.
+- **QA-gate feedback retry**: when the CAD solid builds but QA blocks publishing because of a
+  geometry/DFM failure marker (`DFM-SEVERITY`, `HOLE_SPACING`, `HOLE_EDGE_DISTANCE`,
+  `DEEP_HOLE`, `SLENDERNESS`, `THIN_WALL`, `TOLERANCE_CAPABILITY`), the model receives the
+  QA/DFM error details + previous script and the loop consumes a retry to fix the geometry.
+  Annotation/template failures (e.g. `THICKNESS-DIM`, title block, callouts) are not sent to
+  the LLM (the drawing engine fixes them); on the last attempt a blocked run returns the CAD
+  result with `drawing_qa.publishable=false`, `drawing_error` and no drawing URLs so the user
+  can still inspect/edit it. Trace records `retry_feedback` with `reason: "qa_gate_blocked"`.
+- **Timeouts**: backend default `CAD_TIMEOUT_S` is 60 s (desktop launcher passes 90 s);
+  `.env.example` reflects `CAD_TIMEOUT_S=60`, `LLM_MAX_TOKENS=4096`.
+
 ### Revision, edit and drawing-view fields (round 3, additive)
 
 Normal generate / SSE `result` / saved task payloads also include:
@@ -361,6 +426,7 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
     "mbd_url": ".../final/mbd.json",
     "revision": "A",
     "edit_history_count": 0,
+    "input_image_url": null,
     "material": { "id": "45", "name": "45钢", "standard": "GB/T 699-2015", "source": "default" },
     "mass_kg": 0.969,
     "assumptions": [],
@@ -387,6 +453,8 @@ NG demo comes from `S4 inspect` scrap rate only (no Vision dependency).
 }
 ```
 
+- `part.input_image_url` (round 5) carries the reference image link for image-guided
+  generations; the HTML report shows a small `参考图` chip when present.
 - `part.revision` / `part.edit_history_count` were added in round 3 (latest
   drawing revision and number of successful edits); HTML shows `版本 X` /
   `已编辑 N 次` chips and adds a finding when the part was edited.
@@ -490,6 +558,36 @@ redacted from any error.
   max(4096, budget × 2))` (persisted for the rest of the run; recorded in the
   AI trace as a `token_budget` event).
 - All error strings are sanitized (key redacted, body truncated to ~300 chars).
+
+### `POST /api/vision/check`
+
+Request (optional body; same override semantics as `/api/settings/llm/test` — empty fields
+fall back to saved config, empty `api_key` reuses the saved key, nothing persisted):
+
+```json
+{ "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-vl-plus", "api_key": "sk-..." }
+```
+
+Response `200` (probe failures are reported as `supported: null/false`, not HTTP errors):
+
+```json
+{ "supported": true, "configured": true, "mode": "auto", "model": "qwen-vl-plus",
+  "reason": null, "latency_ms": 820, "cached": false }
+```
+
+- Sends one real multimodal completion through the same OpenAI-compatible client (32×32 pure
+  red PNG data URL; prompt `What is the dominant color of this image? Reply with one English
+  word.`, `max_tokens=256`, reasoning-only retry with budget 1024). Reply containing `red`
+  (case-insensitive) or `红` → `supported: true`; HTTP 400/422 mentioning
+  image/vision/multimodal/content/unsupported, or a 200 reply that fails to recognise
+  red → `supported: false` with `reason`; auth/rate-limit/5xx/timeout/network → `supported:
+  null` with reason (`configured` reflects base_url+model+(key or local endpoint) independent
+  of `mode`; mode cache still probes when config is complete).
+- In-memory cache TTL 600 s keyed by normalized base_url + model + sha256(api_key);
+  only definitive true/false results cached (`cached: true`); `PUT /api/settings/llm`
+  clears the cache. API key never appears in responses or reasons.
+- The provider request also gets `thinking: {"type":"disabled"}` for Ark/Doubao endpoints
+  (see §2 image section).
 
 ## 7. Frontend playback notes
 
@@ -1024,7 +1122,11 @@ first_token_ms, delta_count, content_chars, **full raw content**), `llm_error`
 worker_exit_code, params, metrics, drawing/QA/MBD fields), `retry_feedback`
 (message sent to the model for the next attempt), `token_budget` (next
 attempt_no, `from`, `to`, `reason: "reasoning_only"`), `fallback`,
-`run_done`, `run_error`.
+`run_done`, `run_error`, plus `vision_check` (`supported`, `configured`, `mode`, `model`,
+`reason`, `latency_ms`, `cached`) for image preflight. Image data URLs are replaced by
+`<image:image/png, N KB>` in traced `llm_request.messages`; diagnostics JSON/Markdown/ZIP
+never embed base64 or the raw key. Text-only/mocked LLM calls with strict failure end in
+`run_error` without any `fallback` events.
 
 Legacy tasks (no `trace.jsonl`) still work: `trace_available: false`,
 attempts reconstructed from the DB `attempts` table + saved generate payload,
@@ -1126,6 +1228,9 @@ Response `200`: a complete updated generate payload (all §2 / §11 fields,
   FastAPI's standard 422 `detail` list.
 - After an edit, old `process`/`simulate` results are cleared and the line
   validation gate must be passed again (re-confirm line playback).
+- Round-5 image fields (`input_image_url`, `input_image`) are preserved across CAD/drawing
+  edits; `final/input.png` is left untouched by edits and removed only by a new text-only
+  generation of the same task.
 
 ### Line-validation gate (CAD + drawing must satisfy requirements)
 

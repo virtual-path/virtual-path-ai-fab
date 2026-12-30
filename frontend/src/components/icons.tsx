@@ -343,28 +343,3 @@ export const IconWinRestore = makeWindowIcon(
 )
 
 export const IconWinClose = makeWindowIcon(<path d="m3.6 3.6 8.8 8.8M12.4 3.6l-8.8 8.8" />)
-
-// AI-Fab brand emblem: isometric hex billet, four-point AI spark with its blue core node, and the
-// Virtual Path V band. Flat polygon geometry, matching docs/brand/mark.png on dark surfaces.
-export function BrandMark({ size = 20, ...rest }: IconProps) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="63.75 78 384.5 444"
-      aria-hidden="true"
-      focusable="false"
-      {...rest}
-    >
-      <polygon points="256,78 448.25,189 256,300 63.75,189" fill="#D6D0C3" />
-      <polygon points="63.75,189 256,300 256,522 63.75,411" fill="#F2F0E9" />
-      <polygon points="448.25,189 448.25,411 256,522 256,300" fill="#A19B8F" />
-      <polygon
-        points="256,112 271,178 337,193 271,208 256,274 241,208 175,193 241,178"
-        fill="#0A0B0D"
-      />
-      <rect x="246.4" y="183.4" width="19.2" height="19.2" fill="#0A84FF" />
-      <polygon points="96,336 256,462 416,336 416,378 256,504 96,378" fill="#0A84FF" />
-    </svg>
-  )
-}

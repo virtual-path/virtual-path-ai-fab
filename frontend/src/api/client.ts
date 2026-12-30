@@ -16,6 +16,8 @@ import type {
   TaskDeletedResponse,
   TaskDetail,
   TaskListResponse,
+  VisionCheckRequest,
+  VisionCheckResponse,
 } from '../types';
 
 const RAW_BASE = (import.meta.env.VITE_API_BASE ?? '').trim();
@@ -151,8 +153,24 @@ function describeDetail(detail: unknown): string {
       })
       .join('；');
   }
-  if (detail && typeof detail === 'object') return JSON.stringify(detail);
-  return '';
+  if (detail && typeof detail === 'object') {
+    // Structured error payloads: prefer the human message over raw JSON.
+    const rec = detail as Record<string, unknown>;
+    for (const key of ['detail', 'message', 'msg', 'error', 'reason']) {
+      const v = rec[key];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+      if (v && typeof v === 'object') {
+        const nested = describeDetail(v);
+        if (nested) return nested;
+      }
+    }
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return String(detail);
+    }
+  }
+  return detail === null || detail === undefined ? '' : String(detail);
 }
 
 interface RequestOptions {
@@ -383,6 +401,14 @@ export const api = {
 
   /** POST /api/generate/stream — SSE variant of `generate` (progress events + result). */
   generateStream: (req: GenerateRequest, opts: GenerateStreamOptions) => generateStream(req, opts),
+
+  /**
+   * POST /api/vision/check — probe whether the configured LLM accepts image input.
+   * Empty fields fall back to the saved LLM config; nothing is persisted.
+   * `supported === null` means the capability could not be verified (reason explains).
+   */
+  checkVision: (req: VisionCheckRequest = {}, timeoutMs = 20000) =>
+    request<VisionCheckResponse>('/api/vision/check', { method: 'POST', body: req, timeoutMs }),
 
   /**
    * POST /api/tasks/{task_id}/edit — transactional CAD / drawing edit. Returns a

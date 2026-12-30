@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="atop" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#7CE0BD"/><stop offset="1" stop-color="#2BB98C"/></linearGradient>
+    <linearGradient id="achamfer" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4ACCA3"/><stop offset="1" stop-color="#14916C"/></linearGradient>
+    <linearGradient id="aright" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#07523C"/><stop offset="1" stop-color="#043828"/></linearGradient>
+    <linearGradient id="aof" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22AC80"/><stop offset="1" stop-color="#0C7354"/></linearGradient>
+    <linearGradient id="awf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EFF9F4"/></linearGradient>
+    <linearGradient id="abf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6FC2EE"/><stop offset="1" stop-color="#1F6FB2"/></linearGradient>
+  </defs>
+  <g transform="translate(256 256) scale(1.1135) translate(-256 -256)">
+    <g transform="translate(-17 14)">
+      <polygon points="88,88 368,88 402,60 122,60" fill="url(#atop)"/><polygon points="368,88 424,144 458,116 402,60" fill="url(#achamfer)"/><polygon points="424,144 424,424 458,396 458,116" fill="url(#aright)"/>
+      <polygon points="88,88 368,88 424,144 424,424 144,424 88,368" fill="url(#aof)"/>
+      <polygon points="167.58,161.68 356.21,161.68 382.74,188.21 382.74,362.11 194.11,362.11 167.58,335.58" fill="#04140F"/>
+      <polygon points="194.66,182.26 348.66,182.26 341.66,188.26 187.66,188.26" fill="#DCF0E9"/><polygon points="348.66,182.26 362.66,196.26 355.66,202.26 341.66,188.26" fill="#C9E3DA"/><polygon points="362.66,196.26 362.66,241.21 355.66,247.21 355.66,202.26" fill="#B4D5CA"/><polygon points="253.61,241.21 253.61,335.53 246.61,341.53 246.61,247.21" fill="#B4D5CA"/>
+      <polygon points="187.66,188.26 341.66,188.26 355.66,202.26 355.66,247.21 246.61,247.21 246.61,341.53 201.66,341.53 187.66,327.53" fill="url(#awf)"/>
+      <polygon points="253.61,264.79 348.66,264.79 341.66,270.79 246.61,270.79" fill="#A9E2FA"/><polygon points="348.66,264.79 362.66,278.79 355.66,284.79 341.66,270.79" fill="#3E97D6"/><polygon points="362.66,278.79 362.66,297.95 355.66,303.95 355.66,284.79" fill="#144A7A"/><polygon points="362.66,297.95 348.66,311.95 341.66,317.95 355.66,303.95" fill="#3E97D6"/><polygon points="303.71,311.95 280.13,335.53 273.13,341.53 296.71,317.95" fill="#3E97D6"/>
+      <polygon points="246.61,270.79 341.66,270.79 355.66,284.79 355.66,303.95 341.66,317.95 296.71,317.95 273.13,341.53 246.61,341.53" fill="url(#abf)"/>
+    </g>
+  </g>
+</svg>

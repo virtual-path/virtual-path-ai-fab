@@ -1,7 +1,11 @@
-// Bottom composer: auto-growing prompt textarea, example popover, inline
-// workpiece count, active seed chip, pipeline step buttons and the one-click
-// demo button, plus compact live status / error lines.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+// Bottom composer: auto-growing prompt textarea, reference-image upload /
+// preview + vision-check chip, example popover, inline workpiece count, active
+// seed chip, pipeline step buttons and the one-click demo button, plus compact
+// live status / error lines.
+// Collapsing folds it into a compact single-line bar. The collapse/expand
+// toggle (.composer-toggle) is absolutely pinned to the composer's bottom-right
+// corner in both states, so it never moves when the composer folds or unfolds.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   DEMO_STAGE_INDEX,
   EXAMPLE_PROMPTS,
@@ -15,6 +19,14 @@ import {
 } from '../constants';
 import type { GenerateResponse, ProcessResponse, SimulateResponse } from '../types';
 import {
+  VISION_STATUS_TEXT,
+  attachmentGate,
+  attachmentWarning,
+  formatImageBytes,
+  visionTooltip,
+  type ImageAttachment,
+} from '../vision';
+import {
   IconAlert,
   IconArrowUpRight,
   IconBolt,
@@ -22,9 +34,13 @@ import {
   IconChevronDown,
   IconCube,
   IconFileText,
+  IconInfo,
   IconPlay,
+  IconRefresh,
   IconRoute,
+  IconX,
 } from './icons';
+import { IconChevronUp, IconImagePlus } from './workbenchIcons';
 
 export interface ComposerProps {
   prompt: string;
@@ -48,11 +64,26 @@ export interface ComposerProps {
   onSimulate: () => void;
   onReport: () => void;
   onDemo: () => void;
+  /** True when the composer is folded into the compact single-line bar. */
+  collapsed?: boolean;
+  /** Flip the folded state (toggle button stays anchored in the bottom-right corner). */
+  onToggleCollapsed?: () => void;
+  /** Reference image attached to the next generation (with its vision-check state). */
+  attachment?: ImageAttachment | null;
+  /** Inline validation error for the last picked / dropped image. */
+  imageError?: string | null;
+  onPickImageFile?: (file: File) => void;
+  onRemoveImage?: () => void;
+  onRecheckVision?: () => void;
+  onDismissImageError?: () => void;
+  onOpenModelSettings?: () => void;
 }
 
 /** Textarea line-height in px (must match `.composer-input`). */
 const LINE_H = 21;
 const MAX_LINES = 4;
+
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp';
 
 export default function Composer({
   prompt,
@@ -75,13 +106,35 @@ export default function Composer({
   onSimulate,
   onReport,
   onDemo,
+  collapsed = false,
+  onToggleCollapsed,
+  attachment = null,
+  imageError = null,
+  onPickImageFile,
+  onRemoveImage,
+  onRecheckVision,
+  onDismissImageError,
+  onOpenModelSettings,
 }: ComposerProps) {
   const taRef = useRef<HTMLTextAreaElement>(null);
   const exampleWrapRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const [examplesOpen, setExamplesOpen] = useState(false);
 
   const promptOk = prompt.trim().length > 0;
   const anyBusy = STAGE_ORDER.some((s) => stageState[s] === 'running');
+
+  // Vision gate: while the probe runs, generate actions wait (disabled).
+  const visionChecking = !!attachment && (attachment.status === 'checking' || attachment.status === 'idle');
+  const visionWarning = attachment && !visionChecking ? attachmentWarning(attachment) : '';
+  const gate = attachmentGate(attachment);
+  const stripWarning =
+    attachment && !visionChecking
+      ? visionWarning || (gate.ok ? '' : gate.message)
+      : '';
+  const canOpenSettings =
+    !!attachment &&
+    (attachment.status === 'unsupported' || attachment.status === 'unknown' || attachment.status === 'error');
 
   const wpRaw = Number(workpiecesText);
   const wpInvalid =
@@ -104,14 +157,14 @@ export default function Composer({
 
   useLayoutEffect(() => {
     resize();
-  }, [prompt, resize]);
+  }, [prompt, resize, collapsed]);
 
   useEffect(() => {
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, [resize]);
 
-  // Close the example popover on outside click / Escape.
+  // Close the example popover on outside click / Escape; collapse also closes it.
   useEffect(() => {
     if (!examplesOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -128,10 +181,22 @@ export default function Composer({
     };
   }, [examplesOpen]);
 
+  useEffect(() => {
+    if (collapsed) setExamplesOpen(false);
+  }, [collapsed]);
+
   const chooseExample = (example: string) => {
     onPromptChange(example);
     setExamplesOpen(false);
     window.requestAnimationFrame(() => taRef.current?.focus());
+  };
+
+  const openFilePicker = () => fileRef.current?.click();
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files && e.target.files[0];
+    // Reset so picking the same file again still fires onChange.
+    e.target.value = '';
+    if (file) onPickImageFile?.(file);
   };
 
   // Restored tasks may carry a material id outside the preset list; keep it
@@ -140,14 +205,160 @@ export default function Composer({
   const unknownMaterial = materialId !== '' && !knownMaterial;
 
   const errorStages = STAGE_ORDER.filter((s) => stageState[s] === 'error' && !!stageErrors[s]);
+  const firstErrorStage = errorStages.length > 0 ? errorStages[0] : null;
   const demoStage = demo.active && demo.stage ? demo.stage : null;
   const showDone = demo.done && !demo.active;
   const showStageErrors = !demo.error && errorStages.length > 0;
   const hasStatus = !!demoStage || showDone || !!demo.error || showStageErrors;
 
+  // Compact status summary shown inside the folded bar.
+  const miniStatus = demoStage
+    ? `演示中 · ${STAGE_LABELS[demoStage]}（${DEMO_STAGE_INDEX[demoStage]}/4）`
+    : showDone
+      ? '一键演示完成'
+      : demo.error
+        ? '演示中断'
+        : firstErrorStage
+          ? `${STAGE_LABELS[firstErrorStage]}失败`
+          : '';
+  const miniStatusError = !demoStage && !showDone && (!!demo.error || !!firstErrorStage);
+  const miniStatusTitle = demo.error
+    ? demo.error
+    : firstErrorStage
+      ? `${STAGE_LABELS[firstErrorStage]}失败：${stageErrors[firstErrorStage]}`
+      : undefined;
+
+  const generateTitle = visionChecking
+    ? '正在检查模型视觉能力，请稍候…'
+    : !promptOk
+      ? '请先输入零件描述'
+      : attachment
+        ? '按参考图与文字描述生成零件（Ctrl+Enter）'
+        : '调用 LLM 生成 build123d 脚本并导出 STL / STEP（Ctrl+Enter）';
+  const demoTitle = visionChecking
+    ? '正在检查模型视觉能力，请稍候…'
+    : '一键演示：生成模型与工程图 → 通过 QA 后确认是否验证产线回放 → 生成工序 → 运行仿真 → 生成报告';
+
+  const fileInput = onPickImageFile ? (
+    <input
+      ref={fileRef}
+      type="file"
+      className="composer-file-input"
+      accept={IMAGE_ACCEPT}
+      tabIndex={-1}
+      aria-hidden="true"
+      onChange={handleFileChange}
+    />
+  ) : null;
+
+  const toggleButton = onToggleCollapsed ? (
+    <button
+      type="button"
+      className="composer-toggle"
+      onClick={onToggleCollapsed}
+      aria-label={collapsed ? '展开输入区' : '收起输入区'}
+      aria-expanded={!collapsed}
+      aria-controls="composer-panel"
+      title={collapsed ? '展开输入区' : '收起输入区'}
+    >
+      {collapsed ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
+    </button>
+  ) : null;
+
+  // --- Folded: compact single-line bar ---------------------------------------
+  if (collapsed) {
+    return (
+      <div className="composer-wrap is-mini">
+        <div
+          className="composer composer-mini"
+          id="composer-panel"
+          role="group"
+          aria-label="任务输入（已收起）"
+        >
+          <div className="composer-mini-main">
+            {attachment ? (
+              <span
+                className={`composer-mini-thumb is-${attachment.status}`}
+                title={`${attachment.name} · ${VISION_STATUS_TEXT[attachment.status]}`}
+              >
+                <img src={attachment.dataUrl} alt="参考图" />
+              </span>
+            ) : null}
+            <span className="composer-mini-prompt" title={prompt}>
+              {prompt.trim() || '描述要生产的零件…'}
+            </span>
+            <span className="composer-mini-meta" title="工件数量与仿真种子">
+              工件 <b className="mono">{workpieces}</b> 件 · 种子 <b className="mono">{seed}</b>
+            </span>
+            {miniStatus ? (
+              <span
+                className={`composer-mini-status${miniStatusError ? ' is-error' : ''}`}
+                role="status"
+                title={miniStatusTitle}
+              >
+                {miniStatusError ? <IconAlert size={12} /> : null}
+                {miniStatus}
+              </span>
+            ) : null}
+            {imageError ? (
+              <span className="composer-mini-status is-error" role="alert" title={imageError}>
+                <IconAlert size={12} />
+                图片无效
+              </span>
+            ) : null}
+          </div>
+          <div className="composer-mini-actions">
+            {onPickImageFile ? (
+              <button
+                type="button"
+                className="composer-add-image composer-add-image-mini"
+                onClick={openFilePicker}
+                aria-label="上传参考图片"
+                title="上传参考图片（也可拖拽到窗口或 Ctrl+V 粘贴）"
+              >
+                <IconImagePlus size={15} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="c-step"
+              onClick={onGenerate}
+              disabled={anyBusy || !promptOk || visionChecking}
+              title={generateTitle}
+            >
+              {stageState.generate === 'running' ? (
+                <span className="spinner spinner-sm" />
+              ) : (
+                <IconCube size={14} />
+              )}
+              <span>生成模型</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-demo btn-demo-sm"
+              onClick={onDemo}
+              disabled={anyBusy || !promptOk || visionChecking}
+              title={demoTitle}
+            >
+              {demo.active ? <span className="spinner" /> : <IconBolt size={15} />}
+              <span>{demo.active ? '演示中…' : '一键演示'}</span>
+            </button>
+          </div>
+          {fileInput}
+          {toggleButton}
+        </div>
+      </div>
+    );
+  }
+
+  // --- Expanded: full composer ------------------------------------------------
+  const visionStatus = attachment ? attachment.status : null;
   return (
     <div className="composer-wrap">
-      <div className="composer" role="group" aria-label="任务输入">
+      <div className="composer" id="composer-panel" role="group" aria-label="任务输入">
+        {toggleButton}
+        {fileInput}
+
         <textarea
           id="prompt-input"
           ref={taRef}
@@ -162,13 +373,138 @@ export default function Composer({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
               e.preventDefault();
-              if (!anyBusy && promptOk) onGenerate();
+              if (!anyBusy && promptOk && !visionChecking) onGenerate();
             }
           }}
         />
 
+        {imageError ? (
+          <div className="image-error" role="alert">
+            <IconAlert size={13} />
+            <span>{imageError}</span>
+            {onDismissImageError ? (
+              <button
+                type="button"
+                className="image-error-close"
+                onClick={onDismissImageError}
+                aria-label="关闭图片提示"
+                title="关闭"
+              >
+                <IconX size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {attachment && visionStatus ? (
+          <div className={`image-attachment is-${visionStatus}`} aria-label="参考图片与视觉检查">
+            <div className="image-attach-main">
+              <span className="image-thumb">
+                <img src={attachment.dataUrl} alt="参考图片预览" />
+              </span>
+              <div className="image-meta">
+                <div className="image-name-row">
+                  <span className="image-name" title={attachment.name}>
+                    {attachment.name}
+                  </span>
+                  <span className="image-facts mono">
+                    {formatImageBytes(attachment.bytes)}
+                    {attachment.width && attachment.height
+                      ? ` · ${attachment.width}×${attachment.height}`
+                      : ''}
+                  </span>
+                </div>
+                <div className="image-status-row">
+                  <span
+                    className={`vision-chip is-${visionStatus}`}
+                    data-status={visionStatus}
+                    title={visionTooltip(attachment)}
+                  >
+                    {visionStatus === 'checking' || visionStatus === 'idle' ? (
+                      <span className="spinner spinner-sm" />
+                    ) : visionStatus === 'ok' ? (
+                      <IconCheck size={12} />
+                    ) : visionStatus === 'unsupported' ? (
+                      <IconAlert size={12} />
+                    ) : (
+                      <IconInfo size={12} />
+                    )}
+                    <span>{VISION_STATUS_TEXT[visionStatus]}</span>
+                  </span>
+                  <span
+                    className="image-mode-note"
+                    title={
+                      attachment.vision?.model
+                        ? `视觉检查模型：${attachment.vision.model}`
+                        : '尚未通过视觉能力检查'
+                    }
+                  >
+                    {attachment.vision?.model
+                      ? `模型 ${attachment.vision.model}${attachment.vision.mode ? ` · ${attachment.vision.mode}` : ''}`
+                      : '按图生成前需通过视觉检查'}
+                  </span>
+                </div>
+              </div>
+              <div className="image-attach-actions">
+                {onRecheckVision ? (
+                  <button
+                    type="button"
+                    className="icon-btn vision-recheck"
+                    onClick={onRecheckVision}
+                    disabled={visionChecking}
+                    aria-label="重新检查视觉能力"
+                    title="重新检查当前模型的视觉能力"
+                  >
+                    <IconRefresh size={14} />
+                  </button>
+                ) : null}
+                {onRemoveImage ? (
+                  <button
+                    type="button"
+                    className="icon-btn image-remove"
+                    onClick={onRemoveImage}
+                    aria-label="移除参考图片"
+                    title="移除参考图片"
+                  >
+                    <IconX size={14} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            {stripWarning ? (
+              <div className="image-warning" role="alert">
+                <IconAlert size={13} />
+                <span>{stripWarning}</span>
+                {canOpenSettings && onOpenModelSettings ? (
+                  <button
+                    type="button"
+                    className="image-settings-link"
+                    onClick={onOpenModelSettings}
+                    title="打开 设置 → 模型，配置支持视觉的模型"
+                  >
+                    去设置 → 模型
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="composer-bar">
           <div className="composer-left">
+            {onPickImageFile ? (
+              <button
+                type="button"
+                className="c-pill composer-add-image"
+                onClick={openFilePicker}
+                aria-label="上传参考图片"
+                title="上传参考图片（也可拖拽到窗口或 Ctrl+V 粘贴）"
+              >
+                <IconImagePlus size={14} />
+                <span>参考图</span>
+              </button>
+            ) : null}
+
             <div className="example-wrap" ref={exampleWrapRef}>
               <button
                 type="button"
@@ -263,12 +599,8 @@ export default function Composer({
               type="button"
               className="c-step"
               onClick={onGenerate}
-              disabled={anyBusy || !promptOk}
-              title={
-                !promptOk
-                  ? '请先输入零件描述'
-                  : '调用 LLM 生成 build123d 脚本并导出 STL / STEP（Ctrl+Enter）'
-              }
+              disabled={anyBusy || !promptOk || visionChecking}
+              title={generateTitle}
             >
               {stageState.generate === 'running' ? (
                 <span className="spinner spinner-sm" />
@@ -331,8 +663,8 @@ export default function Composer({
               type="button"
               className="btn btn-demo btn-demo-sm"
               onClick={onDemo}
-              disabled={anyBusy || !promptOk}
-              title="一键演示：生成模型与工程图 → 通过 QA 后确认是否验证产线回放 → 生成工序 → 运行仿真 → 生成报告"
+              disabled={anyBusy || !promptOk || visionChecking}
+              title={demoTitle}
             >
               {demo.active ? <span className="spinner" /> : <IconBolt size={15} />}
               <span>{demo.active ? '演示进行中…' : '一键演示'}</span>

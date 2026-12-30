@@ -2,6 +2,7 @@
 // window and exposes `window.chrome.webview`; the page draws its own title bar
 // inside `.topbar` and drives the native window through string messages:
 //   page -> host : 'win:minimize' | 'win:toggleMax' | 'win:close' | 'win:drag'
+//                  | 'win:fullscreen:enter' | 'win:fullscreen:exit'
 //   host -> page : 'win:state:max' | 'win:state:normal' | { type: 'win:state', maximized }
 // In a regular browser (Vite, packaged web build, QA) no host is present, so
 // `isDesktop` stays false and `.win-controls` is hidden via CSS.
@@ -17,6 +18,10 @@ export const WIN_MINIMIZE = 'win:minimize';
 export const WIN_TOGGLE_MAX = 'win:toggleMax';
 export const WIN_CLOSE = 'win:close';
 export const WIN_DRAG = 'win:drag';
+/** Scene fullscreen: launcher expands the borderless window to the full monitor bounds. */
+export const WIN_FULLSCREEN_ENTER = 'win:fullscreen:enter';
+/** Scene fullscreen off: launcher restores the previous window bounds. */
+export const WIN_FULLSCREEN_EXIT = 'win:fullscreen:exit';
 
 export const WIN_STATE_MAX = 'win:state:max';
 export const WIN_STATE_NORMAL = 'win:state:normal';
@@ -86,6 +91,10 @@ export interface DesktopWindowApi {
   minimize: () => void;
   toggleMax: () => void;
   close: () => void;
+  /** Ask the host to expand to full monitor bounds (desktop scene fullscreen). */
+  enterFullscreen: () => void;
+  /** Ask the host to restore the window bounds captured before fullscreen. */
+  exitFullscreen: () => void;
   /** Ask the host to start a native window drag (move / snap). */
   startDrag: () => void;
   /** `.topbar` onMouseDown handler: starts a drag from empty title bar space. */
@@ -142,6 +151,8 @@ export function useDesktopWindow(): DesktopWindowApi {
   const minimize = useCallback(() => send(WIN_MINIMIZE), [send]);
   const toggleMax = useCallback(() => send(WIN_TOGGLE_MAX), [send]);
   const close = useCallback(() => send(WIN_CLOSE), [send]);
+  const enterFullscreen = useCallback(() => send(WIN_FULLSCREEN_ENTER), [send]);
+  const exitFullscreen = useCallback(() => send(WIN_FULLSCREEN_EXIT), [send]);
   const startDrag = useCallback(() => send(WIN_DRAG), [send]);
 
   const handleTitlebarMouseDown = useCallback(
@@ -170,6 +181,8 @@ export function useDesktopWindow(): DesktopWindowApi {
     minimize,
     toggleMax,
     close,
+    enterFullscreen,
+    exitFullscreen,
     startDrag,
     handleTitlebarMouseDown,
     handleTitlebarDoubleClick,

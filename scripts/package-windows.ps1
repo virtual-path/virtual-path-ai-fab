@@ -168,6 +168,10 @@ $exe = Join-Path $stage 'Virtual Path AI-Fab.exe'
 if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
 # .NET Framework reads "<exe>.config" next to the executable (WinForms PerMonitorV2 DPI mode).
 Copy-Item $appConfig (Join-Path $stage 'Virtual Path AI-Fab.exe.config') -Force
+# Cross-platform web splash page hosted by WebView2 (falls back to an embedded copy if absent).
+$splashHtml = Join-Path $PSScriptRoot 'launcher\splash.html'
+Assert-Input $splashHtml 'WebView2 HTML splash page'
+Copy-Item $splashHtml (Join-Path $stage 'splash.html') -Force
 
 Write-Host "[7/8] Config template, README and CLI fallback"
 @'
@@ -191,9 +195,9 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 
 【怎么用】
 1. 把整个 VirtualPath-AIFab 文件夹解压到任意位置（不要在压缩包里直接双击）。
-2. 双击「Virtual Path AI-Fab.exe」——先弹出一个小型加载弹窗（类似设计软件的启动画面：品牌标、引擎状态、进度条），不需要浏览器，也不需要点任何“启动”按钮。
+2. 双击「Virtual Path AI-Fab.exe」——先显示一个小型墨蓝磨砂玻璃启动弹窗（WebView2 加载的 HTML 启动页：品牌标、一条状态文字、流光进度条、退出；不再有冗长提示），不需要浏览器，也不需要点任何“启动”按钮。
    若 Windows 提示“已保护你的电脑”，点“更多信息 → 仍要运行”。
-3. 加载弹窗会自动在后台启动仿真引擎、后端并预热 CAD 引擎（约 5–15 秒）；就绪后弹窗关闭，主窗口自动弹出。
+3. 启动弹窗在后台启动仿真引擎、后端并预热 CAD 引擎（约 5–15 秒）；就绪后同一窗口自动变为完整主界面。
 4. 在底部输入框里确认零件描述，点击「一键演示」，约 8–25 秒完成：生成模型 → 工艺路线 → 产线仿真回放 → 可行性报告。
    也可以单步点：生成模型 / 生成工序 / 运行仿真 / 生成报告；时间轴可暂停、拖拽、调倍速。
 5. 关闭应用窗口即停止所有本地服务并退出。
@@ -229,7 +233,9 @@ Virtual Path AI-Fab · Windows 便携版（解压即用，无需安装 Python / 
 方式 A：点击左下角「设置 → 模型」，填 Base URL / 模型名称 / API Key 并保存（只存在本机 data 目录的 SQLite，不会回显）。
 方式 B：把 config.env.example 复制为 config.env，填 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL 后重启本程序。
 支持任意 OpenAI 兼容端点：智谱 GLM、DeepSeek、OpenAI、Moonshot、通义千问、Ollama、vLLM 等。
-LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（后台默认 30 秒超时，桌面版 45 秒，含 MBD/工程图/PDF 导出）；失败最多重试 3 次，仍失败回退缓存脚本。若模型只返回思考内容（reasoning_content）而正文为空，下一次会自动提高 token 预算（最高 8192）再试，并在 AI 日志中记录。
+LLM 生成的 build123d 脚本会先过白名单检查，再在隔离子进程里执行（后台默认 60 秒超时，桌面版 90 秒，含 MBD/工程图/PDF 导出）；失败最多重试 3 次。**配置了模型但调用失败时会直接报“模型调用失败”并显示最近错误（可去设置检查 Key/额度/地址/模型），不再静默改用缓存零件**；只有离线缓存/未配置 LLM 且需求命中 6 个内置示例之一时才使用对应缓存。豆包/火山方舟模型自动关闭思考模式（thinking disabled，更稳更快）；若几何触发 DFM/QA 门禁，会把错误回喂模型重试修正。
+- 外观与显示：设置 → 外观可切换浅色/深色主题、3D 渲染质量（流畅/标准/高/极致）、显示轮廓边线、自动旋转、网格地面、减少动效；3D 零件预览为金属 PBR 影棚效果，产线场景同样支持双主题。
+- 图片生成：输入区可上传/拖拽/粘贴参考图，生成前自动检查当前模型是否支持视觉（`POST /api/vision/check`）；支持才允许带图生成，不支持/缓存模式会明确阻止并提示原因。
 
 【常见问题】
 - 加载弹窗一直停留：查看 data\logs\backend.log 或 launcher.log；点「重试」；首次运行杀毒软件扫描可能多等几秒。

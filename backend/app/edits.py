@@ -817,6 +817,13 @@ def _finish_edit(
     retries = retries_raw if isinstance(retries_raw, int) and not isinstance(retries_raw, bool) else 0
     source = gen.get("source") if isinstance(gen.get("source"), str) and gen.get("source") else "fallback"
     model = gen.get("model") if isinstance(gen.get("model"), str) else None
+    # The reference image is historical provenance of the original generation: edits keep
+    # `input_image_url` / `input_image` from the previous generate payload and never touch
+    # `final/input.png` (publishing only copies part/drawing artifacts and leaves it alone).
+    previous_image_url = gen.get("input_image_url")
+    input_image_url = previous_image_url if isinstance(previous_image_url, str) and previous_image_url.strip() else None
+    previous_image_meta = gen.get("input_image")
+    input_image = dict(previous_image_meta) if isinstance(previous_image_meta, dict) else None
     payload = _build_response(
         prompt=prompt,
         task_id=task_id,
@@ -830,6 +837,8 @@ def _finish_edit(
         revision=revision,
         edit_history=history,
         edit=entry,
+        input_image_url=input_image_url,
+        input_image=input_image,
     )
     save_task_stage(settings.db_path, task_id, "generate", payload, "generated")
     clear_task_stages(settings.db_path, task_id, ("process", "simulate"))

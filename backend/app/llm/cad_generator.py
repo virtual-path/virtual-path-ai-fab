@@ -4,23 +4,46 @@ Loop (1 initial attempt + up to LLM_MAX_RETRIES corrective retries):
   LLM call -> extract Python block -> static check + sandboxed run
   success -> return script + params + STL/STEP URLs
   failure -> append traceback to the conversation and ask for a fix
-All attempts fail (or no LLM is configured / LLM_MODE=cache) -> cached
-fallback script matched by keywords in the prompt.
+
+No silent substitution:
+- When the LLM was actually attempted (mode auto with a configured LLM, or mode live)
+  and no attempt produced a usable part, the run raises a clear Chinese model-failure
+  RuntimeError (the last error + actionable hints) — it NEVER falls back to a cached
+  script. Definitive config/auth/endpoint errors (not configured, HTTP 401/403/404)
+  fail fast after the first attempt.
+- Only when the LLM was not attempted (LLM_MODE=cache, or auto with an incomplete LLM
+  configuration) is the cached fallback allowed, and only when the prompt keyword-matches
+  one of the six built-in example parts (`match_fallback_with_score` score > 0). An
+  unmatched prompt raises instead of silently producing the default flange.
+- Image runs (`image=...`) never use the cached fallback either.
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import fields as dataclass_fields, is_dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 from app.cad import fallbacks
 from app.cad.runner import CadRunResult, run_cad_script
 from app.cad.static_check import ScriptRejected, check_script
 from app.config import Settings
 from app.diagnostics import GenerationTrace, completion_endpoint, runtime_snapshot
-from app.llm.client import LLMError, chat_completion, load_llm_config, stream_chat_completion
+from app.image_input import (
+    image_meta,
+    publish_reference_image,
+    remove_reference_image,
+    save_diagnostics_image,
+)
+from app.llm.client import (
+    LLMError,
+    chat_completion,
+    load_llm_config,
+    should_disable_thinking,
+    stream_chat_completion,
+)
 from app.materials import estimate_mass_kg, resolve_material
 from app.storage import add_attempt
 
@@ -235,9 +258,184 @@ def extract_code(text: str) -> str:
 
 
 def _fix_message(error: str, script: str) -> str:
-    return (
+    message = (
         "The script failed. Fix it and return the COMPLETE corrected script in one ```python block.\n\n"
         f"Failure:\n{error[-2500:]}\n\n"
+        f"Previous script:\n```python\n{script[:6000]}\n```\n\n"
+        "Keep the same rules: imports only build123d/math, literal PARAMS dict, build_part() and part = build_part().\n"
+        "Do not drop PARAMS[\"material\"] or PARAMS[\"assumptions\"]: keep the material name from the user message and "
+        "keep the assumptions list accurate (short Chinese sentences; update it if you change any dimension, and "
+        "never silently invent key dimensions).\n"
+        "Top pitfalls: do not pass `centered=` (CadQuery only; use align=(Align.CENTER, Align.CENTER, Align.MIN)); "
+        "allowed imports are ONLY build123d and math; define PARAMS and build_part() and assign part = build_part(); "
+        "keep fillet/chamfer edge selections simple or skip them."
+    )
+    lowered = (error or "").lower()
+    if "syntaxerror" in lowered or "unterminated" in lowered:
+        message += (
+            " The reply looks truncated (SyntaxError / unterminated string or fence): keep the script concise "
+            "(≤ 200 lines), avoid huge PARAMS arrays or long comments, and return the COMPLETE script in one "
+            "```python block so it fits within max tokens."
+        )
+    return message
+
+
+# --------------------------------------------------------------------------- drawing/DFM QA-gate feedback
+
+_QA_GATE_ERROR_PREFIX = "CAD 已生成但工程图 QA 门禁未通过："
+_QA_GATE_ERROR_MAX_CHARS = 800
+_QA_FIX_DETAIL_MAX_CHARS = 1800
+_QA_FIX_GUIDANCE = (
+    "Guidance: avoid overlapping holes or holes too close to each other/edges (ligaments must be positive and "
+    "≥0.5 mm; keep ≥2×max diameter spacing where possible), respect wall thickness, keep PARAMS/assumptions "
+    "accurate, ≤200 lines."
+)
+
+
+def _qa_gate_blocked(run: CadRunResult) -> bool:
+    """True when the CAD solid built but the drawing/DFM QA gate blocked publishing.
+
+    Legacy/mocked runs without a `drawing_qa` dict (None) are never blocked, and
+    passing / warnings-only QA results (`publishable: True`) are never blocked.
+    """
+    qa = getattr(run, "drawing_qa", None)
+    if not isinstance(qa, dict) or not qa:
+        return False
+    if qa.get("publishable") is False:
+        return True
+    gate = qa.get("gate")
+    if isinstance(gate, dict) and gate.get("publishable") is False:
+        return True
+    status = qa.get("status")
+    drawing_error = getattr(run, "drawing_error", None)
+    if (
+        isinstance(status, str)
+        and status.strip().lower() == "failed"
+        and isinstance(drawing_error, str)
+        and drawing_error.strip()
+    ):
+        return True
+    return False
+
+
+_QA_RETRYABLE_MARKERS = (
+    "DFM-SEVERITY",
+    "HOLE_SPACING",
+    "HOLE_EDGE_DISTANCE",
+    "DEEP_HOLE",
+    "SLENDERNESS",
+    "THIN_WALL",
+    "TOLERANCE_CAPABILITY",
+)
+
+
+def _qa_gate_retryable(run: CadRunResult) -> bool:
+    """True when a QA-blocked run is likely caused by geometry the LLM can repair (DFM/geometric).
+
+    Annotation/template failures (e.g. THICKNESS-DIM, title block, missing callouts) are fixed by
+    the drawing engine, not by regenerating geometry, so they must not burn LLM retries.
+    """
+    if not _qa_gate_blocked(run):
+        return False
+    qa = getattr(run, "drawing_qa", None)
+    if not isinstance(qa, dict):
+        return False
+    texts: list[str] = []
+    raw_errors = qa.get("errors")
+    if isinstance(raw_errors, list):
+        texts.extend(str(item) for item in raw_errors)
+    gate = qa.get("gate")
+    if isinstance(gate, dict) and isinstance(gate.get("blocked_reasons"), list):
+        texts.extend(str(item) for item in gate["blocked_reasons"])
+    checks = qa.get("checks")
+    if isinstance(checks, list):
+        for check in checks:
+            if isinstance(check, dict) and str(check.get("status") or "").lower() == "fail":
+                texts.append(f"{check.get('id') or ''}: {check.get('detail') or ''}")
+    dfm = qa.get("dfm")
+    dfm_items: list[Any] = []
+    if isinstance(dfm, dict) and isinstance(dfm.get("items"), list):
+        dfm_items = dfm["items"]
+    elif isinstance(dfm, list):
+        dfm_items = dfm
+    for item in dfm_items:
+        if not isinstance(item, dict):
+            continue
+        severity = str(item.get("severity") or "").strip().lower()
+        if severity in ("error", "fail", "failed", "critical"):
+            texts.append(f"{item.get('rule_id') or ''}: {item.get('message') or item.get('title') or ''}")
+    joined = "\n".join(texts)
+    return any(marker in joined for marker in _QA_RETRYABLE_MARKERS)
+
+
+def _qa_failure_details(run: CadRunResult, *, limit: int = _QA_GATE_ERROR_MAX_CHARS) -> str:
+    """Joined QA / DFM failure lines for retry feedback (deduplicated, truncated to `limit` chars)."""
+    parts: list[str] = []
+
+    def add(text: Any) -> None:
+        cleaned = " ".join(str(text or "").split())
+        if cleaned and cleaned not in parts:
+            parts.append(cleaned)
+
+    qa = getattr(run, "drawing_qa", None)
+    if isinstance(qa, dict):
+        raw_errors = qa.get("errors")
+        if isinstance(raw_errors, list):
+            for item in raw_errors:
+                add(item)
+        gate = qa.get("gate")
+        if isinstance(gate, dict) and isinstance(gate.get("blocked_reasons"), list):
+            for item in gate["blocked_reasons"]:
+                add(item)
+        dfm = qa.get("dfm")
+        if isinstance(dfm, dict) and isinstance(dfm.get("items"), list):
+            dfm_items = dfm["items"]
+        elif isinstance(dfm, list):
+            dfm_items = dfm
+        else:
+            dfm_items = []
+        for item in dfm_items:
+            if not isinstance(item, dict):
+                continue
+            severity = str(item.get("severity") or "").strip().lower()
+            if severity not in ("error", "fail", "failed", "critical"):
+                continue
+            rule = str(item.get("rule_id") or "").strip()
+            message = str(item.get("message") or item.get("title") or "").strip()
+            if rule and message:
+                add(f"{rule}: {message}")
+            else:
+                add(message or rule)
+    if not parts:
+        drawing_error = getattr(run, "drawing_error", None)
+        if isinstance(drawing_error, str) and drawing_error.strip():
+            add(drawing_error)
+    joined = "\n".join(parts)
+    if len(joined) > limit:
+        joined = joined[: max(0, limit - 1)].rstrip() + "…"
+    return joined
+
+
+def _qa_gate_error(run: CadRunResult) -> str:
+    """Attempt error text: prefix + first QA/DFM errors (whole string <= 800 chars)."""
+    budget = max(0, _QA_GATE_ERROR_MAX_CHARS - len(_QA_GATE_ERROR_PREFIX))
+    detail = _qa_failure_details(run, limit=budget) or "工程图 QA 门禁未通过（无详细原因）"
+    text = _QA_GATE_ERROR_PREFIX + detail
+    if len(text) > _QA_GATE_ERROR_MAX_CHARS:
+        text = text[: _QA_GATE_ERROR_MAX_CHARS - 1].rstrip() + "…"
+    return text
+
+
+def _qa_fix_message(qa_detail: str, script: str) -> str:
+    """Retry user message feeding drawing/DFM QA failures back to the model."""
+    detail = (qa_detail or "").strip() or "工程图 QA 门禁未通过（无详细原因）"
+    if len(detail) > _QA_FIX_DETAIL_MAX_CHARS:
+        detail = detail[: _QA_FIX_DETAIL_MAX_CHARS - 1].rstrip() + "…"
+    return (
+        "The CAD script built a valid solid, but it failed the automatic drawing/DFM QA gate. "
+        "Fix the geometry and return the COMPLETE corrected script in one ```python block so the QA gate passes.\n\n"
+        f"QA/DFM failures:\n{detail}\n\n"
+        f"{_QA_FIX_GUIDANCE}\n\n"
         f"Previous script:\n```python\n{script[:6000]}\n```\n\n"
         "Keep the same rules: imports only build123d/math, literal PARAMS dict, build_part() and part = build_part().\n"
         "Do not drop PARAMS[\"material\"] or PARAMS[\"assumptions\"]: keep the material name from the user message and "
@@ -283,6 +481,103 @@ def _material_prompt_line(material: dict[str, Any]) -> str:
 
 def _design_request(prompt: str, material: dict[str, Any]) -> str:
     return f"Design this part as a build123d script:\n{prompt}\n\n{_material_prompt_line(material)}"
+
+
+_IMAGE_DESIGN_INSTRUCTION = (
+    "The user supplied a reference photo/drawing of the part. Infer geometry, features, material and "
+    "approximate dimensions from the image; if dimensions are not stated/legible, choose manufacturable "
+    "values and list every assumption in PARAMS[\"assumptions\"]; honor the user's text prompt as well. "
+    "If the text prompt and the image disagree on an explicit dimension, follow the number stated in the "
+    "text prompt and record the difference in PARAMS[\"assumptions\"]."
+)
+
+
+def _image_design_request(prompt: str, material: dict[str, Any]) -> str:
+    """Text part of the multimodal design request (same rules as `_design_request` plus image guidance)."""
+    return (
+        "Design this part as a build123d script from the user's text request and the attached reference image.\n"
+        f"{prompt}\n\n"
+        f"{_IMAGE_DESIGN_INSTRUCTION}\n\n"
+        f"{_material_prompt_line(material)}"
+    )
+
+
+def _image_user_message(prompt: str, material: dict[str, Any], image: dict[str, Any]) -> dict[str, Any]:
+    """OpenAI-compatible multimodal user message: text prompt + reference image data URL."""
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": _image_design_request(prompt, material)},
+            {"type": "image_url", "image_url": {"url": image["data_url"]}},
+        ],
+    }
+
+
+# --------------------------------------------------------------------------- trace snapshot sanitising
+
+_DATA_URL_RE = re.compile(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+
+
+def _image_placeholder(image: dict[str, Any] | None = None, data_url: str | None = None) -> str:
+    """Compact placeholder such as `<image:image/png, 12.3 KB>` — never the base64 payload."""
+    mime = "image/png"
+    size_bytes: int | None = None
+    if isinstance(image, dict) and isinstance(image.get("bytes"), (bytes, bytearray)):
+        size_bytes = len(image["bytes"])
+        if isinstance(image.get("mime"), str) and image["mime"]:
+            mime = image["mime"]
+    if size_bytes is None and isinstance(data_url, str):
+        match = re.match(r"data:([^;,]+);base64,(.*)$", data_url, re.DOTALL)
+        if match:
+            mime = match.group(1)
+            payload = re.sub(r"\s+", "", match.group(2))
+            size_bytes = max(0, (len(payload) * 3) // 4 - payload.count("="))
+    if size_bytes is None:
+        return f"<image:{mime}>"
+    return f"<image:{mime}, {size_bytes / 1024.0:.1f} KB>"
+
+
+def _sanitize_content_for_trace(content: Any, image: dict[str, Any] | None = None) -> Any:
+    """Strip inline base64 image data URLs from chat message content before it reaches the trace."""
+    if isinstance(content, str):
+        return _DATA_URL_RE.sub(lambda match: _image_placeholder(image, match.group(0)), content)
+    if isinstance(content, list):
+        parts: list[Any] = []
+        for part in content:
+            if not isinstance(part, dict):
+                parts.append(part if isinstance(part, str) else str(part))
+                continue
+            if str(part.get("type") or "") == "image_url":
+                image_url = part.get("image_url")
+                url = image_url.get("url") if isinstance(image_url, dict) else image_url
+                placeholder = _image_placeholder(image, url if isinstance(url, str) else None)
+                parts.append({"type": "image_url", "image_url": {"url": placeholder}})
+                continue
+            copied = dict(part)
+            text = copied.get("text")
+            if isinstance(text, str):
+                copied["text"] = _sanitize_content_for_trace(text, image)
+            parts.append(copied)
+        return parts
+    if content is None:
+        return ""
+    return _sanitize_content_for_trace(str(content), image)
+
+
+def _snapshot_messages(history: list[dict[str, Any]], image: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """JSON-safe, base64-free copy of the conversation for `llm_request` trace events."""
+    return [
+        {"role": str(item.get("role", "")), "content": _sanitize_content_for_trace(item.get("content", ""), image)}
+        for item in history
+    ]
+
+
+def _snapshot_chars(messages_snapshot: list[dict[str, Any]]) -> int:
+    total = 0
+    for item in messages_snapshot:
+        content = item.get("content")
+        total += len(content) if isinstance(content, str) else len(json.dumps(content, ensure_ascii=False))
+    return total
 
 
 _QA_WARNINGS_CAP = 6
@@ -458,6 +753,8 @@ def _build_response(
     revision: str = "A",
     edit_history: list[dict[str, Any]] | None = None,
     edit: dict[str, Any] | None = None,
+    input_image_url: str | None = None,
+    input_image: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     params = dict(run.params) if isinstance(run.params, dict) else {}
     if not isinstance(params.get("material"), str) or not params.get("material", "").strip():
@@ -504,6 +801,8 @@ def _build_response(
         "attempts": attempts,
         "material": dict(material),
         "assumptions": assumptions,
+        "input_image_url": input_image_url if isinstance(input_image_url, str) and input_image_url else None,
+        "input_image": dict(input_image) if isinstance(input_image, dict) else None,
     }
 
 
@@ -551,6 +850,50 @@ def _is_reasoning_only_error(message: str) -> bool:
     """True for the 'empty content — only reasoning_content was returned' LLM failure."""
     lowered = (message or "").lower()
     return "only reasoning_content" in lowered or ("empty content" in lowered and "reasoning" in lowered)
+
+
+_FAIL_FAST_HTTP_RE = re.compile(r"llm http (401|403|404)\b", re.IGNORECASE)
+
+
+def _is_fail_fast_llm_error(message: str) -> bool:
+    """True for definitive config/auth/endpoint errors that must not be retried identically.
+
+    - `LLM is not configured (base_url/model missing)`
+    - `LLM HTTP 401` / `LLM HTTP 403` (bad key, no permission, quota/billing auth)
+    - `LLM HTTP 404` (wrong base_url/endpoint or unknown model name)
+
+    Every other failure (429, 5xx, timeout, network, response shape, script/worker errors)
+    keeps the existing retry loop with traceback feedback.
+    """
+    lowered = (message or "").lower()
+    if "llm is not configured" in lowered or "base_url/model missing" in lowered:
+        return True
+    return bool(_FAIL_FAST_HTTP_RE.search(lowered))
+
+
+def _last_attempt_error(attempts_view: list[dict[str, Any]]) -> str:
+    """Last non-empty attempt error, first ~600 chars (for the user-facing failure message)."""
+    for item in reversed(attempts_view):
+        error = item.get("error")
+        if isinstance(error, str) and error.strip():
+            text = error.strip()
+            prefix = "LLM call failed: "
+            if text.startswith(prefix):
+                text = text[len(prefix):].strip() or text
+            return text if len(text) <= 600 else text[:600].rstrip() + "…"
+    return "未知错误"
+
+
+def _fail_llm_generation(model: str | None, attempts_view: list[dict[str, Any]]) -> NoReturn:
+    """Policy A: the model was attempted and failed — report it, never run a cached fallback."""
+    model_label = model.strip() if isinstance(model, str) and model.strip() else "未配置"
+    count = len(attempts_view)
+    last_error = _last_attempt_error(attempts_view)
+    raise RuntimeError(
+        f"模型调用失败，未生成模型：当前模型 {model_label} 无法完成本次生成（已尝试 {count} 次）。"
+        "请检查「设置 → 模型」中的 API Key、余额/配额、Base URL、模型名称与网络，或更换支持所需能力的模型。\n"
+        f"最近错误：{last_error}"
+    )
 
 
 def _cad_run_fields(
@@ -624,6 +967,8 @@ def _trace_run_done(trace: GenerationTrace | None, task_id: str, response: dict[
         mbd_url=response.get("mbd_url") or (getattr(run, "mbd_url", None) if run is not None else None),
         script_chars=len(response.get("script") or "") if isinstance(response.get("script"), str) else 0,
         params=response.get("params"),
+        input_image_url=response.get("input_image_url"),
+        input_image=response.get("input_image"),
     )
 
 
@@ -658,6 +1003,7 @@ def generate_cad(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     material: str | None = None,
     trace: GenerationTrace | None = None,
+    image: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Generate (or fall back to) a build123d script for `prompt` and publish its STL/STEP.
 
@@ -671,20 +1017,96 @@ def generate_cad(
 
     `trace` is an optional diagnostics recorder; when given, the generation process
     (LLM requests/replies/stream deltas, validation, CAD worker output, retries,
-    fallback) is recorded without changing events or the return value.
+    fallback) is recorded without changing events or the return value. Inline base64
+    image data URLs are replaced by a compact `<image:image/png, N KB>` placeholder in
+    `llm_request` snapshots so traces/diagnostics never embed image bytes.
+
+    `image` is an optional prepared reference image (``prepare_image()`` dict). When
+    given, the initial user message becomes an OpenAI-style multimodal content list
+    (text + `image_url` data URL), retries keep the original multimodal content list,
+    the canonical PNG is published to ``files/<task_id>/final/input.png`` on success and
+    the response carries ``input_image_url`` + ``input_image`` metadata. An image run
+    NEVER falls back to the cached text fallback: if every LLM attempt fails it raises
+    ``RuntimeError`` (the reference PNG is kept only under ``data/diagnostics/<task_id>``).
+    Text-only runs behave exactly as before and remove a stale ``final/input.png``.
+
+    Cached fallback (text-only runs) is only considered when the LLM was NOT attempted
+    (explicit cache mode, or auto mode with an incomplete LLM configuration) and is
+    keyword-matched against the six built-in example parts. When no keyword matches
+    (`match_fallback_with_score` score 0), the default flange is NOT substituted: a failed
+    fallback attempt is recorded and the run raises ``RuntimeError`` with a Chinese
+    explanation instead. When the LLM WAS attempted and every attempt failed (any reason),
+    no cached fallback runs at all: a Chinese model-failure ``RuntimeError`` (last error +
+    hints) is raised, with fail-fast on definitive config/auth/endpoint errors
+    (not configured, HTTP 401/403/404).
+
+    Drawing/DFM QA-gate feedback retry: when a generated script builds a valid solid but
+    the drawing QA gate blocked publishing (``run.drawing_qa["publishable"] is False``)
+    and retries remain, that attempt is recorded as failed with the QA/DFM errors and the
+    next LLM attempt receives a QA-fix user message (previous script + guidance). On the
+    last attempt the blocked result is still returned gracefully so the user can see the
+    part and edit it.
     """
     if trace is not None:
         try:
             trace.add_secret(getattr(settings, "llm_api_key", "") or "")
-            trace.record("run_start", prompt=prompt, material_requested=material, **runtime_snapshot(settings))
+            trace.record(
+                "run_start",
+                prompt=prompt,
+                material_requested=material,
+                input_image=image_meta(image),
+                **runtime_snapshot(settings),
+            )
         except Exception:
             pass
     try:
-        return _generate_cad_impl(prompt, task_id, settings, on_event, material, trace)
+        return _generate_cad_impl(prompt, task_id, settings, on_event, material, trace, image)
     except Exception as exc:
         if trace is not None:
             trace.record("run_error", error=str(exc) or type(exc).__name__, error_type=type(exc).__name__)
         raise
+
+
+def _validate_prepared_image(image: Any) -> dict[str, Any] | None:
+    """Accept None or a prepared image dict from `prepare_image()`; reject anything else."""
+    if image is None:
+        return None
+    if not isinstance(image, dict):
+        raise ValueError("image must be a prepared image dict from prepare_image()")
+    data_url = image.get("data_url")
+    png = image.get("bytes")
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
+        raise ValueError("image.data_url must be a base64 image data URL from prepare_image()")
+    if not isinstance(png, (bytes, bytearray)) or not png:
+        raise ValueError("image.bytes must contain the processed PNG bytes from prepare_image()")
+    return image
+
+
+def _fail_image_generation(
+    settings: Settings,
+    task_id: str,
+    image: dict[str, Any],
+    attempts_view: list[dict[str, Any]],
+    use_llm: bool,
+) -> NoReturn:
+    """Image runs never use the cached text fallback: keep diagnostics copy and raise clearly."""
+    try:
+        save_diagnostics_image(settings, task_id, image)
+    except Exception:
+        pass
+    if not use_llm:
+        raise RuntimeError(
+            "按图片生成失败：LLM 不可用（未配置或当前为离线缓存模式），无法根据图片生成；未使用离线缓存兜底"
+        )
+    count = len(attempts_view)
+    last_error = ""
+    for item in reversed(attempts_view):
+        error = item.get("error")
+        if isinstance(error, str) and error.strip():
+            last_error = " ".join(error.split())[:300]
+            break
+    suffix = f"（共 {count} 次尝试，末次错误：{last_error}）" if last_error else f"（共 {count} 次尝试）"
+    raise RuntimeError(f"按图片生成失败：LLM 多次尝试未能生成可用脚本{suffix}；未使用离线缓存兜底")
 
 
 def _generate_cad_impl(
@@ -694,8 +1116,11 @@ def _generate_cad_impl(
     on_event: Callable[[dict[str, Any]], None] | None,
     material: str | None,
     trace: GenerationTrace | None,
+    image: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     db_path: Path = settings.db_path
+    image = _validate_prepared_image(image)
+    img_meta = image_meta(image) if image is not None else None
     emit = _make_emit(on_event)
     resolved_material = resolve_material(material, prompt)
 
@@ -704,10 +1129,17 @@ def _generate_cad_impl(
     cfg = load_llm_config(settings, db_path)
     if trace is not None:
         trace.add_secret(cfg.api_key)
+    # Ark/Doubao thinking suppression is decided from the endpoint/model once per run; it is
+    # recorded in every `llm_request` trace event so diagnostics explain the effective flag.
+    thinking_disabled = should_disable_thinking(cfg)
     attempts_view: list[dict[str, Any]] = []
-    history: list[dict[str, str]] = [
+    history: list[dict[str, Any]] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _design_request(prompt, resolved_material)},
+        (
+            _image_user_message(prompt, resolved_material, image)
+            if image is not None
+            else {"role": "user", "content": _design_request(prompt, resolved_material)}
+        ),
     ]
     # cache never calls the LLM; live always tries (missing config fails each attempt);
     # auto calls only when base URL + model (+ key for remote endpoints) are configured.
@@ -727,6 +1159,7 @@ def _generate_cad_impl(
             script: str | None = None
             raw_content: str | None = None
             error: str | None = None
+            fail_fast = False
             _emit_stage(emit, "llm", "start", attempt=attempt_no, trace=trace)
             llm_started = time.monotonic()
             streamed = emit is not None
@@ -734,19 +1167,18 @@ def _generate_cad_impl(
             first_token_ms: int | None = None
             partial_chunks: list[str] = []
             if trace is not None:
-                messages_snapshot = [
-                    {"role": str(item.get("role", "")), "content": str(item.get("content", ""))}
-                    for item in history
-                ]
+                messages_snapshot = _snapshot_messages(history, image)
                 trace.record(
                     "llm_request",
                     attempt_no=attempt_no,
                     model=cfg.model,
                     endpoint=completion_endpoint(cfg.base_url),
                     messages=messages_snapshot,
-                    message_chars=sum(len(item["content"]) for item in messages_snapshot),
+                    message_chars=_snapshot_chars(messages_snapshot),
                     stream=streamed,
                     max_tokens=attempt_max_tokens,
+                    thinking="disabled" if thinking_disabled else "default",
+                    thinking_disabled=thinking_disabled,
                 )
 
             def _on_delta(chunk: str, _attempt: int = attempt_no) -> None:
@@ -825,6 +1257,8 @@ def _generate_cad_impl(
                 )
             except LLMError as exc:
                 error = f"LLM call failed: {exc}"
+                # Definitive config/auth/endpoint errors: do not retry identical requests.
+                fail_fast = _is_fail_fast_llm_error(str(exc))
                 llm_duration_ms = int((time.monotonic() - llm_started) * 1000)
                 if trace is not None:
                     partial = "".join(partial_chunks)
@@ -942,6 +1376,44 @@ def _generate_cad_impl(
 
                 duration_ms = int((time.monotonic() - started) * 1000)
                 if run is not None and run.ok:
+                    if _qa_gate_retryable(run) and attempt_no < max_attempts:
+                        # The CAD solid built, but the automatic drawing/DFM QA gate blocked publishing
+                        # because of a geometry/DFM defect the model can repair. Feed those failures
+                        # back and use the remaining retries instead of returning a blocked result.
+                        error = _qa_gate_error(run)
+                        attempts_view.append(
+                            {"attempt_no": attempt_no, "source": "llm", "ok": False, "error": error, "duration_ms": duration_ms}
+                        )
+                        add_attempt(
+                            db_path, task_id, kind="cad", attempt_no=attempt_no, source="llm",
+                            script=script, error=error, ok=False, duration_ms=duration_ms,
+                        )
+                        _emit_attempt(emit, attempt_no=attempt_no, source="llm", ok=False, error=error, duration_ms=duration_ms)
+                        if raw_content is not None:
+                            feedback = _qa_fix_message(
+                                _qa_failure_details(run, limit=_QA_FIX_DETAIL_MAX_CHARS), script
+                            )
+                            history = history + [
+                                {"role": "assistant", "content": raw_content[:8000]},
+                                {"role": "user", "content": feedback},
+                            ]
+                        else:
+                            # No raw LLM reply captured: fall back to the traceback-style fix message.
+                            feedback = _fix_message(error, script)
+                            history = history + [{"role": "user", "content": feedback}]
+                        if trace is not None:
+                            trace.record(
+                                "retry_feedback",
+                                attempt_no=attempt_no,
+                                message=feedback,
+                                history_len=len(history),
+                                next_attempt=attempt_no + 1,
+                                reason="qa_gate_blocked",
+                            )
+                        continue
+                    # Final success path: QA gate passed / warnings-only / legacy no-QA, OR the QA gate
+                    # blocked on the last attempt — then we still return the blocked result gracefully
+                    # (source llm, drawing_qa publishable False, drawing_error, mbd_url, no drawing URLs).
                     add_attempt(
                         db_path, task_id, kind="cad", attempt_no=attempt_no, source="llm",
                         script=script, error=None, ok=True, duration_ms=duration_ms,
@@ -950,10 +1422,21 @@ def _generate_cad_impl(
                         {"attempt_no": attempt_no, "source": "llm", "ok": True, "error": None, "duration_ms": duration_ms}
                     )
                     _emit_attempt(emit, attempt_no=attempt_no, source="llm", ok=True, error=None, duration_ms=duration_ms)
+                    if image is not None:
+                        # Publish the canonical reference PNG atomically next to the CAD artifacts.
+                        input_image_url = publish_reference_image(settings, task_id, image)
+                        input_image = img_meta if input_image_url else None
+                    else:
+                        # A text-only (re)generation of a task must not keep an older reference image.
+                        remove_reference_image(settings, task_id)
+                        input_image_url = None
+                        input_image = None
                     response = _build_response(
                         prompt=prompt, task_id=task_id, script=script, run=run,
                         retries=attempt_no - 1, source="llm", model=called_model, attempts=attempts_view,
                         material=resolved_material,
+                        input_image_url=input_image_url,
+                        input_image=input_image,
                     )
                     _trace_run_done(trace, task_id, response, run)
                     return response
@@ -970,6 +1453,10 @@ def _generate_cad_impl(
                 {"attempt_no": attempt_no, "source": "llm", "ok": False, "error": error, "duration_ms": duration_ms}
             )
             _emit_attempt(emit, attempt_no=attempt_no, source="llm", ok=False, error=error, duration_ms=duration_ms)
+
+            if fail_fast:
+                # 401/403/404/not-configured: retrying the same request cannot help.
+                break
 
             if attempt_no < max_attempts:
                 if raw_content is not None and script is not None:
@@ -1011,13 +1498,69 @@ def _generate_cad_impl(
                             next_attempt=attempt_no + 1,
                         )
 
-    # ---- cached fallback ----------------------------------------------------
+    # ---- image runs never fall back to the cached text scripts --------------
+    if image is not None:
+        _fail_image_generation(settings, task_id, image, attempts_view, use_llm)
+
+    # ---- LLM attempted and failed: report the model problem, never a fallback part ----
+    if use_llm:
+        _fail_llm_generation(cfg.model, attempts_view)
+
+    # ---- cached fallback (LLM not attempted; score-matched examples only) ---
     fallback_started = time.monotonic()
     _emit_stage(emit, "fallback", "start", trace=trace)
-    case = fallbacks.match_fallback(prompt)
+    attempt_no = len(attempts_view) + 1
+    case, match_score = fallbacks.match_fallback_with_score(prompt)
+    if case is None or match_score <= 0:
+        # No cached example matches this prompt: never silently substitute the default flange.
+        message = fallbacks.FALLBACK_UNMATCHED_MESSAGE
+        fallback_duration_ms = int((time.monotonic() - fallback_started) * 1000)
+        if trace is not None:
+            trace.record(
+                "fallback",
+                attempt_no=attempt_no,
+                case_id=None,
+                case_title=None,
+                matched_score=0,
+                script_chars=0,
+                script=None,
+                ok=False,
+                duration_ms=fallback_duration_ms,
+                error=message,
+                params=None,
+                metrics=None,
+                worker_exit_code=None,
+                stdout="",
+                stderr="",
+            )
+        _emit_stage(
+            emit,
+            "fallback",
+            "error",
+            trace=trace,
+            duration_ms=fallback_duration_ms,
+            triangles=None,
+            error=message,
+        )
+        add_attempt(
+            db_path, task_id, kind="cad", attempt_no=attempt_no, source="fallback",
+            script=None, error=message, ok=False, duration_ms=fallback_duration_ms,
+        )
+        attempts_view.append(
+            {"attempt_no": attempt_no, "source": "fallback", "ok": False,
+             "error": message, "duration_ms": fallback_duration_ms}
+        )
+        _emit_attempt(
+            emit,
+            attempt_no=attempt_no,
+            source="fallback",
+            ok=False,
+            error=message,
+            duration_ms=fallback_duration_ms,
+        )
+        raise RuntimeError(message)
     run = run_cad_script(case.script, task_id, "fb", settings, material=resolved_material)
     fallback_duration_ms = int((time.monotonic() - fallback_started) * 1000)
-    attempt_no = len(attempts_view) + 1
     if trace is not None:
         trace.record(
             "cad_run",
@@ -1034,6 +1577,7 @@ def _generate_cad_impl(
             attempt_no=attempt_no,
             case_id=getattr(case, "id", None),
             case_title=getattr(case, "title", None),
+            matched_score=match_score,
             script_chars=len(case.script or ""),
             script=case.script,
             ok=bool(run.ok),
@@ -1080,10 +1624,14 @@ def _generate_cad_impl(
     # `retries` counts corrective retries after the initial attempt (initial + N retries = N;
     # 0 when the LLM was never called).
     retries = max(0, llm_attempts - 1)
+    # Text-only fallback success: drop a stale reference image from an earlier image run.
+    remove_reference_image(settings, task_id)
     response = _build_response(
         prompt=prompt, task_id=task_id, script=case.script, run=run,
         retries=retries, source="fallback", model=called_model, attempts=attempts_view,
         material=resolved_material,
+        input_image_url=None,
+        input_image=None,
     )
     _trace_run_done(trace, task_id, response, run)
     return response

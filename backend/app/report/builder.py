@@ -161,6 +161,14 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
         len([item for item in raw_history if isinstance(item, dict)])
         if isinstance(raw_history, list) else 0
     )
+    raw_input_image_url = generate.get("input_image_url")
+    input_image_url = (
+        raw_input_image_url.strip()
+        if isinstance(raw_input_image_url, str) and raw_input_image_url.strip()
+        else None
+    )
+    raw_input_image = generate.get("input_image")
+    input_image_meta = dict(raw_input_image) if isinstance(raw_input_image, dict) else None
 
     findings: list[str] = [
         f"Throughput {throughput}/{workpieces} good units with {scrap} scrapped part(s); "
@@ -265,6 +273,10 @@ def build_report(task: dict[str, Any]) -> dict[str, Any]:
             "material": part_material,
             "mass_kg": mass_kg,
             "assumptions": assumptions,
+            # Reference image provenance (image -> CAD runs): URL to final/input.png + metadata.
+            # Legacy text-only payloads simply report None for both fields.
+            "input_image_url": input_image_url,
+            "input_image": input_image_meta,
         },
         "generation": generation,
         "process": {
@@ -560,6 +572,11 @@ def render_report_html(report: dict[str, Any]) -> str:
     part_edit_count = part.get("edit_history_count")
     if isinstance(part_edit_count, int) and part_edit_count > 0:
         summary_bits.append(f"<span class='chip'>已编辑 {part_edit_count} 次</span>")
+    if part.get("input_image_url"):
+        summary_bits.append(
+            f"<a class='chip' style='text-decoration:none' href=\"{_esc(part['input_image_url'])}\" "
+            "target='_blank' rel='noopener'>参考图</a>"
+        )
     part_summary = f"<div class='part-summary'>{''.join(summary_bits)}</div>" if summary_bits else ""
     assumptions = part.get("assumptions") or []
     if assumptions:

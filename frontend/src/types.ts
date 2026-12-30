@@ -38,6 +38,40 @@ export interface GenerateRequest {
   task_id?: string | null;
   /** Material id (e.g. "45", "6061"); null / empty lets the backend auto-detect. */
   material?: string | null;
+  /** Reference image as a `data:image/(png|jpeg|webp);base64,...` URL (optional). */
+  image_data_url?: string | null;
+  /** Original reference image file name (optional, display only). */
+  image_name?: string | null;
+}
+
+/** POST /api/vision/check — probe whether the configured LLM accepts image input (nothing persisted). */
+export interface VisionCheckRequest {
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+export interface VisionCheckResponse {
+  /** true = passed a real image-input probe; false = rejected/failed; null = could not verify. */
+  supported: boolean | null;
+  configured: boolean;
+  /** LLM mode at probe time ("auto" | "live" | "cache" | …). */
+  mode: string;
+  model: string | null;
+  /** Human explanation when unsupported / unverifiable. */
+  reason: string | null;
+  latency_ms: number | null;
+  cached?: boolean;
+}
+
+/** Metadata of the reference image stored with a generation (optional, newer backends). */
+export interface GenerateInputImageMeta {
+  name?: string;
+  mime?: string;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  sha256?: string;
 }
 
 export type GenerateSource = 'llm' | 'fallback';
@@ -200,6 +234,10 @@ export interface GenerateResponse {
   drawing_views?: DrawingViewInfo[];
   /** Structured editable drawing model (optional; legacy tasks cannot edit drawings). */
   drawing_edit?: DrawingEditModel | null;
+  /** Stored reference image preview `/files/<task>/final/input.png` (optional). */
+  input_image_url?: string | null;
+  /** Metadata of the reference image used for this generation (optional). */
+  input_image?: GenerateInputImageMeta | null;
 }
 
 // --- Process plan -----------------------------------------------------------

@@ -1799,14 +1799,21 @@ class _Drawing:
             return
         y0 = self.y_low0
         y1 = y0 + th * self.scale
-        if y1 - y0 < 0.6:
-            return
         dim_x = min(lx1 + 5.6, OX1 - 1.0)
-        if dim_x <= lx1 + 2.0:
-            return
-        _v_dim(self.sheet, y0, y1, lx1, dim_x, _dim_value(th), font=2.2)
+        if dim_x > lx1 + 2.0:
+            _v_dim(self.sheet, y0, y1, lx1, dim_x, _dim_value(th), font=2.2)
+            anchor = (dim_x, (y0 + y1) / 2.0)
+        else:
+            # Wide shells/plates can fill the left column so there is no room right of the lower
+            # view. Put the mandatory thickness dimension on its left side instead of omitting it.
+            left_x = self.x_main0
+            left_dim_x = max(OX0 + 1.2, left_x - 4.6)
+            if left_x - left_dim_x < 1.4:
+                left_dim_x = left_x - 2.6
+            _v_dim(self.sheet, y0, y1, left_x, left_dim_x, _dim_value(th), font=2.2)
+            anchor = (left_dim_x, (y0 + y1) / 2.0)
         self._m_dim("thickness", targets, _dim_value(th), axis=axis_name, value=th,
-                    anchor_sheet=(dim_x, (y0 + y1) / 2.0), view="lower")
+                    anchor_sheet=anchor, view="lower")
 
     def _mbd_prismatic_datums_gdt(self, *, side: _View | None, mx0: float, mx1: float, my0: float, my1: float,
                                   ly0: float, ly1: float) -> None:

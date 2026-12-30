@@ -5,7 +5,7 @@ import { useRef, type ChangeEvent } from 'react'
 import { formatDateTime, formatShortTime } from '../format'
 import type { TaskSummary } from '../types'
 import {
-  BrandMark,
+  IconBolt,
   IconDownload,
   IconFolder,
   IconHistory,
@@ -85,8 +85,8 @@ export default function Sidebar({
   return (
     <aside className="sidebar" id="app-sidebar" aria-label="任务与工程">
       <div className="sb-brand" title="Virtual Path AI-Fab">
-        <div className="sb-mark" aria-hidden="true" style={{ background: '#0A0B0D' }}>
-          <BrandMark size={24} />
+        <div className="sb-mark" aria-hidden="true">
+          <IconBolt size={18} />
         </div>
         {!collapsed ? (
           <div className="sb-brand-text">

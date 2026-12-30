@@ -1158,6 +1158,8 @@ def build_diagnostics(task_id: str, settings: Settings) -> dict[str, Any] | None
             "drawing_error": generation.get("drawing_error"),
             "drawing_qa_url": drawing_qa_url,
             "mbd_url": mbd_url,
+            "input_image_url": generation.get("input_image_url"),
+            "input_image": generation.get("input_image"),
             "drawing_qa": qa_value,
             "mbd": mbd_value,
             "dfm": dfm_value,
@@ -1219,12 +1221,27 @@ def _code_block(content: Any, lang: str = "") -> str:
 def _event_summary(ev: dict[str, Any]) -> str:
     etype = _safe_str(ev.get("type") or "?")
     if etype == "run_start":
+        image_note = ""
+        start_image = ev.get("input_image")
+        if isinstance(start_image, dict):
+            image_note = (
+                f" · input_image={_md_inline(start_image.get('name'))}"
+                f"（{_md_inline(start_image.get('width'))}×{_md_inline(start_image.get('height'))}, "
+                f"{_md_inline(start_image.get('bytes'))} bytes）"
+            )
         return (
             f"**run_start** · prompt={len(_safe_str(ev.get('prompt') or ''))} chars"
             f" · material_requested={_md_inline(ev.get('material_requested'))}"
             f" · mode={_md_inline(ev.get('llm_mode'))} · model={_md_inline(ev.get('model'))}"
             f" · endpoint={_md_inline(ev.get('endpoint'))} · has_api_key={_md_inline(ev.get('has_api_key'))}"
-            f" · api_key_hint={_md_inline(ev.get('api_key_hint'))}"
+            f" · api_key_hint={_md_inline(ev.get('api_key_hint'))}{image_note}"
+        )
+    if etype == "vision_check":
+        return (
+            f"**vision_check** · supported={_md_inline(ev.get('supported'))}"
+            f" · model={_md_inline(ev.get('model'))} · mode={_md_inline(ev.get('mode'))}"
+            f" · latency_ms={_md_inline(ev.get('latency_ms'))} · cached={_md_inline(ev.get('cached'))}"
+            + (f" · reason={_first_line(ev.get('reason'), 300)}" if ev.get("reason") else "")
         )
     if etype == "stage":
         parts = [f"**stage** {_md_inline(ev.get('stage'))}/{_md_inline(ev.get('status'))}"]
@@ -1241,10 +1258,11 @@ def _event_summary(ev: dict[str, Any]) -> str:
         return " · ".join(parts)
     if etype == "llm_request":
         messages = ev.get("messages") if isinstance(ev.get("messages"), list) else []
+        thinking_note = " · thinking=disabled" if ev.get("thinking_disabled") else ""
         return (
             f"**llm_request** · attempt={_md_inline(ev.get('attempt_no'))} · model={_md_inline(ev.get('model'))}"
             f" · messages={len(messages)}（{_md_inline(ev.get('message_chars'))} chars）"
-            f" · stream={_md_inline(ev.get('stream'))}"
+            f" · stream={_md_inline(ev.get('stream'))}{thinking_note}"
         )
     if etype == "llm_response":
         return (
@@ -1303,9 +1321,13 @@ def _event_summary(ev: dict[str, Any]) -> str:
             parts.append(f"error={_first_line(ev.get('error'), 400)}")
         return " · ".join(parts)
     if etype == "run_done":
+        done_image = ""
+        if ev.get("input_image_url"):
+            done_image = f" · input_image_url={_md_inline(ev.get('input_image_url'))}"
         return (
             f"**run_done** · source={_md_inline(ev.get('source'))} · model={_md_inline(ev.get('model'))}"
             f" · retries={_md_inline(ev.get('retries'))} · script_chars={_md_inline(ev.get('script_chars'))}"
+            f"{done_image}"
         )
     if etype == "run_error":
         return f"**run_error** · {_first_line(ev.get('error'), 600)}"
@@ -1449,6 +1471,17 @@ def render_markdown(diag: dict[str, Any]) -> str:
     lines.append(f"- 模型 (model): {_md_inline(model)}")
     lines.append(f"- 重试次数 (retries): {_md_inline(retries)}")
     lines.append(f"- 使用材料: {material_text} · 请求材料: {_md_inline(task.get('material_requested'))}")
+    ref_url = (final or {}).get("input_image_url") if final else (generation or {}).get("input_image_url")
+    ref_meta = (final or {}).get("input_image") if final else (generation or {}).get("input_image")
+    if ref_url or isinstance(ref_meta, dict):
+        if isinstance(ref_meta, dict):
+            ref_text = (
+                f"{_md_inline(ref_meta.get('name'))}（{_md_inline(ref_meta.get('width'))}×{_md_inline(ref_meta.get('height'))}，"
+                f"{_md_inline(ref_meta.get('bytes'))} bytes，sha256={_md_inline(ref_meta.get('sha256'))}）"
+            )
+        else:
+            ref_text = "—"
+        lines.append(f"- 参考图 (input image): {ref_text} · `{_md_inline(ref_url)}`")
     if isinstance(assumptions, list) and assumptions:
         lines.append(f"- 假设 (assumptions, {len(assumptions)} 条):")
         for item in assumptions:

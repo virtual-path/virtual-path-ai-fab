@@ -1,18 +1,48 @@
-// Unified settings modal with three tabs: 通用 (local prefs), 模型 (LLM config)
+// Unified settings modal with four tabs: 通用 (workpiece/seed prefs), 外观
+// (theme + display prefs, applied & persisted immediately), 模型 (LLM config)
 // and 关于 (runtime info). Shared modal chrome: role=dialog, Esc/backdrop close.
 import { useEffect, useState } from 'react';
 import { allDiagnosticsExportUrl } from '../api/client';
-import { DEFAULT_PREFS, MAX_SEED, type Prefs } from '../prefs';
+import {
+  DEFAULT_PREFS,
+  MAX_SEED,
+  type Prefs,
+  type RenderQuality,
+  type ThemeMode,
+} from '../prefs';
 import type { HealthResponse } from '../types';
 import LlmSettingsPanel from './LlmSettingsPanel';
 import { IconAlert, IconCheck, IconDownload, IconSettings, IconX } from './icons';
+import { IconMoon, IconSun } from './workbenchIcons';
 
-export type SettingsTab = 'general' | 'model' | 'about';
+export type SettingsTab = 'general' | 'appearance' | 'model' | 'about';
 
 const TABS: { id: SettingsTab; label: string; title: string }[] = [
   { id: 'general', label: '通用', title: '通用设置' },
+  { id: 'appearance', label: '外观', title: '外观与显示' },
   { id: 'model', label: '模型', title: '模型设置（LLM）' },
   { id: 'about', label: '关于', title: '关于本应用' },
+];
+
+const THEME_CARDS: { id: ThemeMode; label: string; desc: string }[] = [
+  { id: 'light', label: '浅色主题', desc: '冷瓷银蓝 · 白色磨砂玻璃' },
+  { id: 'dark', label: '深色主题', desc: '深墨海军蓝 · 暗色磨砂玻璃' },
+];
+
+const QUALITY_OPTIONS: { id: RenderQuality; label: string; desc: string }[] = [
+  { id: 'low', label: '流畅', desc: '低像素比、关闭阴影，适合集成显卡与远程桌面' },
+  { id: 'medium', label: '标准', desc: '均衡画质与性能，适合多数笔记本' },
+  { id: 'high', label: '高', desc: '高像素比 + 阴影 + 环境光，默认推荐' },
+  { id: 'ultra', label: '极致', desc: '最高像素比与柔和阴影，适合独立显卡' },
+];
+
+type SwitchKey = 'showEdges' | 'autoRotate' | 'showGrid' | 'reduceMotion';
+
+const SWITCH_ROWS: { key: SwitchKey; label: string; desc: string }[] = [
+  { key: 'showEdges', label: '显示轮廓边线', desc: '在零件预览中描绘模型轮廓边线，结构更清晰' },
+  { key: 'autoRotate', label: '自动旋转零件预览', desc: '零件预览视图缓慢自动旋转（减少动效开启时不会旋转）' },
+  { key: 'showGrid', label: '显示网格地面', desc: '在 3D 场景中显示网格地面，便于判断比例与方位' },
+  { key: 'reduceMotion', label: '减少动效', desc: '关闭自动旋转、流光、扫描等非必要动画，降低视觉干扰' },
 ];
 
 const REPO_URL = 'https://github.com/Virtual-Path/virtual-path-ai-fab';
@@ -78,6 +108,29 @@ export default function SettingsModal({
       seed: DEFAULT_PREFS.seed,
     });
     notify('ok', '已恢复默认设置');
+  };
+
+  // --- Appearance tab: live settings (persisted immediately on every change) ---
+  const applyAppearance = (patch: Partial<Prefs>) => {
+    onSavePrefs({ ...prefs, ...patch });
+  };
+
+  const setSwitchPref = (key: SwitchKey, value: boolean) => {
+    const next: Prefs = { ...prefs };
+    next[key] = value;
+    onSavePrefs(next);
+  };
+
+  const resetAppearance = () => {
+    applyAppearance({
+      theme: DEFAULT_PREFS.theme,
+      renderQuality: DEFAULT_PREFS.renderQuality,
+      showEdges: DEFAULT_PREFS.showEdges,
+      autoRotate: DEFAULT_PREFS.autoRotate,
+      showGrid: DEFAULT_PREFS.showGrid,
+      reduceMotion: DEFAULT_PREFS.reduceMotion,
+    });
+    notify('ok', '已恢复默认外观设置');
   };
 
   return (
@@ -204,6 +257,172 @@ export default function SettingsModal({
                 title="保存通用设置"
               >
                 <IconCheck size={14} /> 保存
+              </button>
+            </div>
+          </>
+        ) : null}
+
+        {tab === 'appearance' ? (
+          <>
+            <div
+              className="modal-body appearance-body"
+              role="tabpanel"
+              id="settings-panel-appearance"
+              aria-labelledby="settings-tab-appearance"
+            >
+              <section className="appearance-section" aria-label="主题外观">
+                <div className="appearance-head">
+                  <div className="appearance-head-text">
+                    <div className="appearance-title">主题外观</div>
+                    <div className="appearance-desc">
+                      冷瓷银蓝的浅色玻璃，或深墨海军蓝的暗色玻璃；点击立即生效并自动保存。
+                    </div>
+                  </div>
+                  <span className="appearance-live" title="外观设置即时应用并写入本机偏好">
+                    <IconCheck size={12} /> 即时应用
+                  </span>
+                </div>
+                <div className="theme-options" role="radiogroup" aria-label="主题外观">
+                  {THEME_CARDS.map((t) => {
+                    const active = prefs.theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        aria-pressed={active}
+                        className={`theme-option theme-option-${t.id}${active ? ' is-active' : ''}`}
+                        data-theme-option={t.id}
+                        onClick={() => applyAppearance({ theme: t.id })}
+                        title={`切换到${t.label}（${t.desc}）`}
+                      >
+                        <span className="theme-preview" aria-hidden="true">
+                          <span className="theme-preview-top" />
+                          <span className="theme-preview-side" />
+                          <span className="theme-preview-card">
+                            <i />
+                            <i />
+                          </span>
+                          <span className="theme-preview-accent" />
+                        </span>
+                        <span className="theme-option-text">
+                          <span className="theme-option-name">
+                            {t.id === 'light' ? <IconSun size={15} /> : <IconMoon size={15} />}
+                            {t.label}
+                          </span>
+                          <span className="theme-option-desc">{t.desc}</span>
+                        </span>
+                        <span className="theme-option-state" aria-hidden={!active}>
+                          {active ? (
+                            <>
+                              <IconCheck size={11} /> 已应用
+                            </>
+                          ) : (
+                            '点击切换'
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="appearance-section" aria-label="3D 渲染质量">
+                <div className="appearance-head">
+                  <div className="appearance-head-text">
+                    <div className="appearance-title">3D 渲染质量</div>
+                    <div className="appearance-desc">
+                      影响零件预览的像素比、阴影与环境光照；越高越清晰，也越考验显卡性能。
+                    </div>
+                  </div>
+                </div>
+                <div className="quality-options" role="radiogroup" aria-label="3D 渲染质量">
+                  {QUALITY_OPTIONS.map((q) => {
+                    const active = prefs.renderQuality === q.id;
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        aria-pressed={active}
+                        className={`quality-option${active ? ' is-active' : ''}`}
+                        data-quality={q.id}
+                        onClick={() => applyAppearance({ renderQuality: q.id })}
+                        title={`${q.label}：${q.desc}`}
+                      >
+                        <span className="quality-name">{q.label}</span>
+                        <span className="quality-id mono">{q.id}</span>
+                        {active ? (
+                          <span className="quality-check" aria-hidden="true">
+                            <IconCheck size={12} />
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="field-help">
+                  当前：{QUALITY_OPTIONS.find((q) => q.id === prefs.renderQuality)?.label} ·{' '}
+                  {QUALITY_OPTIONS.find((q) => q.id === prefs.renderQuality)?.desc}
+                </p>
+              </section>
+
+              <section className="appearance-section" aria-label="视图与显示">
+                <div className="appearance-head">
+                  <div className="appearance-head-text">
+                    <div className="appearance-title">视图与显示</div>
+                    <div className="appearance-desc">控制 3D 场景的辅助显示与动效，更改即时生效并自动保存。</div>
+                  </div>
+                </div>
+                <div className="switch-list">
+                  {SWITCH_ROWS.map((row) => {
+                    const on = prefs[row.key];
+                    return (
+                      <label
+                        key={row.key}
+                        className={`pref-switch${on ? ' is-on' : ''}`}
+                        htmlFor={`pref-switch-${row.key}`}
+                        title={row.desc}
+                      >
+                        <span className="pref-switch-text">
+                          <span className="pref-switch-label">{row.label}</span>
+                          <span className="pref-switch-desc">{row.desc}</span>
+                        </span>
+                        <input
+                          id={`pref-switch-${row.key}`}
+                          type="checkbox"
+                          className="switch-input"
+                          checked={on}
+                          onChange={(e) => setSwitchPref(row.key, e.target.checked)}
+                          aria-label={row.label}
+                        />
+                        <span className="switch-track" aria-hidden="true">
+                          <span className="switch-thumb" />
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-ghost appearance-reset"
+                onClick={resetAppearance}
+                title="恢复默认外观：浅色主题 · 高画质 · 显示边线与网格 · 关闭自动旋转与减少动效"
+              >
+                恢复默认外观
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={onClose}
+                title="完成并关闭设置"
+              >
+                <IconCheck size={14} /> 完成
               </button>
             </div>
           </>

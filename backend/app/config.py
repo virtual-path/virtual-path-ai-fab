@@ -95,7 +95,7 @@ def get_settings() -> Settings:
         # 30 s default: the sandboxed worker imports OpenCascade (slow on a cold disk), runs the
         # generated script and exports STL/STEP + the 2D engineering drawing. Warm runs are much
         # faster; still a hard, bounded timeout (the desktop launcher passes 45 s).
-        cad_timeout_s=max(1.0, _env_float("CAD_TIMEOUT_S", 30.0)),
+        cad_timeout_s=max(1.0, _env_float("CAD_TIMEOUT_S", 60.0)),
         cad_max_script_chars=max(500, _env_int("CAD_MAX_SCRIPT_CHARS", 20000)),
         llm_base_url=_env("LLM_BASE_URL", ""),
         llm_api_key=_env("LLM_API_KEY", ""),
@@ -104,7 +104,8 @@ def get_settings() -> Settings:
         llm_timeout_s=max(5.0, _env_float("LLM_TIMEOUT_S", 60.0)),
         llm_max_retries=max(0, min(5, _env_int("LLM_MAX_RETRIES", 3))),
         llm_temperature=_env_float("LLM_TEMPERATURE", 0.2),
-        llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 2500)),
+        # 4096 default: with thinking disabled, a concise build123d script (~200 lines) fits comfortably.
+        llm_max_tokens=max(256, _env_int("LLM_MAX_TOKENS", 4096)),
         cors_origins=origins or ("http://localhost:5173",),
         # Built frontend bundle for single-origin serving (desktop package: backend/web).
         web_dir=web_dir,

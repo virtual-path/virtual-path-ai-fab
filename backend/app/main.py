@@ -22,6 +22,7 @@ from app.routes import report as report_routes
 from app.routes import settings as settings_routes
 from app.routes import simulate as simulate_routes
 from app.routes import tasks as tasks_routes
+from app.routes import vision as vision_routes
 from app.storage import init_db
 
 
@@ -57,6 +58,7 @@ def create_app() -> FastAPI:
         simulate_routes.router,
         report_routes.router,
         settings_routes.router,
+        vision_routes.router,
         tasks_routes.router,
         edit_routes.router,
         diagnostics_routes.router,

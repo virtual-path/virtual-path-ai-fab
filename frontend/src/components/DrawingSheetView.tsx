@@ -1,8 +1,18 @@
 // Inline engineering-drawing viewer: fetches the sheet SVG (cache-busted),
-// adopts the <svg> root node and switches / zooms through the viewBox so line
-// work stays crisp. Also exports the shared view chips and zoom controls used
-// by the center drawing stage and both editor modals.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+// adopts the <svg> root node and switches / zooms / pans through the viewBox
+// so line work stays crisp. Also exports the shared view chips and zoom
+// controls used by the center drawing stage and both editor modals.
+// Interaction: mouse wheel (or Ctrl+wheel / pinch) zooms smoothly around the
+// current pan, dragging pans while zoomed (clamped to the active view window),
+// double-click resets to fit (zoom 100%, pan centred).
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { apiUrl, withQuery } from '../api/client';
 import { SHEET_H, SHEET_W, viewFallbackLabel } from '../drawing';
 import type { DrawingViewInfo } from '../types';
@@ -21,22 +31,15 @@ export function clampZoom(z: number): number {
   return Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) * 100) / 100;
 }
 
-/**
- * viewBox for the active view + zoom factor.
- * Cells use sheet mm with origin at the BOTTOM-LEFT (sheet 297 × 210); the SVG
- * user space has its origin at the TOP-LEFT, so Y is flipped here. `sheet` is
- * the root SVG viewBox (defaults to 0 0 297 210) to stay correct if a backend
- * emits a scaled user space.
- */
-export function computeViewBox(
+function clampNum(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+/** Un-zoomed sheet-mm window of the active view (view cell + padding, or the whole sheet). */
+function baseWindowMm(
   activeViewId: string,
   views: DrawingViewInfo[],
-  zoom: number,
-  sheet: SheetBox = [0, 0, SHEET_W, SHEET_H],
-): SheetBox {
-  const [sx0, sy0, sw, sh] = sheet;
-  const scaleX = sw / SHEET_W;
-  const scaleY = sh / SHEET_H;
+): { x0: number; y0: number; w: number; h: number } {
   let x0 = 0;
   let y0 = 0;
   let w = SHEET_W;
@@ -57,13 +60,69 @@ export function computeViewBox(
       }
     }
   }
+  return { x0, y0, w, h };
+}
+
+/**
+ * Maximum pan offset (sheet mm, x→right / y→up) for the active view at `zoom`.
+ * The view window may travel until its edge reaches the active view cell edge,
+ * so zoom = 1 (or a fully visible sheet) cannot be panned.
+ */
+export function panLimits(
+  activeViewId: string,
+  views: DrawingViewInfo[],
+  zoom: number,
+  _sheet: SheetBox = [0, 0, SHEET_W, SHEET_H],
+): { x: number; y: number } {
+  const base = baseWindowMm(activeViewId, views);
+  const z = clampZoom(zoom);
+  return {
+    x: Math.max(0, (base.w - base.w / z) / 2),
+    y: Math.max(0, (base.h - base.h / z) / 2),
+  };
+}
+
+/** Visible window size in sheet mm for the active view at `zoom` (used for drag→mm conversion). */
+export function windowSizeMm(
+  activeViewId: string,
+  views: DrawingViewInfo[],
+  zoom: number,
+): { w: number; h: number } {
+  const base = baseWindowMm(activeViewId, views);
+  const z = clampZoom(zoom);
+  return { w: base.w / z, h: base.h / z };
+}
+
+/**
+ * viewBox for the active view + zoom factor + pan offset.
+ * Cells use sheet mm with origin at the BOTTOM-LEFT (sheet 297 × 210); the SVG
+ * user space has its origin at the TOP-LEFT, so Y is flipped here. `sheet` is
+ * the root SVG viewBox (defaults to 0 0 297 210) to stay correct if a backend
+ * emits a scaled user space. `pan` is `[xMm, yMm]`: positive x/y shift the
+ * visible window right / up (clamped to the active view window limits).
+ */
+export function computeViewBox(
+  activeViewId: string,
+  views: DrawingViewInfo[],
+  zoom: number,
+  sheet: SheetBox = [0, 0, SHEET_W, SHEET_H],
+  pan: readonly [number, number] = [0, 0],
+): SheetBox {
+  const [sx0, sy0, sw, sh] = sheet;
+  const scaleX = sw / SHEET_W;
+  const scaleY = sh / SHEET_H;
+  const { x0, y0, w, h } = baseWindowMm(activeViewId, views);
   const z = clampZoom(zoom);
   const cx = x0 + w / 2;
   const cy = y0 + h / 2;
   const vw = w / z;
   const vh = h / z;
-  const mmX = cx - vw / 2;
-  const mmY = cy - vh / 2;
+  const maxPanX = Math.max(0, (w - vw) / 2);
+  const maxPanY = Math.max(0, (h - vh) / 2);
+  const panX = clampNum(Number.isFinite(pan[0]) ? pan[0] : 0, -maxPanX, maxPanX);
+  const panY = clampNum(Number.isFinite(pan[1]) ? pan[1] : 0, -maxPanY, maxPanY);
+  const mmX = cx - vw / 2 + panX;
+  const mmY = cy - vh / 2 + panY;
   const svgX = sx0 + mmX * scaleX;
   const svgY = sy0 + (SHEET_H - (mmY + vh)) * scaleY;
   return [svgX, svgY, vw * scaleX, vh * scaleY];
@@ -388,12 +447,55 @@ export default function DrawingSheetView({
     }
   }
 
+  const sheetBox = sheet?.box ?? ([0, 0, SHEET_W, SHEET_H] as SheetBox);
+
+  // --- Pan state (sheet mm, clamped to the active view window) ----------------
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    panX: number;
+    panY: number;
+    mmPerPx: number;
+    moved: boolean;
+  } | null>(null);
+
+  const limits = useMemo(
+    () => panLimits(effectiveView, viewList, currentZoom, sheetBox),
+    [effectiveView, viewList, currentZoom, sheetBox],
+  );
+  const canPan = currentZoom > 1 && (limits.x > 0.01 || limits.y > 0.01);
+
+  // Reset pan on view switch and keep it inside the limits when zoom changes
+  // (fit / 100% collapses the limits to zero, which recentres the sheet).
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [effectiveView]);
+
+  useEffect(() => {
+    setPan((p) => {
+      const nx = clampNum(p.x, -limits.x, limits.x);
+      const ny = clampNum(p.y, -limits.y, limits.y);
+      return nx === p.x && ny === p.y ? p : { x: nx, y: ny };
+    });
+  }, [limits.x, limits.y]);
+
+  useEffect(() => {
+    if (status !== 'ready' || canPan) return;
+    dragRef.current = null;
+    setDragging(false);
+  }, [status, canPan]);
+
   const viewBox = useMemo(
-    () => formatViewBox(computeViewBox(effectiveView, viewList, currentZoom, sheet?.box ?? [0, 0, SHEET_W, SHEET_H])),
-    [effectiveView, viewList, currentZoom, sheet],
+    () => formatViewBox(computeViewBox(effectiveView, viewList, currentZoom, sheetBox, [pan.x, pan.y])),
+    [effectiveView, viewList, currentZoom, sheetBox, pan.x, pan.y],
   );
 
   const changeView = (id: string) => {
+    setPan({ x: 0, y: 0 });
     if (activeViewId === undefined) setInnerView(id);
     if (zoom === undefined) setInnerZoom(1);
     else onZoomChange?.(1);
@@ -401,9 +503,102 @@ export default function DrawingSheetView({
   };
   const changeZoom = (z: number) => {
     const next = clampZoom(z);
+    const lim = panLimits(effectiveView, viewList, next, sheetBox);
+    setPan((p) => {
+      const nx = clampNum(p.x, -lim.x, lim.x);
+      const ny = clampNum(p.y, -lim.y, lim.y);
+      return nx === p.x && ny === p.y ? p : { x: nx, y: ny };
+    });
     if (zoom === undefined) setInnerZoom(next);
     onZoomChange?.(next);
   };
+  const resetFit = () => {
+    setPan({ x: 0, y: 0 });
+    changeZoom(1);
+  };
+
+  // --- Wheel zoom: native non-passive listener so preventDefault works -------
+  // (also stops browser Ctrl+wheel page zoom while the pointer is over the sheet)
+  const zoomRef = useRef(currentZoom);
+  zoomRef.current = currentZoom;
+  const statusRef = useRef(status);
+  statusRef.current = status;
+  const changeZoomRef = useRef(changeZoom);
+  changeZoomRef.current = changeZoom;
+
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (statusRef.current !== 'ready') return;
+      if (e.deltaY === 0 && e.deltaX !== 0) return;
+      e.preventDefault();
+      const cur = zoomRef.current;
+      // Exponential factor: smooth for both notched wheels (~100-120) and trackpads.
+      const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.0024 : 0.0016));
+      const next = clampZoom(cur * factor);
+      if (next !== cur) changeZoomRef.current(next);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // --- Drag to pan while zoomed ------------------------------------------------
+  const onSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (status !== 'ready' || !canPan || e.button !== 0) return;
+    const el = sheetRef.current;
+    if (!el) return;
+    const win = windowSizeMm(effectiveView, viewList, currentZoom);
+    const mmPerPx = win.w / Math.max(1, el.clientWidth);
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+      mmPerPx,
+      moved: false,
+    };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer capture is best-effort (older engines / synthetic events).
+    }
+  };
+  const onSheetPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.moved && Math.hypot(dx, dy) < 3) return;
+    d.moved = true;
+    setDragging(true);
+    // Drag right → content follows the pointer → the view window moves left.
+    // Drag down → content moves down → the window moves up (mm y is bottom-up).
+    const nx = clampNum(d.panX - dx * d.mmPerPx, -limits.x, limits.x);
+    const ny = clampNum(d.panY + dy * d.mmPerPx, -limits.y, limits.y);
+    setPan((p) => (p.x === nx && p.y === ny ? p : { x: nx, y: ny }));
+  };
+  const endSheetDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    // Always clear the flag: pointermove + pointerup can land in the same tick,
+    // so the `dragging` state captured in this closure may still be stale.
+    setDragging(false);
+    try {
+      sheetRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      // Already released.
+    }
+  };
+  const onSheetDoubleClick = () => {
+    if (status !== 'ready') return;
+    resetFit();
+  };
+
+  const panXOut = Number(clampNum(pan.x, -limits.x, limits.x).toFixed(2));
+  const panYOut = Number(clampNum(pan.y, -limits.y, limits.y).toFixed(2));
 
   return (
     <div
@@ -412,6 +607,9 @@ export default function DrawingSheetView({
       data-view={effectiveView}
       data-zoom={currentZoom}
       data-status={status}
+      data-pan-x={panXOut}
+      data-pan-y={panYOut}
+      data-pannable={canPan ? 'true' : 'false'}
     >
       {showControls ? (
         <div className="dsv-controls">
@@ -464,9 +662,18 @@ export default function DrawingSheetView({
 
         {status === 'ready' && sheet ? (
           <div
-            className={`dsv-sheet${currentZoom > 1 ? ' is-zoomed' : ''}`}
+            ref={sheetRef}
+            className={`dsv-sheet${currentZoom > 1 ? ' is-zoomed' : ''}${canPan ? ' is-pannable' : ''}${dragging ? ' is-panning' : ''}`}
             data-view={effectiveView}
             data-viewbox={viewBox}
+            data-pan-x={panXOut}
+            data-pan-y={panYOut}
+            onPointerDown={onSheetPointerDown}
+            onPointerMove={onSheetPointerMove}
+            onPointerUp={endSheetDrag}
+            onPointerCancel={endSheetDrag}
+            onDoubleClick={onSheetDoubleClick}
+            title="滚轮缩放 · 放大后拖动平移 · 双击适应"
             style={
               sheetW > 0 && sheetH > 0
                 ? { width: `${Math.floor(sheetW)}px`, height: `${Math.floor(sheetH)}px` }

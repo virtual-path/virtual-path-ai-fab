@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="ctop" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#B9C8D8"/><stop offset="1" stop-color="#7E93A9"/></linearGradient>
+    <linearGradient id="cchamfer" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9DAFC2"/><stop offset="1" stop-color="#5C7189"/></linearGradient>
+    <linearGradient id="cright" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#223346"/><stop offset="1" stop-color="#0F1B28"/></linearGradient>
+    <linearGradient id="cof" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7C8FA4"/><stop offset="1" stop-color="#2F4257"/></linearGradient>
+    <linearGradient id="cwf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EEF4FA"/></linearGradient>
+    <linearGradient id="cbf" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5FB4E4"/><stop offset="1" stop-color="#1F6FB2"/></linearGradient>
+  </defs>
+  <g>
+    <polygon points="114.26,75.24 323.57,168.43 355.88,143.19 146.57,50" fill="url(#ctop)"/><polygon points="323.57,168.43 365.43,232.89 397.74,207.64999999999998 355.88,143.19" fill="url(#cchamfer)"/><polygon points="365.43,232.89 365.43,462 397.74,436.76 397.74,207.64999999999998" fill="url(#cright)"/>
+    <polygon points="114.26,75.24 323.57,168.43 365.43,232.89 365.43,462 156.12,368.81 114.26,304.35" fill="url(#cof)"/>
+    <polygon points="173.75,162.02 314.75,224.8 334.58,255.33 334.58,397.62 193.58,334.84 173.75,304.31" fill="#071A2F"/>
+    <polygon points="193.99,187.87 309.11,239.12 303.41,243.57 188.29000000000002,192.32" fill="#DDE8F3"/><polygon points="309.11,239.12 319.57,255.24 313.87,259.69 303.41,243.57" fill="#B9CCDF"/><polygon points="319.57,255.24 319.57,292.02 313.87,296.46999999999997 313.87,259.69" fill="#B9CCDF"/><polygon points="238.06,255.72 238.06,332.9 232.36,337.34999999999997 232.36,260.17" fill="#B9CCDF"/>
+    <polygon points="188.29000000000002,192.32 303.41,243.57 313.87,259.69 313.87,296.46999999999997 232.36,260.17 232.36,337.34999999999997 198.76000000000002,322.39 188.29000000000002,306.27" fill="url(#cwf)"/>
+    <polygon points="238.06,275.02 309.11,306.65 303.41,311.09999999999997 232.36,279.46999999999997" fill="#96D6F5"/><polygon points="309.11,306.65 319.57,322.77 313.87,327.21999999999997 303.41,311.09999999999997" fill="#154E80"/><polygon points="319.57,322.77 319.57,338.44 313.87,342.89 313.87,327.21999999999997" fill="#154E80"/>
+    <polygon points="232.36,279.46999999999997 303.41,311.09999999999997 313.87,327.21999999999997 313.87,342.89 303.41,349.69 269.81,334.72999999999996 252.18,346.17 232.36,337.34999999999997" fill="url(#cbf)"/>
+  </g>
+</svg>

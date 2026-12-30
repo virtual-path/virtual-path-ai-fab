@@ -34,6 +34,7 @@ import type {
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
 import { QaBadge, normalizeDrawingQA, truncateText } from './DrawingQa';
 import { LineChoiceCard, QaBlockedCard } from './GateCards';
+import InputImage from './InputImage';
 import { TaskLogLinks } from './LogExport';
 import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
@@ -45,6 +46,7 @@ import {
   IconCube,
   IconDrawing,
   IconRefresh,
+  IconSettings,
   IconX,
 } from './icons';
 import { SourceBadge } from './KpiPanel';
@@ -66,8 +68,10 @@ export interface ChatActions {
   onVerifyLine?: () => void;
   /** Choice card: skip line verification for now. */
   onSkipLine?: () => void;
-  /** Blocked card: regenerate the model from the current prompt. */
+  /** Blocked / failed card: regenerate the model from the current prompt. */
   onRegenerate?: () => void;
+  /** Failed card: open Settings → 模型 to configure / switch the LLM. */
+  onOpenModelSettings?: () => void;
 }
 
 export interface ChatPanelProps {
@@ -274,20 +278,16 @@ function ScriptDetails({ script }: { script: string }) {
 function ParamsSummary({ params }: { params: Record<string, unknown> | null | undefined }) {
   const entries = Object.entries(params ?? {});
   if (entries.length === 0) return null;
-  const shown = entries.slice(0, 6);
-  const rest = entries.length - shown.length;
   return (
-    <div className="chat-params" title="建模参数摘要">
-      <span className="chat-params-k">参数</span>
-      {shown.map(([key, value]) => {
+    <div className="chat-params" title="建模参数">
+      {entries.map(([key, value]) => {
         const text = paramValueText(value);
         return (
           <span className="chat-param" key={key} title={`${key} = ${text}`}>
-            <i>{key}</i>=<b className="mono">{shorten(text, 18)}</b>
+            <i>{key}</i>=<b className="mono">{shorten(text, 24)}</b>
           </span>
         );
       })}
-      {rest > 0 ? <span className="chat-param more">+{rest}</span> : null}
     </div>
   );
 }
@@ -348,6 +348,7 @@ function GenResult({
   const editQaLabel = qa?.label || (qa?.tone === 'warn' ? 'QA 有警告' : qa?.tone === 'ok' ? 'QA 通过' : '');
   const cadEditable = editable && canEditCad(gen);
   const drawingEditable = editable && hasDrawingEntry(gen);
+  const paramCount = Object.keys(gen.params ?? {}).length;
 
   return (
     <>
@@ -380,6 +381,7 @@ function GenResult({
         </span>
       </div>
 
+      <InputImage gen={gen} />
       <MaterialRow material={gen.material} massKg={m?.mass_kg} variant="chat" />
       <AssumptionsBlock assumptions={gen.assumptions} variant="chat" />
 
@@ -389,7 +391,18 @@ function GenResult({
         </div>
       ) : null}
 
-      <ParamsSummary params={gen.params} />
+      {paramCount > 0 ? (
+        <details className="script chat-script chat-params-details">
+          <summary title="展开 / 收起建模参数">
+            <IconChevronRight size={13} className="chev" />
+            <span>参数</span>
+            <span className="muted">（{paramCount} 项）</span>
+          </summary>
+          <div className="chat-params-body">
+            <ParamsSummary params={gen.params} />
+          </div>
+        </details>
+      ) : null}
       <ScriptDetails script={gen.script ?? ''} />
 
       {showEditNote ? (
@@ -868,6 +881,31 @@ function AssistantMessage({
                   <summary>查看详细错误</summary>
                   <pre>{item.errorDetail}</pre>
                 </details>
+              ) : null}
+              {actions.onRegenerate || actions.onOpenModelSettings ? (
+                <div className="chat-error-actions">
+                  {kind === 'generate' && actions.onRegenerate ? (
+                    <button
+                      type="button"
+                      className="chat-error-btn is-primary"
+                      onClick={actions.onRegenerate}
+                      disabled={busy}
+                      title={busy ? '当前有任务运行中，请稍候' : '使用当前描述重新生成模型'}
+                    >
+                      <IconRefresh size={12} /> 重试
+                    </button>
+                  ) : null}
+                  {actions.onOpenModelSettings ? (
+                    <button
+                      type="button"
+                      className="chat-error-btn"
+                      onClick={actions.onOpenModelSettings}
+                      title="打开 设置 → 模型，配置 LLM 或切换为自动/实时模式"
+                    >
+                      <IconSettings size={12} /> 配置模型
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
               <TaskLogLinks taskId={failedLogTaskId} variant="error" />
             </div>

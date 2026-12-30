@@ -67,7 +67,15 @@ export function formatShortTime(iso: string | null | undefined, now: Date = new 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
-  if (typeof err === 'string') return err;
+  if (typeof err === 'string') return err.trim() || '未知错误';
+  // Plain-object rejections: never surface "[object Object]" in the UI.
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    for (const key of ['detail', 'message', 'msg', 'error', 'reason']) {
+      const v = rec[key];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+  }
   return '未知错误';
 }
 

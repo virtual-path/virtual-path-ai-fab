@@ -346,3 +346,31 @@ Versions are pinned in `backend/requirements.txt` and
 - **Brand assets** (`docs/brand/`, `frontend/public/favicon.*`, launcher
   emblem) were added in the shared tree and are included unchanged.
 
+---
+
+## Round-5 additions (2026-12-30)
+
+- **Theme & palette**: Law-Firm inspired palette applied across the app (deep ink/navy +
+  metallic steel-blue + silver/ice/white), light/dark themes switchable in Settings →
+  外观 (persisted, first-paint applied), plus 3D render quality (4 levels), outline edges,
+  auto-rotate, grid and reduce-motion prefs; 3D part preview upgraded to a PBR studio
+  (PMREM environment, ACES, crease-smoothed STL, edges, shadows) with light/dark palettes;
+  line scene themed light/dark. Implements theme/quality requirements per user request;
+  no model/LLM used at runtime for styling.
+- **Image-guided CAD + vision preflight**: new `image_input.py`, `llm/vision.py`,
+  `routes/vision.py`; real red-PNG multimodal probe (cached TTL 600 s) and mandatory
+  preflight before image generation; reference PNG published to `final/input.png`;
+  frontend upload/drag/paste + status chips; strict blocking when model has no vision or
+  cache mode.
+- **LLM reliability policy**: strict no-fallback on configured-LLM failures (model error
+  surfaced), cache fallback only for matched cached examples; Ark/Doubao `thinking:
+  {"type":"disabled"}` default; `LLM_MAX_TOKENS` 4096; QA-gate feedback retry for
+  geometry/DFM blockers; drawing thickness fallback; `CAD_TIMEOUT_S` 60 s backend / 90 s
+  desktop. `backend/tests/test_vision.py` adds 79 tests (preprocessing, probe/caching,
+  image pipeline, strict policy, thinking, QA feedback); `test_llm_client.py` grows to 136.
+- **WebView2 HTML splash**: WinForms-painted SplashForm removed; `splash.html` web page
+  hosted by WebView2 in the same startup window (Law-Firm glass, minimal hints, error
+  retry), `AppContext` simplified; preserved fullscreen bridge and robust port retries.
+- **Verification**: live Doubao GPU-shroud prompt succeeded (70.3 s, graphics_card_shell,
+  QA passed 14/14); frontend mock suite 83/83; 3D suite 35/35.
+

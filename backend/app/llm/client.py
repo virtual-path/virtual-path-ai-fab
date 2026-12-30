@@ -347,14 +347,44 @@ def _next_variant(current: int, status_code: int, probe: str) -> int | None:
     return None
 
 
+# --------------------------------------------------------------------------- thinking suppression (Ark / Doubao)
+
+_THINKING_HOST_SUFFIXES = ("volces.com", "volcengineapi.com", "ark.cn")
+
+
+def should_disable_thinking(cfg: LLMConfig) -> bool:
+    """True for Volcengine Ark / Doubao endpoints or models that accept `thinking: {type: ...}`.
+
+    Deliberately narrow: only Ark hosts (``volces.com``, ``volcengineapi.com``, ``ark.cn``
+    and their subdomains) or Doubao/Seed model names (contains ``doubao`` or starts with
+    ``seed-``) get the extra ``"thinking": {"type": "disabled"}`` payload field. Generic
+    OpenAI / DeepSeek / Ollama / vLLM endpoints never receive it. If the provider rejects
+    the parameter (HTTP 400/422 mentioning ``thinking``) both call paths retry once
+    without it.
+    """
+    try:
+        host = (urlparse(normalize_base_url(cfg.base_url)).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        host = ""
+    host_match = any(host == suffix or host.endswith("." + suffix) for suffix in _THINKING_HOST_SUFFIXES)
+    model = (cfg.model or "").strip().lower()
+    model_match = "doubao" in model or model.startswith("seed-")
+    return host_match or model_match
+
+
+def _mentions_thinking_param(text: str) -> bool:
+    return "thinking" in (text or "").lower()
+
+
 def _build_payload(
     cfg: LLMConfig,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     *,
     stream: bool,
     temperature: float | None,
     max_tokens: int | None,
     variant_index: int,
+    include_thinking: bool = False,
 ) -> dict[str, Any]:
     variant = _PAYLOAD_VARIANTS[variant_index]
     payload: dict[str, Any] = {"model": cfg.model, "messages": messages}
@@ -363,6 +393,8 @@ def _build_payload(
     if variant.token_field is not None and max_tokens is not None:
         payload[variant.token_field] = max_tokens
     payload["stream"] = bool(stream)
+    if include_thinking:
+        payload["thinking"] = {"type": "disabled"}
     return payload
 
 
@@ -462,18 +494,23 @@ def _completion_from_json(data: Any, cfg_model: str, api_key: str | None) -> Cha
 
 def chat_completion(
     cfg: LLMConfig,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     *,
     timeout_s: float,
     temperature: float = 0.2,
     max_tokens: int = 2500,
 ) -> ChatResult:
-    """Call an OpenAI-compatible `/chat/completions` endpoint (with a bounded compat ladder)."""
+    """Call an OpenAI-compatible `/chat/completions` endpoint (with a bounded compat ladder).
+
+    `messages` is passed through to the provider unchanged, so OpenAI-style multimodal
+    content lists (`[{"type": "text", ...}, {"type": "image_url", ...}]`) work as-is.
+    """
     if not cfg.base_url or not cfg.model:
         raise LLMError("LLM is not configured (base_url/model missing)")
     url = completion_url(cfg.base_url)
     headers = _request_headers(cfg, stream=False)
     variant = 0
+    include_thinking = should_disable_thinking(cfg)
     while True:
         payload = _build_payload(
             cfg,
@@ -482,6 +519,7 @@ def chat_completion(
             temperature=temperature,
             max_tokens=max_tokens,
             variant_index=variant,
+            include_thinking=include_thinking,
         )
         try:
             with httpx.Client(timeout=timeout_s) as client:
@@ -493,6 +531,11 @@ def chat_completion(
 
         if response.status_code >= 400:
             raw_text = response.text
+            if include_thinking and response.status_code in (400, 422) and _mentions_thinking_param(raw_text):
+                # Provider rejected the optional thinking field: retry once without it,
+                # keeping the same payload variant / compat ladder position.
+                include_thinking = False
+                continue
             next_variant = _next_variant(variant, response.status_code, raw_text)
             if next_variant is not None:
                 variant = next_variant
@@ -721,7 +764,7 @@ def _read_stream_completion(
 
 def stream_chat_completion(
     cfg: LLMConfig,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     *,
     timeout_s: float,
     temperature: float = 0.2,
@@ -729,6 +772,8 @@ def stream_chat_completion(
     on_delta: Callable[[str], None] | None = None,
 ) -> ChatResult:
     """Call `/chat/completions` with `stream: true`, forwarding text deltas to `on_delta`.
+
+    `messages` is passed through unchanged (multimodal content lists are supported).
 
     Parses OpenAI-compatible SSE (`data: {...}` / `data: [DONE]`), ignores reasoning
     fields (`reasoning_content` / `reasoning`) and calls `on_delta(chunk)` for every
@@ -746,6 +791,7 @@ def stream_chat_completion(
     url = completion_url(cfg.base_url)
     headers = _request_headers(cfg, stream=True)
     variant = 0
+    include_thinking = should_disable_thinking(cfg)
     while True:
         payload = _build_payload(
             cfg,
@@ -754,17 +800,24 @@ def stream_chat_completion(
             temperature=temperature,
             max_tokens=max_tokens,
             variant_index=variant,
+            include_thinking=include_thinking,
         )
         next_variant: int | None = None
+        retry_without_thinking = False
         try:
             with httpx.Client(timeout=timeout_s) as client:
                 with client.stream("POST", url, json=payload, headers=headers) as response:
                     if response.status_code >= 400:
                         response.read()
                         raw_body = response.text
-                        next_variant = _next_variant(variant, response.status_code, raw_body)
-                        if next_variant is None:
-                            raise _http_error(response.status_code, raw_body, cfg.api_key)
+                        if include_thinking and response.status_code in (400, 422) and _mentions_thinking_param(raw_body):
+                            # Provider rejected the optional thinking field: retry once without it.
+                            include_thinking = False
+                            retry_without_thinking = True
+                        else:
+                            next_variant = _next_variant(variant, response.status_code, raw_body)
+                            if next_variant is None:
+                                raise _http_error(response.status_code, raw_body, cfg.api_key)
                     else:
                         content, model = _read_stream_completion(response, cfg, on_delta)
                         return ChatResult(content=content, model=model or cfg.model, usage=None)
@@ -772,6 +825,8 @@ def stream_chat_completion(
             raise LLMError(f"LLM request timed out after {timeout_s:.0f}s") from None
         except _NETWORK_ERRORS as exc:
             raise LLMError(f"LLM network error: {exc.__class__.__name__}") from None
+        if retry_without_thinking:
+            continue
         if next_variant is None:
             raise LLMError("LLM returned an unexpected response shape (RuntimeError)")
         variant = next_variant

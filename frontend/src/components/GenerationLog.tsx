@@ -9,7 +9,8 @@ import {
 import { copyText, fmtBytes, fmtCompact, fmtInt, paramValueText } from '../format';
 import type { GenerateAttempt, GenerateResponse } from '../types';
 import DrawingPreviewModal, { pickDrawingUrls } from './DrawingPreview';
-import { QaBadge, normalizeDrawingQA, qaIdentityText, truncateText } from './DrawingQa';
+import { DrawingQaDetails, QaBadge, normalizeDrawingQA, qaIdentityText, truncateText } from './DrawingQa';
+import InputImage from './InputImage';
 import { TaskLogLinks } from './LogExport';
 import { AssumptionsBlock, MaterialRow } from './MaterialNotes';
 import {
@@ -168,6 +169,27 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
         </div>
       ) : null}
 
+      {editHistory.length > 0 ? (
+        <details className="script gen-edit-history">
+          <summary title="展开 / 收起修订记录">
+            <IconChevronRight size={13} className="chev" />
+            <span>修订记录</span>
+            <span className="muted">（{editHistory.length} 次）</span>
+          </summary>
+          <ul className="gen-edit-list">
+            {editHistory.map((e, i) => (
+              <li key={`${e.revision}-${i}`}>
+                <b className="mono">版本 {e.revision}</b>
+                <span>{e.kind === 'cad' ? 'CAD 参数/脚本' : e.kind === 'drawing' ? '工程图' : e.kind}</span>
+                {e.at ? <span className="mono muted">{e.at}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+
+      <InputImage gen={gen} className="gen-input-image" />
+
       <TaskLogLinks taskId={gen.task_id} variant="gen" />
 
       <MaterialRow material={gen.material} massKg={metrics?.mass_kg} variant="gen" />
@@ -287,6 +309,8 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
         </div>
       ) : null}
 
+      {qa && qa.hasContent ? <DrawingQaDetails qa={qa} drawingError={drawingError} /> : null}
+
       {cadEditable || drawingEditable ? (
         <div className="gen-edit-row" aria-label="编辑入口">
           {cadEditable ? (
@@ -313,12 +337,18 @@ export default function GenerationLog({ gen, onEditCad, onEditDrawing }: Generat
       ) : null}
 
       {gen.attempts && gen.attempts.length > 0 ? (
-        <div className="attempts">
-          <div className="sub-label">生成尝试（{gen.attempts.length}）</div>
-          {gen.attempts.map((a, i) => (
-            <AttemptRow key={`${a.attempt_no}-${i}`} attempt={a} />
-          ))}
-        </div>
+        <details className="script gen-attempts">
+          <summary title="展开 / 收起生成尝试">
+            <IconChevronRight size={13} className="chev" />
+            <span>生成尝试</span>
+            <span className="muted">（{gen.attempts.length} 次）</span>
+          </summary>
+          <div className="attempts gen-attempts-body">
+            {gen.attempts.map((a, i) => (
+              <AttemptRow key={`${a.attempt_no}-${i}`} attempt={a} />
+            ))}
+          </div>
+        </details>
       ) : null}
 
       {paramEntries.length > 0 ? (

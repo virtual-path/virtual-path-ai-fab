@@ -16,6 +16,7 @@ from app.llm.client import (
     load_llm_config,
     mask_api_key,
     normalize_base_url,
+    should_disable_thinking,
     stream_chat_completion,
     test_llm_connection,
 )
@@ -1272,3 +1273,284 @@ def test_settings_llm_test_end_to_end_with_chat_completion_monkeypatch(client, m
     assert call["kwargs"]["max_tokens"] == 512
     assert call["kwargs"]["temperature"] == 0.0
     assert "sk-saved-key" not in response.text
+
+
+# --------------------------------------------------------------------------- thinking suppression (Ark / Doubao)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model"),
+    [
+        ("https://ark.cn-beijing.volces.com/api/plan/v3", "doubao-seed-2.2-turbo"),
+        ("https://ark.cn-beijing.volces.com/api/v3", "ep-2026-custom-endpoint"),
+        ("https://open.volcengineapi.com/v1", "seed-1.6-flash"),
+        ("https://ark.cn/v1", "any-model"),
+        ("https://gateway.example.com/v1", "doubao-pro-32k"),
+        ("https://api.example.com/v1", "seed-1.6"),
+    ],
+)
+def test_thinking_disable_detection_for_ark_and_doubao(base_url, model):
+    assert should_disable_thinking(_cfg(base_url=base_url, model=model)) is True
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model"),
+    [
+        ("https://api.deepseek.com/v1", "deepseek-chat"),
+        ("https://api.openai.com/v1", "gpt-4o"),
+        ("https://api.openai.com/v1", "o3"),
+        ("http://localhost:11434/v1", "qwen2.5vl"),
+        ("http://127.0.0.1:8000/v1", "vllm-model"),
+        ("https://api.example.com/v1", "seedream-3"),
+        ("https://notvolces.com/v1", "chat-model"),
+        ("https://volces.com.evil.example/v1", "chat-model"),
+        ("https://ark.cn.example.com/v1", "chat-model"),
+    ],
+)
+def test_thinking_disable_detection_is_narrow_for_other_providers(base_url, model):
+    assert should_disable_thinking(_cfg(base_url=base_url, model=model)) is False
+
+
+def test_doubao_chat_and_stream_payloads_include_thinking_disabled(monkeypatch):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if body["stream"]:
+            return _sse_response(
+                'data: {"model":"doubao-seed-2.2-turbo","choices":[{"delta":{"content":"stream ok"}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+        return _json_response(_completion("ok", model="doubao-seed-2.2-turbo"))
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(
+        base_url="https://ark.cn-beijing.volces.com/api/plan/v3",
+        model="doubao-seed-2.2-turbo",
+        api_key="ark-key",
+    )
+    chat = chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+    assert chat.content == "ok"
+    assert len(bodies) == 1
+    assert bodies[0]["thinking"] == {"type": "disabled"}
+    assert bodies[0]["max_tokens"] == 4096 and bodies[0]["stream"] is False
+    assert bodies[0]["messages"] == MESSAGES
+
+    streamed = stream_chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+    assert streamed.content == "stream ok"
+    assert len(bodies) == 2
+    assert bodies[1]["thinking"] == {"type": "disabled"}
+    assert bodies[1]["stream"] is True and bodies[1]["messages"] == MESSAGES
+
+    # multimodal content lists pass through untouched alongside the thinking field
+    multimodal = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "What color?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ],
+    }]
+    chat_completion(cfg, multimodal, timeout_s=5.0, temperature=0.0, max_tokens=256)
+    assert bodies[-1]["messages"] == multimodal
+    assert bodies[-1]["thinking"] == {"type": "disabled"}
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model"),
+    [
+        ("https://api.deepseek.com/v1", "deepseek-chat"),
+        ("https://api.openai.com/v1", "gpt-5"),
+        ("http://localhost:11434/v1", "qwen2.5vl"),
+    ],
+)
+def test_non_doubao_payloads_do_not_include_thinking(monkeypatch, base_url, model):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if body["stream"]:
+            return _sse_response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n')
+        return _json_response(_completion("ok"))
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(base_url=base_url, model=model)
+    chat_completion(cfg, MESSAGES, timeout_s=5.0)
+    stream_chat_completion(cfg, MESSAGES, timeout_s=5.0)
+    assert len(bodies) == 2
+    assert all("thinking" not in body for body in bodies)
+
+
+@pytest.mark.parametrize("status", [400, 422])
+def test_thinking_rejected_retries_once_without_thinking_then_succeeds(monkeypatch, status):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if len(bodies) == 1:
+            return _json_response(
+                {"error": {"message": "Unsupported parameter: thinking is not supported for this model"}},
+                status=status,
+            )
+        return _json_response(_completion("ok without thinking", model="doubao-seed-2.2-turbo"))
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(
+        base_url="https://ark.cn-beijing.volces.com/api/plan/v3",
+        model="doubao-seed-2.2-turbo",
+        api_key="ark-key",
+    )
+    result = chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+
+    assert result.content == "ok without thinking"
+    assert len(bodies) == 2
+    assert bodies[0]["thinking"] == {"type": "disabled"}
+    assert bodies[0]["max_tokens"] == 4096 and bodies[0]["temperature"] == 0.2
+    assert "thinking" not in bodies[1]
+    # retry keeps the same payload variant (compat ladder position unchanged)
+    assert bodies[1]["max_tokens"] == 4096 and bodies[1]["temperature"] == 0.2
+    assert bodies[1]["messages"] == MESSAGES
+
+
+def test_stream_thinking_rejected_retries_once_without_thinking_then_succeeds(monkeypatch):
+    bodies: list[dict] = []
+    responses: list[httpx.Response] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if len(bodies) == 1:
+            response = _json_response({"error": {"message": "thinking.type is not supported"}}, status=400)
+        else:
+            response = _sse_response('data: {"choices":[{"delta":{"content":"stream ok"}}]}\n\ndata: [DONE]\n\n')
+        responses.append(response)
+        return response
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(
+        base_url="https://ark.cn-beijing.volces.com/api/v3",
+        model="doubao-seed-2.2-turbo",
+        api_key="ark-key",
+    )
+    deltas: list[str] = []
+    result = stream_chat_completion(
+        cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096, on_delta=deltas.append
+    )
+
+    assert result.content == "stream ok" and deltas == ["stream ok"]
+    assert len(bodies) == 2
+    assert bodies[0]["thinking"] == {"type": "disabled"} and bodies[0]["stream"] is True
+    assert "thinking" not in bodies[1]
+    assert bodies[1]["max_tokens"] == 4096 and bodies[1]["stream"] is True
+    assert all(response.is_closed for response in responses)
+
+
+def test_thinking_rejected_is_retried_only_once_then_error_propagates(monkeypatch):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        return _json_response({"error": {"message": "thinking parameter rejected by gateway"}}, status=400)
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(base_url="https://ark.cn-beijing.volces.com/api/v3", model="doubao-seed-2.2-turbo", api_key="ark-key")
+    with pytest.raises(LLMError) as excinfo:
+        chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+
+    assert str(excinfo.value) == "LLM HTTP 400: thinking parameter rejected by gateway"
+    assert len(bodies) == 2
+    assert bodies[0]["thinking"] == {"type": "disabled"}
+    assert "thinking" not in bodies[1]
+
+
+def test_compat_ladder_keeps_thinking_param_across_variants(monkeypatch):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if len(bodies) == 1:
+            return _json_response(
+                {"error": {"message": "Unsupported parameter: 'max_tokens' is not supported. "
+                                      "Use 'max_completion_tokens' instead."}},
+                status=400,
+            )
+        if len(bodies) == 2:
+            return _json_response(
+                {"error": {"message": "Unsupported value: 'temperature' does not support 0.2 with this model."}},
+                status=400,
+            )
+        return _json_response(_completion("ok ladder", model="doubao-seed-2.2-turbo"))
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(base_url="https://ark.cn-beijing.volces.com/api/v3", model="doubao-seed-2.2-turbo", api_key="ark-key")
+    result = chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+
+    assert result.content == "ok ladder"
+    assert len(bodies) == 3
+    assert bodies[0]["thinking"] == {"type": "disabled"}
+    assert bodies[0]["max_tokens"] == 4096 and bodies[0]["temperature"] == 0.2
+    assert bodies[1]["thinking"] == {"type": "disabled"}
+    assert bodies[1]["max_completion_tokens"] == 4096 and bodies[1]["temperature"] == 0.2
+    assert "max_tokens" not in bodies[1]
+    assert bodies[2]["thinking"] == {"type": "disabled"}
+    assert bodies[2]["max_completion_tokens"] == 4096 and "temperature" not in bodies[2]
+
+
+def test_stream_compat_ladder_keeps_thinking_param_across_variants(monkeypatch):
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        bodies.append(body)
+        if len(bodies) == 1:
+            return _json_response(
+                {"error": {"message": "max_tokens is not supported, use max_completion_tokens"}}, status=400
+            )
+        if len(bodies) == 2:
+            return _json_response({"error": {"message": "temperature is not supported with this model"}}, status=422)
+        return _sse_response('data: {"choices":[{"delta":{"content":"stream ladder ok"}}]}\n\ndata: [DONE]\n\n')
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(base_url="https://ark.cn-beijing.volces.com/api/v3", model="doubao-seed-2.2-turbo", api_key="ark-key")
+    result = stream_chat_completion(cfg, MESSAGES, timeout_s=5.0, temperature=0.2, max_tokens=4096)
+
+    assert result.content == "stream ladder ok"
+    assert len(bodies) == 3
+    assert all(body["thinking"] == {"type": "disabled"} for body in bodies)
+    assert all(body["stream"] is True for body in bodies)
+    assert bodies[0]["max_tokens"] == 4096 and bodies[0]["temperature"] == 0.2
+    assert bodies[1]["max_completion_tokens"] == 4096 and bodies[1]["temperature"] == 0.2 and "max_tokens" not in bodies[1]
+    assert bodies[2]["max_completion_tokens"] == 4096 and "temperature" not in bodies[2]
+
+
+def test_connection_sends_thinking_disabled_for_ark_doubao(monkeypatch):
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content.decode("utf-8"))
+        return _json_response(
+            {"model": "doubao-seed-2.2-turbo", "choices": [{"message": {"content": "OK"}}]}
+        )
+
+    _patch_transport(monkeypatch, handler)
+    cfg = _cfg(
+        base_url="https://ark.cn-beijing.volces.com/api/plan/v3",
+        model="doubao-seed-2.2-turbo",
+        api_key="ark-key",
+    )
+    out = test_llm_connection(cfg)
+
+    assert out["ok"] is True and out["reply"] == "OK"
+    assert seen["body"]["thinking"] == {"type": "disabled"}
+    assert seen["body"]["max_tokens"] == 512 and seen["body"]["temperature"] == 0.0
+
+
+def test_default_llm_max_tokens_is_4096(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+    from app.config import get_settings
+
+    assert get_settings().llm_max_tokens == 4096

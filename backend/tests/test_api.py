@@ -37,6 +37,8 @@ def test_full_offline_pipeline(client):
     assert gen["material"]["id"] == "45" and gen["material"]["name"] == "45钢" and gen["material"]["source"] == "default"
     assert gen["material"]["standard"] == "GB/T 699-2015"
     assert gen["assumptions"] == []
+    # text-only generation: no reference image fields (explicit nulls, never base64)
+    assert gen["input_image_url"] is None and gen["input_image"] is None
     assert gen["metrics"]["mass_kg"] == pytest.approx(round(gen["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
     assert gen["metrics"]["mass_kg"] > 1.0
     task_id = gen["task_id"]

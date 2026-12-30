@@ -268,8 +268,19 @@ FALLBACKS: tuple[FallbackCase, ...] = (
 )
 
 
-def match_fallback(prompt: str) -> FallbackCase:
-    """Pick the cached script with the most keyword hits; default to the flange."""
+FALLBACK_UNMATCHED_MESSAGE = (
+    "离线缓存兜底无法匹配当前需求：仅支持 6 个内置示例零件（方形法兰盘、L 型支架、轴套、阶梯轴、铝制散热器、轴承座）。"
+    "当前为离线/缓存兜底（未调用或未成功调用 LLM）；请在「设置 → 模型」配置并启用 LLM（自动/实时模式）后重试。"
+)
+
+
+def match_fallback_with_score(prompt: str) -> tuple[FallbackCase | None, int]:
+    """Best keyword-matched cached script and its hit count; ``(None, 0)`` when nothing matches.
+
+    The score is the number of keyword hits (case-insensitive substring test) for the
+    winning case; a score of 0 means the prompt does not correspond to any of the six
+    built-in example parts, so callers must NOT substitute the default flange.
+    """
     text = (prompt or "").lower()
     best: FallbackCase | None = None
     best_score = 0
@@ -277,4 +288,14 @@ def match_fallback(prompt: str) -> FallbackCase:
         score = sum(1 for keyword in case.keywords if keyword.lower() in text)
         if score > best_score:
             best, best_score = case, score
-    return best or FALLBACKS[0]
+    return best, best_score
+
+
+def match_fallback(prompt: str) -> FallbackCase:
+    """Pick the cached script with the most keyword hits; default to the flange (back-compat).
+
+    Direct callers keep the historical default-to-flange behaviour; `generate_cad` uses
+    `match_fallback_with_score` so unmatched prompts never silently produce a flange.
+    """
+    case, _score = match_fallback_with_score(prompt)
+    return case or FALLBACKS[0]

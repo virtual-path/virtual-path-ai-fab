@@ -12,6 +12,20 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { loadStlGeometry, type StlLoadResult } from './stlLoader';
+import { smoothCreaseNormals } from './partGeometry';
+import {
+  applyPartStudioTheme,
+  applyPartStudioVisibility,
+  createPartStudio,
+  LINE_THEME,
+  makeBackdropTexture,
+  PART_THEME,
+  pixelRatioForQuality,
+  QUALITY_PRESETS,
+  type PartStudio,
+  type RenderQuality,
+  type SceneTheme,
+} from './studio';
 import {
   PLAYBACK_LAYOUT,
   samplePlayback,
@@ -22,6 +36,8 @@ import {
 import type { MachineState } from '../types';
 
 export type ViewMode = 'part' | 'line';
+export type { RenderQuality, SceneTheme } from './studio';
+export { pixelRatioForQuality, QUALITY_PRESETS } from './studio';
 
 export interface PartInfo {
   triangles: number;
@@ -37,10 +53,25 @@ export interface SceneOptions {
   callbacks?: SceneCallbacks;
   /** Returns the current playback time in simulation seconds. */
   getTime?: () => number;
+  /** UI theme (default 'light'). */
+  theme?: SceneTheme;
+  /** Render quality preset (default 'high'). */
+  renderQuality?: RenderQuality;
+  /** Part preview edge outline (default true). */
+  showEdges?: boolean;
+  /** Gentle part auto-rotation in part mode (default false). */
+  autoRotate?: boolean;
+  /** Floor / grid visibility for the part studio and line cell (default true). */
+  showGrid?: boolean;
+  /** Reduce decorative motion (auto-rotate, pulses, chevrons, label bob). */
+  reduceMotion?: boolean;
 }
 
-const BG_COLOR = 0x0a1529;
 const PART_TARGET_SIZE = 4.2;
+/** Gentle turntable speed for the part preview (rad/s, ~15 s per revolution). */
+const AUTO_ROTATE_SPEED = 0.42;
+/** Auto-rotation stays paused this long after the user stops dragging. */
+const AUTO_ROTATE_RESUME_MS = 1600;
 const FONT_STACK =
   '"Inter", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
 const MONO_STACK = '"JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace';
@@ -571,7 +602,7 @@ function makeWoodTexture(): THREE.CanvasTexture {
 }
 
 /** Safety-fence wire mesh (alpha cutout, tiled per panel via texture repeat). */
-function makeWireTexture(): THREE.CanvasTexture {
+function makeWireTexture(theme: SceneTheme): THREE.CanvasTexture {
   const S = 64;
   const canvas = document.createElement('canvas');
   canvas.width = S;
@@ -579,7 +610,9 @@ function makeWireTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, S, S);
-    ctx.strokeStyle = 'rgba(188, 208, 228, 0.92)';
+    // Dark theme: pale galvanised wire reads on navy. Light theme: steel blue
+    // wire keeps the fence visible against the porcelain floor.
+    ctx.strokeStyle = theme === 'dark' ? 'rgba(188, 208, 228, 0.92)' : 'rgba(70, 96, 126, 0.9)';
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     for (const p of [0, 16, 32, 48, 64]) {
@@ -589,7 +622,7 @@ function makeWireTexture(): THREE.CanvasTexture {
       ctx.lineTo(S, p);
     }
     ctx.stroke();
-    ctx.strokeStyle = 'rgba(228, 240, 252, 0.95)';
+    ctx.strokeStyle = theme === 'dark' ? 'rgba(228, 240, 252, 0.95)' : 'rgba(40, 64, 94, 0.95)';
     ctx.lineWidth = 2.8;
     ctx.beginPath();
     ctx.moveTo(0, 0.5);
@@ -1039,7 +1072,8 @@ function addHazardPlane(
 // Line material palette (shared across the cell, disposed with the line group)
 // ---------------------------------------------------------------------------
 
-function makeLineMaterials() {
+function makeLineMaterials(theme: SceneTheme) {
+  const L = LINE_THEME[theme];
   const pbr = (
     color: number,
     roughness: number,
@@ -1053,7 +1087,7 @@ function makeLineMaterials() {
   const pegTex = makePegboardTexture();
   const ctrlTex = makeCtrlScreenTexture();
   const glowTex = makeGlowTexture();
-  const wireTex = makeWireTexture();
+  const wireTex = makeWireTexture(theme);
 
   const wire = pbr(0xffffff, 0.5, 0.55, {
     map: wireTex,
@@ -1080,29 +1114,36 @@ function makeLineMaterials() {
     envMapIntensity: 1.6,
   });
   glass.userData.noShadow = true;
-  const floorMark = pbr(0xe8b520, 0.68, 0.08, { emissive: 0x3a2a05, emissiveIntensity: 0.25 });
+  const floorMark = pbr(L.floorMarkColor, 0.68, 0.08, {
+    emissive: L.floorMarkEmissive,
+    emissiveIntensity: L.floorMarkEmissiveIntensity,
+  });
   floorMark.userData.noShadow = true;
   const lightPool = new THREE.MeshBasicMaterial({
     map: glowTex,
-    color: 0x2e67ad,
+    color: L.lightPoolColor,
     transparent: true,
-    opacity: 0.42,
+    opacity: L.lightPoolOpacity,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     toneMapped: false,
   });
   lightPool.userData.noShadow = true;
 
+  // Light theme keeps the same machine liveries; only the palest sheet-metal
+  // bodies are nudged a touch darker so they separate from the porcelain floor.
+  const light = theme === 'light';
+
   return {
-    floor: pbr(0x071120, 0.94, 0.12),
-    deck: pbr(0x0d1a2d, 0.6, 0.34),
-    pad: pbr(0x0a1423, 0.84, 0.3),
-    plinth: pbr(0x182538, 0.62, 0.45),
+    floor: pbr(L.floorColor, L.floorRoughness, L.floorMetalness),
+    deck: pbr(L.deckColor, L.deckRoughness, L.deckMetalness),
+    pad: pbr(L.padColor, L.padRoughness, L.padMetalness),
+    plinth: pbr(L.plinthColor, 0.62, 0.45),
     steel: pbr(0x9aaabf, 0.32, 0.85),
     steelDark: pbr(0x33435a, 0.45, 0.78),
     gunmetal: pbr(0x1a2535, 0.5, 0.62),
-    galv: pbr(0xaebac7, 0.46, 0.74),
-    aluminum: pbr(0xc9d4e1, 0.28, 0.88),
+    galv: pbr(light ? 0x9fadbe : 0xaebac7, 0.46, 0.74),
+    aluminum: pbr(light ? 0xbfcad9 : 0xc9d4e1, 0.28, 0.88),
     rubber: pbr(0x0d121a, 0.92, 0.04),
     plastic: pbr(0x182334, 0.58, 0.12),
     windowCavity: pbr(0x050d18, 0.86, 0.2),
@@ -1117,12 +1158,12 @@ function makeLineMaterials() {
     safetyRed: pbr(0xd23b32, 0.45, 0.22),
     blue: pbr(0x2766bf, 0.42, 0.3),
     teal: pbr(0x12918e, 0.42, 0.32),
-    white: pbr(0xdde6f0, 0.42, 0.22),
-    bodyMill: pbr(0xb9c4d3, 0.44, 0.26),
-    bodyTurn: pbr(0x8faabd, 0.42, 0.3),
+    white: pbr(light ? 0xd2dce8 : 0xdde6f0, 0.42, 0.22),
+    bodyMill: pbr(light ? 0xa9b9cc : 0xb9c4d3, 0.44, 0.26),
+    bodyTurn: pbr(light ? 0x819db3 : 0x8faabd, 0.42, 0.3),
     bodyBore: pbr(0x5c7592, 0.45, 0.32),
     bodyDrill: pbr(0x3c6fab, 0.44, 0.28),
-    bodyInspect: pbr(0xc7d2e0, 0.42, 0.25),
+    bodyInspect: pbr(light ? 0xb7c6d8 : 0xc7d2e0, 0.42, 0.25),
     bodyBench: pbr(0x2a3f5c, 0.46, 0.34),
     bodySaw: pbr(0xc7872c, 0.46, 0.25),
     bodyGeneric: pbr(0x677a93, 0.46, 0.3),
@@ -2092,6 +2133,8 @@ interface LineRuntime {
   fitPoints: Array<[number, number, number]>;
   /** Palette materials owned by this runtime (including ones unused by the current op mix). */
   materials: THREE.Material[];
+  /** Floor grid segments (cell deck + distant surround) toggled by `showGrid`. */
+  grids: THREE.LineSegments[];
 }
 
 interface PartFit {
@@ -2099,6 +2142,8 @@ interface PartFit {
   spanH: number;
   spanW: number;
 }
+
+type BackdropKey = 'part' | 'line';
 
 // ---------------------------------------------------------------------------
 // Scene controller
@@ -2113,15 +2158,31 @@ export class FabScene {
   private readonly callbacks: SceneCallbacks;
   private getTime: () => number;
   private readonly envRT: THREE.WebGLRenderTarget;
-  private readonly reducedMotion: boolean;
+  /** OS-level prefers-reduced-motion; combined with the `reduceMotion` option. */
+  private readonly systemReducedMotion: boolean;
+
+  // Live options (all can be changed through the public setters).
+  private theme: SceneTheme;
+  private quality: RenderQuality;
+  private showEdges: boolean;
+  private autoRotate: boolean;
+  private showGrid: boolean;
+  private reduceMotion: boolean;
 
   private readonly hemi: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
   private readonly fillLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
 
+  private readonly backdrops: Record<BackdropKey, Record<SceneTheme, THREE.CanvasTexture>>;
+  private readonly studio: PartStudio;
   private readonly partStage: THREE.Group;
   private partGroup: THREE.Group | null = null;
+  private partSpinner: THREE.Group | null = null;
+  private partBodyMat: THREE.MeshPhysicalMaterial | null = null;
+  private partEdgeMat: THREE.LineBasicMaterial | null = null;
+  private partEdgeLines: THREE.LineSegments | null = null;
+  private partAxisMats: Partial<Record<'x' | 'y' | 'z', THREE.LineBasicMaterial>> = {};
   private partFit: PartFit | null = null;
   private partToken = 0;
 
@@ -2135,15 +2196,29 @@ export class FabScene {
   private readonly resizeObserver: ResizeObserver | null = null;
   private width = 0;
   private height = 0;
+  private currentPixelRatio = 0;
   private raf = 0;
   private disposed = false;
   private mode: ViewMode = 'part';
+
+  // Part turntable state.
+  private spinSpeed = 0;
+  private interacting = false;
+  private lastInteract = -1e9;
+  private lastTick = 0;
 
   constructor(canvas: HTMLCanvasElement, container: HTMLElement, options: SceneOptions = {}) {
     this.container = container;
     this.callbacks = options.callbacks ?? {};
     this.getTime = options.getTime ?? (() => 0);
-    this.reducedMotion =
+    this.theme = options.theme === 'dark' ? 'dark' : 'light';
+    this.quality =
+      options.renderQuality && options.renderQuality in QUALITY_PRESETS ? options.renderQuality : 'high';
+    this.showEdges = options.showEdges !== false;
+    this.autoRotate = options.autoRotate === true;
+    this.showGrid = options.showGrid !== false;
+    this.reduceMotion = options.reduceMotion === true;
+    this.systemReducedMotion =
       typeof window !== 'undefined' &&
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -2154,16 +2229,14 @@ export class FabScene {
       alpha: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.applyPixelRatio();
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(BG_COLOR);
-    this.scene.fog = new THREE.Fog(BG_COLOR, 26, 95);
+    this.scene.fog = new THREE.Fog(LINE_THEME[this.theme].fogColor, 26, 95);
 
     // Studio-like environment for metallic reflections.
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -2171,8 +2244,18 @@ export class FabScene {
     this.envRT = pmrem.fromScene(envScene, 0.04);
     envScene.dispose();
     pmrem.dispose();
-    this.scene.environment = this.envRT.texture;
-    this.scene.environmentIntensity = 0.6;
+
+    // Screen-space studio gradients per mode + theme (tone-mapping independent).
+    this.backdrops = {
+      part: {
+        dark: makeBackdropTexture('part', 'dark'),
+        light: makeBackdropTexture('part', 'light'),
+      },
+      line: {
+        dark: makeBackdropTexture('line', 'dark'),
+        light: makeBackdropTexture('line', 'light'),
+      },
+    };
 
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.05, 700);
     this.camera.position.set(6, 5.2, 9.5);
@@ -2184,60 +2267,51 @@ export class FabScene {
     this.controls.zoomSpeed = 0.9;
     this.controls.panSpeed = 0.8;
     this.controls.target.set(0, 1.2, 0);
+    this.controls.addEventListener('start', this.onControlStart);
+    this.controls.addEventListener('end', this.onControlEnd);
 
-    // Lights
+    // Lights (colours / intensities are applied by applyLighting()).
     this.hemi = new THREE.HemisphereLight(0xbdd7ff, 0x0a1730, 0.6);
     this.scene.add(this.hemi);
 
     this.keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
     this.keyLight.position.set(7, 11, 8);
     this.keyLight.castShadow = true;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.bias = -0.0004;
-    this.keyLight.shadow.normalBias = 0.02;
+    this.keyLight.shadow.normalBias = 0.028;
     this.keyLight.shadow.radius = 3;
-    this.keyLight.shadow.camera.near = 0.5;
-    this.keyLight.shadow.camera.far = 90;
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
     this.fillLight = new THREE.DirectionalLight(0x8fc2ff, 0.5);
     this.fillLight.position.set(-9, 6, 7);
     this.scene.add(this.fillLight);
+    this.scene.add(this.fillLight.target);
 
     this.rimLight = new THREE.DirectionalLight(0x38bdf8, 0.85);
     this.rimLight.position.set(-8, 9, -12);
     this.scene.add(this.rimLight);
+    this.scene.add(this.rimLight.target);
 
-    // Part-mode stage: floor + grid.
-    this.partStage = new THREE.Group();
-    const floorMat = new THREE.MeshStandardMaterial({
-      color: 0x0d1e3d,
-      roughness: 0.94,
-      metalness: 0.08,
-    });
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), floorMat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -0.012;
-    floor.receiveShadow = true;
-    this.partStage.add(floor);
-
-    const grid = new THREE.GridHelper(30, 30, 0x2f628f, 0x172b45);
-    const gridMat = grid.material as THREE.Material;
-    gridMat.transparent = true;
-    gridMat.opacity = 0.5;
-    gridMat.depthWrite = false;
-    grid.position.y = 0.004;
-    this.partStage.add(grid);
-
+    // Part-mode studio: floor disc + fading grid + turntable ring + shadow rig.
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    this.studio = createPartStudio(Math.max(1, maxAniso));
+    this.partStage = this.studio.group;
+    this.partStage.visible = false;
     this.scene.add(this.partStage);
+    // The studio is born in its dark palette; sync it to the initial option.
+    this.applyPartStudioTheme();
 
-    this.applyMode();
+    this.applyMode(false);
     this.resize();
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(container);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', this.onWindowResize);
     }
 
     this.raf = requestAnimationFrame(this.tick);
@@ -2250,7 +2324,98 @@ export class FabScene {
   setMode(mode: ViewMode): void {
     if (this.disposed) return;
     this.mode = mode;
-    this.applyMode();
+    this.applyMode(false);
+  }
+
+  /** UI theme ('light' | 'dark'); updates part studio, line cell, lights and backdrops live. */
+  setTheme(theme: SceneTheme): void {
+    if (this.disposed || (theme !== 'light' && theme !== 'dark') || theme === this.theme) return;
+    this.theme = theme;
+    this.applyPartStudioTheme();
+    this.rebuildLineForTheme();
+    this.applyMode(true);
+  }
+
+  /** Render quality ('low' | 'medium' | 'high' | 'ultra'); applies live without reloading the STL. */
+  setRenderQuality(quality: RenderQuality): void {
+    if (this.disposed || !(quality in QUALITY_PRESETS) || quality === this.quality) return;
+    this.quality = quality;
+    this.applyPixelRatio();
+    this.applyPartMaterialLook();
+    this.applyLineQuality();
+    this.applyMode(true);
+  }
+
+  /** Toggle the part-preview edge outline overlay live. */
+  setShowEdges(show: boolean): void {
+    if (this.disposed) return;
+    this.showEdges = !!show;
+    this.applyPartEdgeStyle();
+  }
+
+  /** Toggle gentle part auto-rotation (still suppressed by reduceMotion). */
+  setAutoRotate(enable: boolean): void {
+    if (this.disposed) return;
+    this.autoRotate = !!enable;
+  }
+
+  /** Toggle floor + grid decoration in both the part studio and the line cell. */
+  setShowGrid(show: boolean): void {
+    if (this.disposed) return;
+    this.showGrid = !!show;
+    this.applyPartStudioVisibility();
+    if (this.line) {
+      for (const grid of this.line.grids) grid.visible = this.showGrid;
+    }
+  }
+
+  /** Reduce decorative motion (turntable, pulses, chevron flow, label bob). */
+  setReduceMotion(reduce: boolean): void {
+    if (this.disposed) return;
+    this.reduceMotion = !!reduce;
+  }
+
+  /** Reset the camera to the mode's automatic fit and clear the part turntable spin. */
+  resetView(): void {
+    if (this.disposed) return;
+    if (this.partSpinner) this.partSpinner.rotation.y = 0;
+    this.spinSpeed = 0;
+    const isLine = this.mode === 'line' && this.line !== null;
+    const pose = isLine ? this.computeLinePose() : this.computePartPose();
+    if (pose) {
+      this.applyPose(pose);
+    } else {
+      this.camera.position.set(6, 5.2, 9.5);
+      this.controls.target.set(0, 1.2, 0);
+      this.controls.update();
+    }
+  }
+
+  /** Lightweight runtime diagnostics (used by QA harnesses and smoke tests). */
+  getStats(): Record<string, number | boolean | string> {
+    const info = this.renderer.info;
+    return {
+      mode: this.mode === 'line' && this.line ? 'line' : 'part',
+      theme: this.theme,
+      quality: this.quality,
+      pixelRatio: this.currentPixelRatio,
+      shadowCasting: this.keyLight.castShadow,
+      shadowMapSize: this.keyLight.shadow.mapSize.x,
+      environment: this.scene.environment !== null,
+      showEdges: this.showEdges,
+      showGrid: this.showGrid,
+      autoRotate: this.autoRotate,
+      reduceMotion: this.reduceMotion,
+      partSpin: this.partSpinner ? this.partSpinner.rotation.y : 0,
+      partLoaded: this.partGroup !== null,
+      lineLoaded: this.line !== null,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs ? info.programs.length : 0,
+      calls: info.render.calls,
+      triangles: info.render.triangles,
+      disposed: this.disposed,
+    };
   }
 
   /** Load (or clear, with an empty url) the part STL. Stale loads are discarded. */
@@ -2259,7 +2424,7 @@ export class FabScene {
     const token = ++this.partToken;
     this.disposePartGroup();
     if (!url) {
-      this.applyMode();
+      this.applyMode(false);
       return;
     }
     try {
@@ -2283,7 +2448,7 @@ export class FabScene {
   clearPart(): void {
     this.partToken++;
     this.disposePartGroup();
-    this.applyMode();
+    this.applyMode(false);
   }
 
   /** Replace the factory-cell geometry used by line playback. */
@@ -2297,7 +2462,7 @@ export class FabScene {
       this.line = this.buildLine(plan);
       this.scene.add(this.line.group);
     }
-    this.applyMode();
+    this.applyMode(false);
   }
 
   private disposeLineRuntime(rt: LineRuntime): void {
@@ -2311,15 +2476,16 @@ export class FabScene {
     for (const mat of rt.materials) disposeMaterial(mat);
   }
 
-  setTimeProvider(fn: () => number): void {
-    this.getTime = fn;
-  }
-
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.resizeObserver?.disconnect();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.onWindowResize);
+    }
+    this.controls.removeEventListener('start', this.onControlStart);
+    this.controls.removeEventListener('end', this.onControlEnd);
     this.partToken++;
     this.disposePartGroup();
     if (this.line) {
@@ -2327,88 +2493,220 @@ export class FabScene {
       this.line = null;
     }
     disposeObject(this.partStage);
+    for (const key of ['part', 'line'] as const) {
+      for (const th of ['dark', 'light'] as const) this.backdrops[key][th].dispose();
+    }
+    const shadowMap = this.keyLight.shadow.map;
+    if (shadowMap) {
+      shadowMap.dispose();
+      this.keyLight.shadow.map = null;
+    }
+    this.scene.environment = null;
     this.controls.dispose();
     this.envRT.dispose();
     this.renderer.dispose();
   }
 
   // -------------------------------------------------------------------------
+  // Options -> renderer / theme helpers
+  // -------------------------------------------------------------------------
+
+  private get reduced(): boolean {
+    return this.reduceMotion || this.systemReducedMotion;
+  }
+
+  private applyPixelRatio(): void {
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const next = pixelRatioForQuality(this.quality, dpr);
+    if (Math.abs(next - this.currentPixelRatio) < 1e-3) return;
+    this.currentPixelRatio = next;
+    this.renderer.setPixelRatio(next);
+    if (this.width > 0 && this.height > 0) {
+      this.renderer.setSize(this.width, this.height, false);
+    }
+  }
+
+  private applyPartStudioTheme(): void {
+    const T = PART_THEME[this.theme];
+    applyPartStudioTheme(this.studio, this.theme);
+    if (this.partBodyMat) this.partBodyMat.color.setHex(T.bodyColor);
+    const axis = this.partAxisMats;
+    if (axis.x) axis.x.color.setHex(T.axisColors[0]);
+    if (axis.y) axis.y.color.setHex(T.axisColors[1]);
+    if (axis.z) axis.z.color.setHex(T.axisColors[2]);
+    this.applyPartMaterialLook();
+    this.applyPartEdgeStyle();
+  }
+
+  private applyPartStudioVisibility(): void {
+    applyPartStudioVisibility(this.studio, this.showGrid, this.partGroup !== null);
+  }
+
+  /** PBR look of the part body for the current theme + quality (live). */
+  private applyPartMaterialLook(): void {
+    const mat = this.partBodyMat;
+    if (!mat) return;
+    const preset = QUALITY_PRESETS[this.quality];
+    const T = PART_THEME[this.theme];
+    mat.metalness = preset.partMetalness;
+    mat.roughness = preset.partRoughness;
+    mat.clearcoat = preset.partClearcoat;
+    mat.clearcoatRoughness = preset.partClearcoat > 0 ? 0.32 : 0;
+    mat.envMapIntensity = preset.partEnv ? T.envIntensity * preset.partEnvIntensity : 0;
+  }
+
+  private applyPartEdgeStyle(): void {
+    const T = PART_THEME[this.theme];
+    if (this.partEdgeMat) {
+      this.partEdgeMat.color.setHex(T.edgeColor);
+      this.partEdgeMat.opacity = T.edgeOpacity;
+    }
+    if (this.partEdgeLines) this.partEdgeLines.visible = this.showEdges;
+  }
+
+  private applyLineQuality(): void {
+    const rt = this.line;
+    if (!rt) return;
+    const accents = QUALITY_PRESETS[this.quality].lineAccents;
+    for (const st of rt.stationRts) st.accent.visible = accents;
+  }
+
+  private rebuildLineForTheme(): void {
+    const rt = this.line;
+    if (!rt) return;
+    const plan = rt.plan;
+    const wasVisible = rt.group.visible;
+    this.disposeLineRuntime(rt);
+    this.line = null;
+    const next = this.buildLine(plan);
+    this.line = next;
+    this.scene.add(next.group);
+    next.group.visible = wasVisible;
+  }
+
+  // -------------------------------------------------------------------------
   // Mode / camera
   // -------------------------------------------------------------------------
 
-  private applyMode(): void {
+  private applyMode(keepCamera: boolean): void {
     const lineRt = this.line;
     const isLine = this.mode === 'line' && lineRt !== null;
 
     this.partStage.visible = !isLine;
     if (this.partGroup) this.partGroup.visible = !isLine;
     if (lineRt) lineRt.group.visible = isLine;
+    this.applyPartStudioVisibility();
 
-    const fog = this.scene.fog as THREE.Fog;
+    // Backdrop + environment + exposure.
+    const T = isLine ? LINE_THEME[this.theme] : PART_THEME[this.theme];
+    this.scene.background = this.backdrops[isLine ? 'line' : 'part'][this.theme];
+    (this.scene.fog as THREE.Fog).color.setHex(T.fogColor);
+    this.renderer.toneMappingExposure = T.exposure;
+    const preset = QUALITY_PRESETS[this.quality];
+    if (isLine) {
+      // Line metals always keep an environment so PBR steel never goes black.
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = T.envIntensity * preset.lineEnvScale;
+    } else {
+      this.scene.environment = preset.partEnv ? this.envRT.texture : null;
+      this.scene.environmentIntensity = T.envIntensity;
+    }
+
+    // Camera fit (auto pose) and orbit limits.
+    const pose = isLine && lineRt ? this.computeLinePose() : this.computePartPose();
+    if (pose) {
+      this.configureCameraBounds(pose);
+      if (!keepCamera) {
+        this.camera.position.copy(pose.position);
+        this.controls.target.copy(pose.target);
+      }
+    } else if (!keepCamera) {
+      this.autoPose = null;
+    }
+
+    if (isLine) {
+      this.controls.minAzimuthAngle = -Math.PI * 0.42;
+      this.controls.maxAzimuthAngle = Math.PI * 0.42;
+      this.controls.minPolarAngle = 0.12;
+      this.controls.maxPolarAngle = Math.PI * 0.475;
+    } else {
+      this.controls.minAzimuthAngle = -Infinity;
+      this.controls.maxAzimuthAngle = Infinity;
+      this.controls.minPolarAngle = 0.05;
+      this.controls.maxPolarAngle = Math.PI * 0.495;
+    }
+
+    this.applyLighting(isLine);
+    this.controls.update();
+  }
+
+  private applyLighting(isLine: boolean): void {
+    const T = isLine ? LINE_THEME[this.theme] : PART_THEME[this.theme];
+    const preset = QUALITY_PRESETS[this.quality];
+    this.hemi.color.setHex(T.hemiSky);
+    this.hemi.groundColor.setHex(T.hemiGround);
+    this.hemi.intensity = T.hemiIntensity;
+    this.keyLight.color.setHex(T.keyColor);
+    this.keyLight.intensity = T.keyIntensity;
+    this.fillLight.color.setHex(T.fillColor);
+    this.fillLight.intensity = T.fillIntensity;
+    this.rimLight.color.setHex(T.rimColor);
+    this.rimLight.intensity = T.rimIntensity;
+
     const shadowCam = this.keyLight.shadow.camera;
-
-    if (isLine && lineRt) {
-      const { centerX, totalLen } = lineRt.bounds;
+    let shadowSize: number;
+    if (isLine && this.line) {
+      const { centerX, totalLen } = this.line.bounds;
       const halfW = totalLen / 2 + 4;
-
       this.keyLight.position.set(centerX - 7, 27, 16);
       this.keyLight.target.position.set(centerX, 0.8, 0.2);
-      this.keyLight.intensity = 2.25;
+      this.fillLight.position.set(centerX - 16, 9, 12);
+      this.fillLight.target.position.set(centerX, 0.8, 0.2);
+      this.rimLight.position.set(centerX - 12, 11, -14);
+      this.rimLight.target.position.set(centerX, 1.0, 0);
       shadowCam.left = -halfW;
       shadowCam.right = halfW;
       shadowCam.top = 16;
       shadowCam.bottom = -16;
       shadowCam.near = 1;
       shadowCam.far = 100;
-      shadowCam.updateProjectionMatrix();
-
-      this.fillLight.position.set(centerX - 16, 9, 12);
-      this.fillLight.intensity = 0.42;
-      this.rimLight.position.set(centerX - 12, 11, -14);
-      this.rimLight.intensity = 0.95;
-
-      this.hemi.intensity = 0.52;
-      this.scene.environmentIntensity = 0.62;
-
-      this.controls.minAzimuthAngle = -Math.PI * 0.42;
-      this.controls.maxAzimuthAngle = Math.PI * 0.42;
-      this.controls.minPolarAngle = 0.12;
-      this.controls.maxPolarAngle = Math.PI * 0.475;
-
-      const pose = this.computeLinePose();
-      if (pose) this.applyPose(pose, fog);
+      shadowSize = preset.lineShadowSize;
     } else {
-      this.keyLight.position.set(7, 11, 8);
-      this.keyLight.target.position.set(0, 1.2, 0);
-      this.keyLight.intensity = 2.0;
-      shadowCam.left = -7;
-      shadowCam.right = 7;
-      shadowCam.top = 8.5;
-      shadowCam.bottom = -7;
+      this.keyLight.position.set(6.4, 10, 7.6);
+      this.keyLight.target.position.set(0, 0.55, 0);
+      this.fillLight.position.set(-8, 5.5, 6.2);
+      this.fillLight.target.position.set(0, 0.6, 0);
+      this.rimLight.position.set(-6.2, 7.4, -9);
+      this.rimLight.target.position.set(0, 0.8, 0);
+      shadowCam.left = -6.8;
+      shadowCam.right = 6.8;
+      shadowCam.top = 6.8;
+      shadowCam.bottom = -6.8;
       shadowCam.near = 0.5;
-      shadowCam.far = 45;
-      shadowCam.updateProjectionMatrix();
-
-      this.hemi.intensity = 0.55;
-      this.fillLight.intensity = 0.45;
-      this.rimLight.intensity = 0.85;
-      this.scene.environmentIntensity = 0.5;
-
-      this.controls.minAzimuthAngle = -Infinity;
-      this.controls.maxAzimuthAngle = Infinity;
-      this.controls.minPolarAngle = 0.05;
-      this.controls.maxPolarAngle = Math.PI * 0.495;
-
-      const pose = this.computePartPose();
-      if (pose) this.applyPose(pose, fog);
-      else this.autoPose = null;
+      shadowCam.far = 34;
+      shadowSize = preset.partShadowSize;
     }
-    this.controls.update();
+    shadowCam.updateProjectionMatrix();
+    this.keyLight.shadow.radius = T.shadowRadius;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = isLine ? 0.03 : 0.026;
+
+    const shadowOn = shadowSize > 0;
+    if (this.keyLight.castShadow !== shadowOn) {
+      this.keyLight.castShadow = shadowOn;
+    }
+    if (shadowOn && this.keyLight.shadow.mapSize.x !== shadowSize) {
+      this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+      const oldMap = this.keyLight.shadow.map;
+      if (oldMap) {
+        oldMap.dispose();
+        this.keyLight.shadow.map = null;
+      }
+    }
   }
 
-  private applyPose(pose: ViewPose, fog: THREE.Fog): void {
-    this.camera.position.copy(pose.position);
-    this.controls.target.copy(pose.target);
+  private configureCameraBounds(pose: ViewPose): void {
+    const fog = this.scene.fog as THREE.Fog;
     const dist = pose.position.distanceTo(pose.target);
     fog.near = dist * 1.12;
     fog.far = dist * 2.9 + 40;
@@ -2418,8 +2716,30 @@ export class FabScene {
       position: pose.position.clone(),
       target: pose.target.clone(),
     };
+  }
+
+  private applyPose(pose: ViewPose): void {
+    this.camera.position.copy(pose.position);
+    this.controls.target.copy(pose.target);
+    this.configureCameraBounds(pose);
     this.controls.update();
   }
+
+  private onControlStart = (): void => {
+    this.interacting = true;
+    this.lastInteract = performance.now();
+  };
+
+  private onControlEnd = (): void => {
+    this.interacting = false;
+    this.lastInteract = performance.now();
+  };
+
+  private onWindowResize = (): void => {
+    if (this.disposed) return;
+    this.applyPixelRatio();
+    this.resize();
+  };
 
   private computePartPose(): ViewPose | null {
     const fit = this.partFit;
@@ -2494,7 +2814,14 @@ export class FabScene {
       disposeObject(this.partGroup);
       this.partGroup = null;
     }
+    this.partSpinner = null;
+    this.partBodyMat = null;
+    this.partEdgeMat = null;
+    this.partEdgeLines = null;
+    this.partAxisMats = {};
     this.partFit = null;
+    this.spinSpeed = 0;
+    this.applyPartStudioVisibility();
     if (this.inlinePartGeometry) {
       this.inlinePartGeometry.dispose();
       this.inlinePartGeometry = null;
@@ -2522,6 +2849,11 @@ export class FabScene {
     geometry.translate(0, -rotatedBox.min.y, 0);
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
+
+    // Raw STL soup has flat per-face normals; smooth across shallow creases
+    // (bores, fillets, cylinders) while keeping machined edges hard.
+    smoothCreaseNormals(geometry, 36);
+
     const box = geometry.boundingBox ?? new THREE.Box3();
     const size = new THREE.Vector3();
     box.getSize(size);
@@ -2535,46 +2867,73 @@ export class FabScene {
     const group = new THREE.Group();
     group.name = 'part';
 
-    // Machined metallic slate body.
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x8399b8,
-      metalness: 0.72,
-      roughness: 0.38,
-      envMapIntensity: 0.85,
+    // Rotating assembly: mesh + edge overlay spin together around Y.
+    const spinner = new THREE.Group();
+    spinner.name = 'part-spinner';
+    group.add(spinner);
+
+    const T = PART_THEME[this.theme];
+    const bodyMat = new THREE.MeshPhysicalMaterial({
+      color: T.bodyColor,
+      metalness: 0.38,
+      roughness: 0.3,
+      clearcoat: 0.24,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: T.envIntensity,
+      // Push the solid back a hair so the edge overlay never z-fights.
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     });
     const mesh = new THREE.Mesh(geometry, bodyMat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
-    group.add(mesh);
+    spinner.add(mesh);
 
-    // Crisp feature edges for a machined look (skipped for very dense meshes).
-    if (result.triangles > 0 && result.triangles <= 90000) {
+    // Crisp feature edges for a machined look (skipped for extremely dense meshes).
+    let edgeMat: THREE.LineBasicMaterial | null = null;
+    let edgeLines: THREE.LineSegments | null = null;
+    if (result.triangles > 0 && result.triangles <= 160000) {
       const edges = new THREE.EdgesGeometry(geometry, 26);
-      const edgeLines = new THREE.LineSegments(
-        edges,
-        new THREE.LineBasicMaterial({ color: 0x081120, transparent: true, opacity: 0.45 }),
-      );
-      group.add(edgeLines);
+      edgeMat = new THREE.LineBasicMaterial({
+        color: T.edgeColor,
+        transparent: true,
+        opacity: T.edgeOpacity,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      edgeLines = new THREE.LineSegments(edges, edgeMat);
+      edgeLines.renderOrder = 2;
+      edgeLines.visible = this.showEdges;
+      spinner.add(edgeLines);
     }
 
     // --- Dimension markers: CAD X (red), CAD Y (green), CAD Z (blue) ------
+    // Kept outside the spinner so annotations stay put while the part rotates.
     const bbox = result.bbox;
     const ox = box.max.x + 0.34;
     const oz = box.max.z + 0.34;
     const yLine = 0.025;
-
-    const addAxis = (a: THREE.Vector3, b: THREE.Vector3, color: number) => {
+    const axisMats: Partial<Record<'x' | 'y' | 'z', THREE.LineBasicMaterial>> = {};
+    const addAxis = (kind: 'x' | 'y' | 'z', a: THREE.Vector3, b: THREE.Vector3) => {
       const g = new THREE.BufferGeometry().setFromPoints([a, b]);
-      const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.92, toneMapped: false });
+      const m = new THREE.LineBasicMaterial({
+        color: T.axisColors[kind === 'x' ? 0 : kind === 'y' ? 1 : 2],
+        transparent: true,
+        opacity: 0.95,
+        toneMapped: false,
+      });
+      axisMats[kind] = m;
       group.add(new THREE.Line(g, m));
     };
     // X axis (along world +X, CAD X)
-    addAxis(new THREE.Vector3(ox, yLine, oz), new THREE.Vector3(box.min.x - 0.25, yLine, oz), 0xf87171);
+    addAxis('x', new THREE.Vector3(ox, yLine, oz), new THREE.Vector3(box.min.x - 0.25, yLine, oz));
     // CAD Y axis (maps to world -Z)
-    addAxis(new THREE.Vector3(ox, yLine, oz), new THREE.Vector3(ox, yLine, box.min.z - 0.25), 0x4ade80);
+    addAxis('y', new THREE.Vector3(ox, yLine, oz), new THREE.Vector3(ox, yLine, box.min.z - 0.25));
     // CAD Z axis (height, world +Y)
-    addAxis(new THREE.Vector3(ox, 0.0, oz), new THREE.Vector3(ox, box.max.y + 0.3, oz), 0x60a5fa);
+    addAxis('z', new THREE.Vector3(ox, 0.0, oz), new THREE.Vector3(ox, box.max.y + 0.3, oz));
 
+    // Dark glass dimension chips stay readable on both studio themes.
     const lx = makeDimLabel(`X ${bbox.x.toFixed(1)} mm`, '#fca5a5');
     lx.position.set(box.min.x + 0.35, 0.25, oz + 0.62);
     group.add(lx);
@@ -2588,6 +2947,20 @@ export class FabScene {
     group.add(lz);
 
     this.partGroup = group;
+    this.partSpinner = spinner;
+    this.partBodyMat = bodyMat;
+    this.partEdgeMat = edgeMat;
+    this.partEdgeLines = edgeLines;
+    this.partAxisMats = axisMats;
+    this.spinSpeed = 0;
+
+    // Contact-shadow blob sized to the part footprint.
+    this.studio.blob.scale.set(size.x * 1.5 + 0.9, size.z * 1.5 + 0.9, 1);
+
+    this.applyPartMaterialLook();
+    this.applyPartEdgeStyle();
+    this.applyPartStudioVisibility();
+
     group.visible = this.mode !== 'line' || this.line === null;
     this.scene.add(group);
 
@@ -2599,8 +2972,7 @@ export class FabScene {
 
     if (this.mode === 'part') {
       const pose = this.computePartPose();
-      const fog = this.scene.fog as THREE.Fog;
-      if (pose) this.applyPose(pose, fog);
+      if (pose) this.applyPose(pose);
     }
   }
 
@@ -2658,7 +3030,8 @@ export class FabScene {
       }),
     };
 
-    const M = makeLineMaterials();
+    const LT = LINE_THEME[this.theme];
+    const M = makeLineMaterials(this.theme);
     const ownedMaterials = Object.values(M).filter(
       (v) => (v as THREE.Material).isMaterial === true,
     ) as THREE.Material[];
@@ -2692,9 +3065,11 @@ export class FabScene {
       deck.position.set(0, -0.04, cellCz);
       deck.receiveShadow = true;
       group.add(deck);
-      const grid = this.makeGridLines(-cellW / 2, cellW / 2, cellCz - cellD / 2, cellCz + cellD / 2, 2);
-      group.add(grid);
-      group.add(this.makeGridLines(-60, 60, -70, 24, 4, -0.068, 0x24466f, 0.15));
+      const cellGrid = this.makeGridLines(-cellW / 2, cellW / 2, cellCz - cellD / 2, cellCz + cellD / 2, 2, 0.006, LT.gridColor, LT.gridOpacity);
+      const farGrid = this.makeGridLines(-60, 60, -70, 24, 4, -0.068, LT.farGridColor, LT.farGridOpacity);
+      cellGrid.visible = this.showGrid;
+      farGrid.visible = this.showGrid;
+      group.add(cellGrid, farGrid);
       const pool = new THREE.Mesh(new THREE.PlaneGeometry(cellW * 0.92, 14), M.lightPool);
       pool.rotation.x = -Math.PI / 2;
       pool.position.set(0, 0.011, 0.2);
@@ -2711,6 +3086,7 @@ export class FabScene {
         bounds: { centerX: 0, totalLen: 28, minX: -14.6, maxX: 14.6, minZ: -4.62, maxZ: 4.92, maxY: LABEL_Y + (LABEL_MAX_WORLD * LABEL_ASPECT) / 2 + 0.06 },
         fitPoints: [],
         materials: ownedMaterials,
+        grids: [cellGrid, farGrid],
       };
     }
 
@@ -2761,8 +3137,11 @@ export class FabScene {
     deck.receiveShadow = true;
     group.add(deck);
 
-    group.add(this.makeGridLines(cellMinX, cellMaxX, cellMinZ, cellMaxZ, 2));
-    group.add(this.makeGridLines(centerX - 58, centerX + 58, -75, 26, 4, -0.068, 0x24466f, 0.15));
+    const deckGrid = this.makeGridLines(cellMinX, cellMaxX, cellMinZ, cellMaxZ, 2, 0.006, LT.gridColor, LT.gridOpacity);
+    const farGrid = this.makeGridLines(centerX - 58, centerX + 58, -75, 26, 4, -0.068, LT.farGridColor, LT.farGridOpacity);
+    deckGrid.visible = this.showGrid;
+    farGrid.visible = this.showGrid;
+    group.add(deckGrid, farGrid);
 
     const pool = new THREE.Mesh(new THREE.PlaneGeometry(cellW * 0.92, 14.5), M.lightPool);
     pool.rotation.x = -Math.PI / 2;
@@ -3110,6 +3489,7 @@ export class FabScene {
       accent.position.set(meta.accent.x, meta.accent.y, meta.accent.z);
       accent.scale.setScalar(meta.accent.scale);
       accent.renderOrder = 5;
+      accent.visible = QUALITY_PRESETS[this.quality].lineAccents;
       sg.add(accent);
 
       // Red point light used only during scrap flashes.
@@ -3218,6 +3598,7 @@ export class FabScene {
       bounds,
       fitPoints,
       materials: ownedMaterials,
+      grids: [deckGrid, farGrid],
     };
   }
 
@@ -3370,6 +3751,7 @@ export class FabScene {
     }
   }
 
+
   // -------------------------------------------------------------------------
   // Per-frame playback application
   // -------------------------------------------------------------------------
@@ -3395,7 +3777,9 @@ export class FabScene {
     }
 
     const t = sample.t;
-    const reduced = this.reducedMotion;
+    const reduced = this.reduced;
+    const LT = LINE_THEME[this.theme];
+    const haloScale = LT.haloScale;
     const viewH = Math.max(1, this.height);
     const tanHalfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
     for (const ss of sample.stations) {
@@ -3407,23 +3791,23 @@ export class FabScene {
       setTier(stRt.tier.amber, v.amber, OFF_AMBER);
       setTier(stRt.tier.green, v.green, OFF_GREEN);
 
-      // Tower halo.
+      // Tower halo (additive glows are toned down on the bright theme).
       stRt.haloMat.color.setHex(v.halo);
-      stRt.haloMat.opacity = v.haloOpacity;
+      stRt.haloMat.opacity = Math.min(1, v.haloOpacity * haloScale);
       stRt.halo.scale.setScalar(stRt.haloBase * v.haloScale);
 
       // Accent glow sprite + emissive strip/window overlay.
       stRt.accentSpriteMat.color.setHex(v.accent);
-      stRt.accentSpriteMat.opacity = Math.min(0.85, 0.12 + v.accentIntensity * 0.2);
+      stRt.accentSpriteMat.opacity = Math.min(0.85, 0.12 + v.accentIntensity * 0.2) * haloScale;
       const aScale = stRt.accentBaseScale * (0.9 + 0.1 * Math.min(2.5, v.accentIntensity));
       stRt.accent.scale.setScalar(aScale);
       stRt.accentMat.emissive.setHex(v.accent);
       stRt.accentMat.emissiveIntensity = v.accentIntensity;
       stRt.glowMat.color.setHex(v.accent);
-      stRt.glowMat.opacity = v.glowOpacity;
+      stRt.glowMat.opacity = v.glowOpacity * (this.theme === 'light' ? 0.55 : 1);
 
       // Red point light only on scrap flashes.
-      stRt.flashLight.intensity = v.flash * 14;
+      stRt.flashLight.intensity = v.flash * 14 * (this.theme === 'light' ? 0.65 : 1);
 
       // Vision monitor PASS/NG swap on state change.
       const mon = stRt.monitor;
@@ -3446,8 +3830,9 @@ export class FabScene {
     }
 
     if (rt.beltTexture) {
-      // Belt travel is driven purely by simulation time: static while paused / scrubbing.
-      rt.beltTexture.offset.x = -((t * 0.75) % 1);
+      // Belt travel is driven purely by simulation time: static while paused /
+      // scrubbing, and frozen (chevrons still) when reduced motion is requested.
+      rt.beltTexture.offset.x = reduced ? 0 : -((t * 0.75) % 1);
     }
   }
 
@@ -3462,6 +3847,7 @@ export class FabScene {
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
+    this.renderer.setPixelRatio(this.currentPixelRatio || 1);
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
@@ -3477,7 +3863,7 @@ export class FabScene {
             : this.mode === 'part'
               ? this.computePartPose()
               : null;
-        if (pose) this.applyPose(pose, this.scene.fog as THREE.Fog);
+        if (pose) this.applyPose(pose);
       }
     }
   }
@@ -3485,7 +3871,33 @@ export class FabScene {
   private tick = (): void => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.tick);
+    const now = performance.now();
+    const dt = this.lastTick > 0 ? Math.min(0.2, Math.max(0, (now - this.lastTick) / 1000)) : 0;
+    this.lastTick = now;
+
     this.controls.update();
+
+    // Gentle turntable rotation of the part when idle: pauses while dragging,
+    // briefly after interaction, and whenever reduced motion is requested.
+    if (this.partSpinner) {
+      const wantSpin =
+        this.autoRotate &&
+        !this.reduced &&
+        this.mode === 'part' &&
+        this.partGroup !== null &&
+        !this.interacting &&
+        now - this.lastInteract > AUTO_ROTATE_RESUME_MS;
+      const target = wantSpin ? AUTO_ROTATE_SPEED : 0;
+      // Reduced motion / explicit stop halts promptly; normal drag pauses ease back in.
+      const ease = this.reduced || !this.autoRotate ? 14 : 3.5;
+      this.spinSpeed += (target - this.spinSpeed) * (1 - Math.exp(-dt * ease));
+      if (Math.abs(this.spinSpeed) > 1e-4 && dt > 0) {
+        this.partSpinner.rotation.y = (this.partSpinner.rotation.y + this.spinSpeed * dt) % (Math.PI * 2);
+      }
+    } else {
+      this.spinSpeed = 0;
+    }
+
     const rt = this.line;
     if (rt && this.mode === 'line') {
       const t = this.getTime();

@@ -12,6 +12,10 @@ class GenerateRequest(BaseModel):
     # Optional material selection (common machining material id or name, e.g. "45", "6061").
     # Empty / missing means auto-detect from the prompt (default 45 steel).
     material: str | None = Field(default=None, max_length=64)
+    # Optional reference image (data URL: data:image/png|jpeg|webp;base64,...) for
+    # image -> CAD generation. Empty / whitespace-only is treated like no image.
+    image_data_url: str | None = Field(default=None, max_length=12_000_000)
+    image_name: str | None = Field(default=None, max_length=120)
 
     @field_validator("prompt")
     @classmethod
@@ -24,6 +28,14 @@ class GenerateRequest(BaseModel):
     @field_validator("material")
     @classmethod
     def _material_strip(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("image_data_url", "image_name")
+    @classmethod
+    def _image_fields_strip(cls, value: str | None) -> str | None:
         if value is None:
             return None
         value = value.strip()

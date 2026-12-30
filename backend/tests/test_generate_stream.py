@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.llm import cad_generator
 from app.llm import client as llm_client
 from app.llm.client import ChatResult, LLMConfig, LLMError, stream_chat_completion
-from app.storage import create_task, init_db, save_task_stage
+from app.storage import create_task, init_db, list_attempts, save_task_stage
 
 PROMPT = "方形法兰盘，中心孔30mm，四角4个M8安装孔"
 GOOD_SCRIPT = fallbacks.FLANGE_SCRIPT
@@ -25,6 +25,7 @@ RESULT_KEYS = {
     "revision", "edit_history", "edit", "params",
     "retries", "source", "model", "metrics", "attempts",
     "material", "assumptions",
+    "input_image_url", "input_image",
 }
 COMPACT_QA_KEYS = {
     "status", "publishable", "drawing_number", "revision", "generated_at", "geometry_sha256",
@@ -164,6 +165,7 @@ def test_stream_cache_mode_sse(client):
     assert result["material"]["id"] == "45" and result["material"]["name"] == "45钢"
     assert result["material"]["source"] == "default"
     assert result["assumptions"] == []
+    assert result["input_image_url"] is None and result["input_image"] is None
     assert result["params"]["material"] == "45钢"
     assert result["metrics"]["mass_kg"] == pytest.approx(round(result["metrics"]["volume_mm3"] * 7.85 / 1e6, 3))
     assert result["drawing_dxf_url"] == f"/files/{task_id}/final/drawing.dxf"
@@ -476,25 +478,71 @@ def test_streaming_llm_validate_rejection_skips_run_stage(tmp_path, monkeypatch)
     assert result["attempts"][1]["ok"] is True
 
 
-def test_streaming_llm_failures_then_fallback_events(tmp_path, monkeypatch):
+def test_streaming_llm_auth_failure_fails_fast_and_reports_model_error_without_fallback(tmp_path, monkeypatch):
     settings = _live_settings(tmp_path, monkeypatch)
     calls = _fake_stream_llm(monkeypatch, [LLMError("LLM HTTP 401: unauthorized")])
-    fake_run = CadRunResult(
-        ok=True, params={"shape": "square_flange"}, metrics={"triangles": 42},
-        stl_url="/files/x/final/part.stl", step_url="/files/x/final/part.step", duration_ms=5,
-    )
-    # Keep the fallback deterministic and fast (no sandbox subprocess).
-    monkeypatch.setattr(cad_generator, "run_cad_script", lambda *args, **kwargs: fake_run)
+
+    def forbidden_run(*args, **kwargs):
+        raise AssertionError("no cached fallback script may run when the configured LLM fails")
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", forbidden_run)
     task = create_task(settings.db_path, PROMPT)
     events: list[dict] = []
 
-    result = cad_generator.generate_cad(PROMPT, task["id"], settings, on_event=events.append)
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings, on_event=events.append)
 
-    assert len(calls) == 4  # 1 initial + 3 retries, all failing
-    assert result["source"] == "fallback" and result["retries"] == 3 and result["model"] is None
-    # legacy fake run without MBD/QA artifacts: additive fields default to None (never a synthetic pass)
-    assert result["drawing_pdf_url"] is None and result["drawing_qa_url"] is None and result["mbd_url"] is None
-    assert result["drawing_qa"] is None
+    message = str(excinfo.value)
+    expected = (
+        "模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 1 次）。"
+        "请检查「设置 → 模型」中的 API Key、余额/配额、Base URL、模型名称与网络，或更换支持所需能力的模型。\n"
+        "最近错误：LLM HTTP 401: unauthorized"
+    )
+    assert message == expected
+    assert len(calls) == 1  # definitive auth failure: fail fast, no identical retries, no fallback
+
+    llm_errors = [
+        e["data"] for e in events
+        if e["event"] == "stage" and e["data"]["stage"] == "llm" and e["data"]["status"] == "error"
+    ]
+    assert len(llm_errors) == 1 and llm_errors[0]["attempt"] == 1
+    assert set(llm_errors[0]) == {"stage", "status", "attempt", "duration_ms", "error"}
+    assert llm_errors[0]["error"] == "LLM HTTP 401: unauthorized"
+    assert not any(
+        e["event"] == "stage" and e["data"]["stage"] in ("validate", "run", "fallback") for e in events
+    )
+    attempts = [e["data"] for e in events if e["event"] == "attempt"]
+    assert attempts == [{
+        "attempt_no": 1, "source": "llm", "ok": False,
+        "error": "LLM call failed: LLM HTTP 401: unauthorized", "duration_ms": attempts[0]["duration_ms"],
+    }]
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 1 and rows[0]["source"] == "llm" and rows[0]["ok"] is False
+    assert not (settings.files_dir / task["id"] / "final" / "part.stl").exists()
+
+
+def test_streaming_llm_transient_failures_retry_then_report_model_error_without_fallback(tmp_path, monkeypatch):
+    settings = _live_settings(tmp_path, monkeypatch)
+    calls = _fake_stream_llm(monkeypatch, [LLMError("LLM HTTP 500: provider down")])
+
+    def forbidden_run(*args, **kwargs):
+        raise AssertionError("no cached fallback script may run after LLM attempts failed")
+
+    monkeypatch.setattr(cad_generator, "run_cad_script", forbidden_run)
+    task = create_task(settings.db_path, PROMPT)
+    events: list[dict] = []
+
+    with pytest.raises(RuntimeError) as excinfo:
+        cad_generator.generate_cad(PROMPT, task["id"], settings, on_event=events.append)
+
+    message = str(excinfo.value)
+    expected = (
+        "模型调用失败，未生成模型：当前模型 demo-model 无法完成本次生成（已尝试 4 次）。"
+        "请检查「设置 → 模型」中的 API Key、余额/配额、Base URL、模型名称与网络，或更换支持所需能力的模型。\n"
+        "最近错误：LLM HTTP 500: provider down"
+    )
+    assert message == expected
+    assert len(calls) == 4  # 1 initial + 3 retries for a transient/non-definitive error, still no fallback
 
     llm_errors = [
         e["data"] for e in events
@@ -503,25 +551,18 @@ def test_streaming_llm_failures_then_fallback_events(tmp_path, monkeypatch):
     assert [e["attempt"] for e in llm_errors] == [1, 2, 3, 4]
     for error in llm_errors:
         assert set(error) == {"stage", "status", "attempt", "duration_ms", "error"}
-        assert error["error"] == "LLM HTTP 401: unauthorized"
+        assert error["error"] == "LLM HTTP 500: provider down"
     assert not any(
-        e["event"] == "stage" and e["data"]["stage"] in ("validate", "run") for e in events
+        e["event"] == "stage" and e["data"]["stage"] in ("validate", "run", "fallback") for e in events
     )
-
-    fallback = [e["data"] for e in events if e["event"] == "stage" and e["data"]["stage"] == "fallback"]
-    assert [d["status"] for d in fallback] == ["start", "done"]
-    assert fallback[0] == {"stage": "fallback", "status": "start"}
-    assert set(fallback[1]) == {"stage", "status", "duration_ms", "triangles"}
-    assert fallback[1]["triangles"] == 42
-
     attempts = [e["data"] for e in events if e["event"] == "attempt"]
-    assert len(attempts) == 5
-    assert [a["attempt_no"] for a in attempts] == [1, 2, 3, 4, 5]
-    assert all(a["ok"] is False and a["error"] == "LLM call failed: LLM HTTP 401: unauthorized" for a in attempts[:4])
-    assert attempts[-1] == {
-        "attempt_no": 5, "source": "fallback", "ok": True, "error": None, "duration_ms": 5,
-    }
-    assert result["attempts"] == attempts
+    assert len(attempts) == 4
+    assert [a["attempt_no"] for a in attempts] == [1, 2, 3, 4]
+    assert all(a["source"] == "llm" and a["ok"] is False for a in attempts)
+    assert all(a["error"] == "LLM call failed: LLM HTTP 500: provider down" for a in attempts)
+    rows = list_attempts(settings.db_path, task["id"])
+    assert len(rows) == 4 and all(row["source"] == "llm" and row["ok"] is False for row in rows)
+    assert not (settings.files_dir / task["id"] / "final").exists()
 
 
 def test_failing_on_event_callback_never_breaks_generation(settings):
