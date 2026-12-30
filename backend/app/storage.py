@@ -44,6 +44,22 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+-- Saved LLM model profiles ("曾经的模型"): one row per endpoint + model, with its own key.
+-- The effective configuration still lives in `settings` (llm_mode/base_url/model/api_key);
+-- `settings.llm_active_model_id` points at the selected profile. Keys are never echoed by the API.
+CREATE TABLE IF NOT EXISTS llm_models (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    model TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_llm_models_used ON llm_models(last_used_at);
 """
 
 
@@ -251,3 +267,92 @@ def set_settings(db_path: Path, values: dict[str, str | None]) -> None:
                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
                     (key, value, now),
                 )
+
+
+# ------------------------------------------------------------------------ saved LLM models
+
+_LLM_MODEL_COLUMNS = ("id", "name", "base_url", "model", "api_key", "created_at", "updated_at", "last_used_at")
+
+
+def new_llm_model_id() -> str:
+    return "llm_" + uuid.uuid4().hex[:10]
+
+
+def llm_now() -> str:
+    """Microsecond UTC timestamp for saved-model recency ordering.
+
+    Saved models can be created/switched within the same second (e.g. a quick save ->
+    switch -> save in tests or fast clicks); second-precision timestamps would tie and make
+    the "most recently used first" order depend on random ids.
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _llm_model_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {key: row[key] for key in _LLM_MODEL_COLUMNS}
+
+
+def list_llm_models(db_path: Path) -> list[dict[str, Any]]:
+    """All saved LLM profiles, most recently used first."""
+    with _db(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, name, base_url, model, api_key, created_at, updated_at, last_used_at"
+            " FROM llm_models"
+            " ORDER BY COALESCE(last_used_at, updated_at) DESC, updated_at DESC, created_at DESC, rowid DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_llm_model(db_path: Path, model_id: str) -> dict[str, Any] | None:
+    with _db(db_path) as conn:
+        row = conn.execute(
+            "SELECT id, name, base_url, model, api_key, created_at, updated_at, last_used_at"
+            " FROM llm_models WHERE id = ?",
+            (model_id,),
+        ).fetchone()
+    return _llm_model_row(row)
+
+
+def create_llm_model(
+    db_path: Path,
+    *,
+    name: str,
+    base_url: str,
+    model: str,
+    api_key: str = "",
+    last_used_at: str | None = None,
+) -> dict[str, Any]:
+    model_id = new_llm_model_id()
+    now = llm_now()
+    with _db(db_path) as conn:
+        conn.execute(
+            "INSERT INTO llm_models (id, name, base_url, model, api_key, created_at, updated_at, last_used_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (model_id, name, base_url, model, api_key or "", now, now, last_used_at),
+        )
+    created = get_llm_model(db_path, model_id)
+    assert created is not None
+    return created
+
+
+def update_llm_model(db_path: Path, model_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+    """Update allowed columns of a saved model; returns the updated row (None if missing)."""
+    allowed = ("name", "base_url", "model", "api_key", "last_used_at")
+    updates = {key: fields[key] for key in allowed if key in fields}
+    now = llm_now()
+    with _db(db_path) as conn:
+        existing = conn.execute("SELECT id FROM llm_models WHERE id = ?", (model_id,)).fetchone()
+        if existing is None:
+            return None
+        assignments = ["updated_at = ?"] + [f"{key} = ?" for key in updates]
+        params: list[Any] = [now] + list(updates.values()) + [model_id]
+        conn.execute(f"UPDATE llm_models SET {', '.join(assignments)} WHERE id = ?", params)
+    return get_llm_model(db_path, model_id)
+
+
+def delete_llm_model(db_path: Path, model_id: str) -> bool:
+    with _db(db_path) as conn:
+        cur = conn.execute("DELETE FROM llm_models WHERE id = ?", (model_id,))
+    return cur.rowcount > 0

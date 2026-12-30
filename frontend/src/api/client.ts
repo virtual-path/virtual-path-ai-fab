@@ -7,6 +7,7 @@ import type {
   GenerateRequest,
   GenerateResponse,
   HealthResponse,
+  LlmModelUpdate,
   LlmSettingsResponse,
   LlmSettingsUpdate,
   LlmTestRequest,
@@ -414,6 +415,28 @@ export const api = {
   /** PUT /api/settings/llm. */
   putLlmSettings: (req: LlmSettingsUpdate) =>
     request<LlmSettingsResponse>('/api/settings/llm', { method: 'PUT', body: req, timeoutMs: 12000 }),
+
+  /** PUT /api/settings/llm/models/{id} — edit a saved model (name / base_url / model / api_key). */
+  updateLlmModel: (modelId: string, req: LlmModelUpdate) =>
+    request<LlmSettingsResponse>(`/api/settings/llm/models/${encodeURIComponent(modelId)}`, {
+      method: 'PUT',
+      body: req,
+      timeoutMs: 12000,
+    }),
+
+  /** DELETE /api/settings/llm/models/{id} — delete a saved model (active marker cleared if needed). */
+  deleteLlmModel: (modelId: string) =>
+    request<LlmSettingsResponse>(`/api/settings/llm/models/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+      timeoutMs: 12000,
+    }),
+
+  /** POST /api/settings/llm/models/{id}/activate — switch the effective config to a saved model. */
+  activateLlmModel: (modelId: string) =>
+    request<LlmSettingsResponse>(`/api/settings/llm/models/${encodeURIComponent(modelId)}/activate`, {
+      method: 'POST',
+      timeoutMs: 12000,
+    }),
 
   /** POST /api/settings/llm/test — probe the endpoint (empty fields fall back to saved config; never persists). */
   testLlmSettings: (req: LlmTestRequest, timeoutMs = 35000) =>

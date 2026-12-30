@@ -419,3 +419,38 @@ Versions are pinned in `backend/requirements.txt` and
   result in README verification snapshot. AI coding agents (OpenCode) were used to draft
   code and docs for this round; every change was reviewed and verified by the test suites
   and live QA above.
+
+---
+
+## Round-7 additions (2026-12-30)
+
+- **Startup anti-squeeze guard**: `frontend/index.html` now contains a small inline boot
+  guard (no external code, no LLM): inside the desktop WebView2 host with
+  `innerWidth < 900` it hides `#root` (`html.vp-booting`) while the page still lives in the
+  splash-sized window, turns the guard off on the first resize to the main window width
+  (after two `requestAnimationFrame`s) and has a 1.5 s fallback so the UI can never stay
+  hidden. Plain browsers and direct main-size loads are untouched.
+- **Saved LLM model profiles**: new `backend/app/llm/profiles.py`, `llm_models` table in
+  `app/storage.py`, profile routes in `app/routes/settings.py`, request schema
+  `LLMModelUpdate` + `LLMTestRequest.model_id` in `app/models.py`, and
+  `backend/tests/test_llm_models.py` (11 tests). Saving settings auto-remembers the model;
+  existing configs are seeded on first settings read; profiles can be activated (one-click
+  switch, `cache` -> `auto`), edited (name / Base URL / model / API key; active edits apply
+  immediately) and deleted; keys stay in SQLite and views expose only `has_api_key` /
+  `api_key_hint`. Contract: `docs/api-contract.md` §16.
+- **Settings -> 模型 UI**: `frontend/src/components/LlmSettingsPanel.tsx` gains the
+  "已保存的模型" list (使用 / 编辑 / 删除 with inline confirmation, 当前使用 & 编辑中 badges,
+  key hints), an edit mode with 配置名称, key-kept-when-blank placeholder, hidden global
+  mode radios, 测试连接 using the edited profile's stored key (`model_id`), 取消编辑 /
+  保存修改; styles in `styles.css` use the existing theme tokens (light/dark, accent
+  presets); types + API client updated (`SavedLlmModel`, `LlmModelUpdate`,
+  `updateLlmModel`/`deleteLlmModel`/`activateLlmModel`), new `IconPencil`.
+- **Also fixed**: `backend/tests/test_exports.py::test_export_report_json_and_html` no
+  longer depends on two report exports landing in the same wall-clock second (compares the
+  content with `generated_at` normalised).
+- **Verification**: real-backend browser E2E 31/31 (boot guard at 540x300 -> 1440x900,
+  fallback timer, plain browser untouched; saved-model save/use/edit/delete/persist, keys
+  never rendered; 1000x660 light + dark no overflow), browser suite result & packaged
+  desktop E2E recorded in README's verification snapshot. AI coding agents (OpenCode) were
+  used to draft this round's code and docs; every change was reviewed and verified by the
+  tests and QA above.

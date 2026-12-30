@@ -20,7 +20,8 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: false,
-    // three.js dominates the bundle (~0.9 MB raw / ~0.24 MB gzip); keep the build log clean.
-    chunkSizeWarningLimit: 1200,
+    // three.js dominates the bundle (~0.9 MB raw / ~0.24 MB gzip); keep the build log clean
+    // (round 7: the bundle is ~1.20 MB raw after the saved-models UI + boot guard).
+    chunkSizeWarningLimit: 1300,
   },
 });

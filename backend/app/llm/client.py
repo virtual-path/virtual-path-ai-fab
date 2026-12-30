@@ -32,6 +32,7 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 import httpx
 
 from app.config import VALID_LLM_MODES, Settings
+from app.llm.profiles import saved_models_fields
 from app.storage import get_all_settings
 
 LLM_SETTING_KEYS = {"mode": "llm_mode", "base_url": "llm_base_url", "model": "llm_model", "api_key": "llm_api_key"}
@@ -175,9 +176,14 @@ def load_llm_config(settings: Settings, db_path: Path) -> LLMConfig:
 
 
 def llm_settings_view(settings: Settings, db_path: Path) -> dict[str, Any]:
-    """Public view of the effective LLM settings (never includes the key)."""
+    """Public view of the effective LLM settings (never includes the key).
+
+    Includes the saved-model profiles (round 7): `active_model_id` and `saved_models`
+    (each with `has_api_key` / `api_key_hint`, never the key itself). Read-only: seeding
+    the first profile from the current config is done by the settings routes.
+    """
     cfg = load_llm_config(settings, db_path)
-    return {
+    view: dict[str, Any] = {
         "mode": cfg.mode,
         "base_url": cfg.base_url,
         "model": cfg.model,
@@ -186,6 +192,12 @@ def llm_settings_view(settings: Settings, db_path: Path) -> dict[str, Any]:
         "source": cfg.source,
         "configured": cfg.configured(),
     }
+    try:
+        view.update(saved_models_fields(db_path, cfg.base_url, cfg.model))
+    except Exception:  # pragma: no cover - defensive: never break /api/health on an odd DB
+        view.setdefault("active_model_id", None)
+        view.setdefault("saved_models", [])
+    return view
 
 
 # --------------------------------------------------------------------------- sanitizing / error bodies

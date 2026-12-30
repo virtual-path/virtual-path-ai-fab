@@ -99,6 +99,13 @@ export const IconCopy = makeIcon(
   </>
 )
 
+export const IconPencil = makeIcon(
+  <>
+    <path d="M4 20h4l10.5-10.5a2.12 2.12 0 0 0-3-3L5 17v3" />
+    <path d="M13.5 6.5l3 3" />
+  </>
+)
+
 export const IconExternal = makeIcon(
   <>
     <path d="M14 4h6v6" />

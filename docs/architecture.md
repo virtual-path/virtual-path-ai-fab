@@ -1441,3 +1441,148 @@ block`), one `RuntimeError: extrude doesn't apply to ['BuildPart']`, and one
   (the 3D model, MBD and QA report are still returned); generated V8-class assemblies can take 60-90 s
   per CAD run (desktop timeout 90 s); project import still uses the native file-open dialog; WinForms
   remains the thin Windows host (not a cross-platform desktop shell yet).
+
+## 20. Round-7: startup anti-squeeze boot guard and saved LLM model profiles
+
+### 20.1 Startup "UI squeezed for a moment" fix
+
+- **Root cause**: the launcher navigates the same WebView2 from `splash.html` to the React app
+  while the window is still the small splash popup (540x300 CSS px at any DPI scale) and only
+  resizes the window to the main 1800x1125 physical (1440x900 CSS at 125% DPI) in
+  `FinalizeMainWindow()` after the app navigation completes. React's first paint therefore
+  happened at 540x300 CSS, and the browser surface kept showing that layout in the top-left
+  corner of the already-enlarged window for one or more frames (the screenshot the user
+  reported: full-size window with sidebar + composer squeezed into a small box and empty
+  space everywhere else).
+- **Fix** (`frontend/index.html`, inline before the module script — runs before first paint):
+  - When the page runs inside the desktop host (`window.chrome.webview.postMessage` exists)
+    and `window.innerWidth < 900` (i.e. it is still in the splash-sized window), add
+    `vp-booting` to `<html>`; `html.vp-booting #root { visibility: hidden; }` keeps the React
+    root hidden during those frames while the normal page background (`html` #edf3f8 light /
+    #06131f dark, same family as the launcher `CAppBg`) shows.
+  - The first `resize` that reaches `innerWidth >= 900` CSS px (the main window is 1440 CSS at
+    125%, 1200 at 150%, 900 at 200% DPI) removes `vp-booting` after two
+    `requestAnimationFrame` callbacks, so the reveal happens only once the reflow at the
+    main size has painted.
+  - A 1.5 s fallback timer guarantees the UI can never stay hidden if no resize arrives
+    (e.g. a 250% display scale where the main window is narrower than 900 CSS px, or a
+    launcher error).
+  - Plain browsers (Vite dev server, preview, browser QA) and direct loads/reloads in the
+    desktop host at the main window width never get `vp-booting` — zero behaviour change
+    there.
+- **Verification** (headless Chrome with an injected WebView2 host object, see README
+  verification snapshot): at 540x300 with the desktop host the root is `visibility: hidden`
+  and `html.vp-booting` is set while the app has already mounted; resizing to 1440x900 removes
+  the class and the app fills 1440 px with no horizontal overflow; a direct reload at
+  1440x900 never hides; a 540x300 reload without any resize is revealed by the 1.5 s
+  fallback; a plain browser at 540x300 is never hidden.
+
+### 20.2 Saved LLM model profiles (Settings -> 模型)
+
+- **Data** (`backend/app/storage.py`): new table `llm_models (id TEXT PK, name, base_url,
+  model, api_key, created_at, updated_at, last_used_at)` + helpers `list_llm_models`,
+  `get_llm_model`, `create_llm_model`, `update_llm_model`, `delete_llm_model`. Profiles are
+  created by `init_db` on existing databases (no migration step needed). The effective
+  configuration still lives in `settings` (`llm_mode`, `llm_base_url`, `llm_model`,
+  `llm_api_key`) plus `llm_active_model_id`.
+- **Logic** (`backend/app/llm/profiles.py`):
+  - `default_model_name(model, base_url)` -> `<provider> · <model>` (豆包 Doubao, DeepSeek,
+    通义千问, 智谱 GLM, Kimi, 硅基流动, OpenRouter, OpenAI, 本地模型, Ollama, or the host).
+  - `ensure_saved_models(db, cfg)` — seeds the first profile from the currently effective
+    config after an upgrade (e.g. existing Doubao settings in `settings` or env) and repairs
+    a missing/stale active marker; idempotent.
+  - `upsert_current_model(db, cfg)` — called by `PUT /api/settings/llm`: matches the
+    effective endpoint + model (active profile first, else most recent match), mirrors the
+    effective key (including clearing it), refreshes `last_used_at`, marks it active; creates
+    a new profile when there is no match; clears the active marker when endpoint/model are
+    empty.
+  - `activate_model(db, id)` — writes the profile's exact base_url/model/key to `settings`
+    (an empty key is written as `""` so a keyless local profile cannot inherit an unrelated
+    env key), sets `llm_active_model_id`, touches `last_used_at`, switches `cache` -> `auto`
+    while keeping `auto`/`live`.
+  - `update_model(db, id, fields)` — edits `name`/`base_url`/`model`/`api_key` (omitted key
+    keeps, non-empty replaces, `""` clears, empty name falls back to the default label);
+    when the edited profile is active the effective settings are synced immediately.
+  - `delete_model(db, id)` — deletes the row and clears `llm_active_model_id` if it pointed
+    at it (effective settings keep working).
+  - `saved_models_fields(db, cfg_base, cfg_model)` — read-only `{active_model_id,
+    saved_models}` block attached to every LLM settings view (`client.llm_settings_view`),
+    so `/api/health` and diagnostics keep selecting only the fields they need. Views expose
+    `has_api_key` + `api_key_hint` only — the raw key never leaves SQLite.
+- **Routes** (`backend/app/routes/settings.py`, schemas in `app/models.py`):
+  `GET /api/settings/llm` (extended + seeds), `PUT /api/settings/llm` (auto-saves the
+  profile), `POST /api/settings/llm/test` (optional `model_id` probes that profile's
+  endpoint/model/key without activating it; keyless profiles probe with an empty key),
+  `GET /api/settings/llm/models`, `PUT /api/settings/llm/models/{id}` (edit, 404/422),
+  `DELETE /api/settings/llm/models/{id}` (404), `POST /api/settings/llm/models/{id}/activate`
+  (404). Endpoint/key changes clear the vision-probe cache. Contract: `docs/api-contract.md`
+  §16. Tests: `backend/tests/test_llm_models.py` (11 tests).
+- **UI** (`frontend/src/components/LlmSettingsPanel.tsx`, `styles.css`, `types.ts`,
+  `api/client.ts`, new `IconPencil`):
+  - "已保存的模型" section at the top of the 模型 tab: count badge, empty state, and one card
+    per profile (`data-model-id`, `data-active`, `data-editing`) with a radio/check marker,
+    editable name, `当前使用` / `编辑中` badges, `model`, host+path of the Base URL, key hint
+    (`Key ****1234` / `无 Key（本地/免密）`), and actions: `使用` (inactive only; one-click
+    switch + toast + `onSaved`), `编辑`, `删除` (inline two-step `确认删除` / `取消`).
+  - `编辑` switches the form into edit mode: banner naming the profile (notes whether it is
+    the active one), a `配置名称` field (max 80 chars), Base URL / 模型名称 / API Key
+    prefilled (key input always blank, placeholder shows the saved hint "留空保持不变" or
+    "该模型未保存 Key"), the global 调用模式 radios hidden (mode is global), presets still
+    usable to fill URL/model, key clear action for that profile, footer `测试连接` (passes
+    `model_id` so a blank key tests the profile's stored key) + `取消编辑` + `保存修改`.
+  - Normal mode keeps the previous behaviour and selectors (`保存并刷新状态`, `取消`,
+    `.llm-presets`, `#settings-tab-model`, mode radios) and adds the saved list above.
+  - Saving settings now also auto-remembers the model; after saving/activating/deleting the
+    panel refreshes from `GET /api/settings/llm` and calls `onSaved()` so the app status
+    pills update. Loading an edit never echoes the key; API key input is cleared after every
+    save.
+  - Styling uses the existing theme tokens (`--glass-bg*`, `--hairline*`, `--accent*`,
+    `--ok*`, `--bad*`, `--ink*`, `--muted`), so light/dark themes and accent presets apply;
+    at <= 760px card actions wrap below the info column. Verified at 1000x660 in both themes
+    (no horizontal overflow, footer visible, body scrolls internally).
+
+### 20.3 Verification snapshot (round 7, 2026-12-30)
+
+- Backend full suite (no parallel load): **641 passed, 1 skipped** in 350.6 s, including
+  `tests/test_llm_models.py` (11 tests) and the de-flaked
+  `test_exports.py::test_export_report_json_and_html` (compares report content with
+  `generated_at` normalised instead of assuming two exports land in the same second).
+  Saved-model recency ordering uses microsecond timestamps (`storage.llm_now()`) plus
+  `rowid DESC` as the last tie-break, so two saves/switches within the same second keep a
+  deterministic "most recently used first" order; the new test file was run 5 times in a
+  row (11/11 each) to confirm.
+- Real-backend browser E2E (`ui_round7` on the production build, fresh data dir, cache env,
+  31 checks, 0 console errors): boot guard at 540x300 with an injected desktop host
+  (`vp-booting`, root `visibility: hidden`) -> resize 1440x900 -> revealed, `.app` width
+  1440, no overflow; direct reload at 1440x900 never hides; 540x300 without resize revealed
+  by the 1.5 s fallback; plain browser at 540x300 never hidden; saved-model flow: empty
+  state -> save Doubao (active card, name, `Key ****1168`, form reset to non-edit) -> save
+  DeepSeek via preset (2 cards, second active) -> `使用` back to Doubao (form + API + badge)
+  -> edit non-active (`备用 DeepSeek`, `deepseek-reasoner`; active untouched) -> edit active
+  key (`****4321`, applied immediately, input cleared) -> inline confirm/cancel delete ->
+  reload persistence -> 1000x660 light and dark (no horizontal overflow, modal + footer
+  inside viewport, body scrolls internally); raw keys never in DOM/API responses.
+- Packaged-desktop E2E (`desktop_round7` on a clean zip-extracted copy of the round-7
+  package with a snapshot of the user's DB: Doubao settings in `auto`, 1 task, no
+  `llm_models` table yet; 21 checks, 0 console errors): WebView2 HTML splash
+  (540x300 CSS / 675x375 window) -> same-window 1800x1125; a `requestAnimationFrame` probe
+  installed via `Page.addScriptToEvaluateOnNewDocument` during the splash recorded
+  `#root` never visible while `innerWidth < 900` (`widths [540, 1000, 1440]`,
+  `sawSqueezed=false`), guard released after the resize, `.app` = 1440 CSS px, no
+  overflow; new bundle assets served; existing Doubao config seeded as the active saved
+  model (`豆包 Doubao · doubao-seed-2.2-turbo`, `****1168`, raw key never in the DOM); 编辑
+  prefilled edit mode (当前使用中 banner, blank key + `****1168` placeholder, mode radios
+  hidden, 保存修改) and 取消编辑 restores; saving `本地模型 · qwen2.5:7b` adds a second card;
+  `使用` switches back (auto mode, `****1168`); 确认删除 removes the temporary model;
+  一键演示 + native `导出 DXF` toast with `打开导出文件夹` + file in `data/exports/` still
+  work with zero download primitives; clean close.
+- Build: `dist/index.html` 2.33 kB (gzip 1.15 kB, inline boot guard), `index-1SuiYoe_.css`
+  190.10 kB (gzip 33.50 kB), `index-BaeexVko.js` 1,200.38 kB (gzip 331.58 kB); `tsc
+  --noUnusedLocals --noUnusedParameters` clean. Package: 5,824 files (630.3 MB), zip
+  297,684,780 bytes / 283.9 MiB / 5,825 entries, zero data files, zero `.pyc`.
+- Honest caveats: the boot guard relies on the desktop host object and the 900 CSS-px
+  main-window width (main window is 1440/1200/900 CSS px at 125/150/200% DPI; beyond 200%
+  the 1.5 s fallback reveals the correctly laid-out compact UI); profiles store API keys
+  in local SQLite (same trust boundary as the settings table); `live` mode keeps its
+  global meaning when switching models.
+

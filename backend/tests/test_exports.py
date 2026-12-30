@@ -254,7 +254,17 @@ def test_export_report_json_and_html(export_env):
         assert needle in html_text, needle
     assert SECRET not in html_text
 
-    # ---- deterministic overwrite of both report files
+    # ---- deterministic overwrite of both report files (ignore generated_at: two requests may
+    # legitimately land in different wall-clock seconds, so compare everything else)
+    def _content_without_timestamp(artifact: str, raw: bytes) -> bytes:
+        if artifact == "report.json":
+            data = json.loads(raw.decode("utf-8"))
+            data.pop("generated_at", None)
+            return json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        text = raw.decode("utf-8")
+        normalized = re.sub(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\+\d{2}:\d{2}|Z)?", "<ts>", text)
+        return normalized.encode("utf-8")
+
     for artifact, expected_path, expected_bytes in (
         ("report.json", json_path, raw_json),
         ("report.html", html_path, raw_html),
@@ -262,7 +272,9 @@ def test_export_report_json_and_html(export_env):
         again = client.post("/api/export", json={"task_id": task_id, "artifact": artifact})
         assert again.status_code == 200, (artifact, again.text)
         assert again.json()["path"] == str(expected_path)
-        assert expected_path.read_bytes() == expected_bytes  # same second -> same generated_at bytes
+        rewritten = expected_path.read_bytes()
+        assert rewritten
+        assert _content_without_timestamp(artifact, rewritten) == _content_without_timestamp(artifact, expected_bytes)
 
 
 def test_export_report_incomplete_task_returns_409(client):

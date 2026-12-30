@@ -119,6 +119,9 @@ class LLMTestRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=500)
     model: str | None = Field(default=None, max_length=200)
     api_key: str | None = Field(default=None, max_length=500)
+    # Optional saved-model profile: when given without a form api_key, the profile's stored
+    # key/base_url/model are probed (so a saved model can be tested without activating it).
+    model_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("base_url")
     @classmethod
@@ -133,6 +136,50 @@ class LLMTestRequest(BaseModel):
     @field_validator("model", "api_key")
     @classmethod
     def _test_strip(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+
+class LLMModelUpdate(BaseModel):
+    """Edit a saved LLM model profile (`PUT /api/settings/llm/models/{model_id}`).
+
+    Only the fields present in the request are changed. `api_key` omitted/None keeps the
+    stored key; a non-empty string replaces it; an empty string clears it. An empty `name`
+    falls back to the default `<provider> · <model>` label.
+    """
+
+    name: str | None = Field(default=None, max_length=80)
+    base_url: str | None = Field(default=None, max_length=500)
+    model: str | None = Field(default=None, max_length=200)
+    api_key: str | None = Field(default=None, max_length=500)
+
+    @field_validator("name")
+    @classmethod
+    def _model_name_strip(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+    @field_validator("base_url")
+    @classmethod
+    def _model_base_url_shape(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not (value.startswith("http://") or value.startswith("https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("model")
+    @classmethod
+    def _model_name_required(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("model must not be empty")
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def _model_key_strip(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
 
 

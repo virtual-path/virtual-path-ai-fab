@@ -371,13 +371,30 @@ export interface ReportResponse {
 
 // --- LLM settings -----------------------------------------------------------
 
+export interface SavedLlmModel {
+  id: string;
+  name: string;
+  base_url: string;
+  model: string;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+  active: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_used_at?: string | null;
+}
+
 export interface LlmSettingsResponse {
   mode: LlmMode;
   base_url: string;
   model: string;
   has_api_key: boolean;
-  api_key_hint: string;
+  api_key_hint: string | null;
   source: string;
+  configured?: boolean;
+  /** Saved-model list + active profile id (round 7; present on API responses). */
+  active_model_id?: string | null;
+  saved_models?: SavedLlmModel[];
 }
 
 export interface LlmSettingsUpdate {
@@ -387,11 +404,28 @@ export interface LlmSettingsUpdate {
   model?: string;
 }
 
+/** PUT /api/settings/llm/models/{id} — edit a saved model (omitted api_key keeps the stored key). */
+export interface LlmModelUpdate {
+  name?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+/** GET /api/settings/llm/models. */
+export interface LlmModelsResponse {
+  models: SavedLlmModel[];
+  active_model_id: string | null;
+  count: number;
+}
+
 /** POST /api/settings/llm/test — probe an endpoint without persisting anything. */
 export interface LlmTestRequest {
   base_url?: string;
   model?: string;
   api_key?: string;
+  /** Saved profile to probe: its stored endpoint/model/key are used when form fields are empty. */
+  model_id?: string;
 }
 
 export interface LlmTestResponse {

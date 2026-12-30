@@ -504,6 +504,9 @@ and either an API key is present or the endpoint is local/private (`localhost`,
 `127.0.0.1`, `::1`, `host.docker.internal`, `0.0.0.0`, private LAN ranges
 `10/8`, `172.16/12`, `192.168/16`, IPv6 ULA/link-local).
 
+Round 7 (additive): `GET`/`PUT` responses also carry `active_model_id` and
+`saved_models` (the saved-model profiles, keys never echoed). See §16.
+
 `PUT` request (all fields optional):
 
 ```json
@@ -529,6 +532,11 @@ reuses the saved key):
 ```json
 { "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "api_key": "sk-..." }
 ```
+
+Round 7: an optional `"model_id": "llm_ab12cd34ef"` probes that saved model profile
+instead — its stored `base_url` / `model` / key are used as the base for the probe
+(a keyless profile probes with an empty key, never the active profile's key), and
+non-empty form fields still override them. Nothing is persisted or activated.
 
 Response `200` (provider/network errors are returned as `ok: false`, not HTTP errors):
 
@@ -1356,3 +1364,68 @@ compatibility.
   axis-only behaviour. Tests: `backend/tests/test_dfm.py`
   (`test_hole_spacing_ignores_parallel_holes_at_different_axial_stations`,
   `test_axial_overlap_helper_handles_opposite_axis_directions`).
+
+## 16. Saved LLM model profiles (round 7, additive)
+
+Every configuration saved through `PUT /api/settings/llm` is remembered as a saved model
+profile, so the user can switch back to a previously used model with one click and edit
+(name / Base URL / model / API key) or delete it. The effective configuration still lives
+in `settings` (`llm_mode`, `llm_base_url`, `llm_model`, `llm_api_key`,
+`llm_active_model_id`); profiles live in the `llm_models` table
+(`id, name, base_url, model, api_key, created_at, updated_at, last_used_at`).
+
+### `GET /api/settings/llm` — extended view (never includes keys)
+
+```json
+{ "mode": "auto", "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+  "model": "doubao-seed-2.2-turbo", "has_api_key": true, "api_key_hint": "****1168",
+  "source": "db", "configured": true, "active_model_id": "llm_ab12cd34ef",
+  "saved_models": [
+    { "id": "llm_ab12cd34ef", "name": "豆包 Doubao · doubao-seed-2.2-turbo",
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "model": "doubao-seed-2.2-turbo", "has_api_key": true, "api_key_hint": "****1168",
+      "active": true, "created_at": "…", "updated_at": "…", "last_used_at": "…" }
+  ] }
+```
+
+- Saved cards expose only `has_api_key` and `api_key_hint` (`****` + last 4 chars); the raw
+  key is never in any response, trace or log bundle. Cards are ordered most-recently-used
+  first.
+- Default profile name: `<provider> · <model>` (e.g. `豆包 Doubao · doubao-seed-2.2-turbo`,
+  `DeepSeek · deepseek-chat`, `本地模型 · qwen2.5`), editable up to 80 chars.
+- **Upgrade seeding**: if no saved models exist yet but the effective config has
+  `base_url` + `model` (e.g. the user's existing Doubao settings or env config), the first
+  settings read (GET or PUT response path) creates one profile with the current endpoint,
+  model and key and marks it active — repeated reads never duplicate it.
+- **Auto-save on `PUT /api/settings/llm`**: after applying `mode`/`base_url`/`model`/
+  `api_key`, the effective config is matched against saved profiles by endpoint + model
+  (the active profile first, otherwise the most recent match): a match is updated to mirror
+  the effective key (including clearing it), gets a fresh `last_used_at` and becomes
+  active; otherwise a new profile is created with the default name and becomes active.
+  An empty endpoint/model clears `active_model_id` but keeps the saved profiles. A mode-only
+  PUT keeps the same profile and key.
+- `PUT /api/settings/llm/models/{model_id}` (edit) — body
+  `{"name"?, "base_url"?, "model"?, "api_key"?}`:
+  - only present fields change; `base_url` must start with `http://`/`https://` (trailing
+    slash stripped), `model` must be non-empty, `name` is trimmed (empty → default
+    `<provider> · <model>` name), `api_key` omitted/`null` keeps the stored key, a
+    non-empty string replaces it, `""` clears it.
+  - editing the **active** profile immediately syncs `llm_base_url`/`llm_model`/
+    `llm_api_key` in the effective settings (and clears the vision-probe cache); editing a
+    non-active profile never changes the active configuration.
+  - unknown id → `404 {"detail":"saved model not found"}`; validation errors → `422`.
+  - response: the full extended settings view (same shape as `GET /api/settings/llm`).
+- `POST /api/settings/llm/models/{model_id}/activate` (select) — applies the profile's
+  exact `base_url` / `model` / key to the effective settings (an empty profile key is
+  written as `""` so it does not inherit an unrelated env key), marks it active, refreshes
+  `last_used_at`, switches `mode: "cache"` → `"auto"` (so selecting a model actually uses
+  it) while keeping `auto`/`live`, clears the vision-probe cache. `404` unknown id.
+- `DELETE /api/settings/llm/models/{model_id}` — removes the profile; if it was active the
+  `active_model_id` marker is cleared while the effective settings keep working. `404`
+  unknown id; response is the extended settings view.
+- `GET /api/settings/llm/models` — `{"models": [...], "active_model_id": "…"|null, "count": n}`
+  (seeds/fixes the active marker first, like the settings GET).
+- Tests: `backend/tests/test_llm_models.py` (11 tests: fresh install, auto-save, key
+  rotation/clearing mirrors, switch/activate + cache→auto, non-active vs active edits,
+  validation/404, delete + active clearing, upgrade seeding, test endpoint with a profile
+  key, key hygiene).
